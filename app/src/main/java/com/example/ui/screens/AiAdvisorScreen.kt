@@ -50,6 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiScenario
 import com.example.ui.components.LumaAuroraHeroCard
+import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaScreenHeader
@@ -268,9 +269,18 @@ fun AiAdvisorScreen(
                 item {
                     LumaGlassCard(
                         modifier = Modifier.border(0.8.dp, luma.expenseCoral.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
-                        contentPadding = 14.dp
+                        contentPadding = 16.dp
                     ) {
                         Text("分析请求失败：$err", style = MaterialTheme.typography.bodyMedium, color = luma.expenseCoral)
+                        Spacer(Modifier.height(10.dp))
+                        LumaFrostedButton(
+                            text = "前往 AI 引擎中心 · 切换国内直连或离线模型",
+                            icon = LumaIcons.Tune,
+                            onClick = onOpenApiHub,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("advisor_error_open_hub_button")
+                        )
                     }
                 }
             }

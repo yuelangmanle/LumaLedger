@@ -9,7 +9,6 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
 import com.example.data.AccountEntity
 import com.example.data.BudgetEntity
 import com.example.data.LedgerEntity
@@ -23,6 +22,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentId
@@ -56,14 +56,29 @@ enum class OperationType(val value: String) {
     WRITE("write"),
 }
 
+fun safeFirebaseAuth(context: Context? = null): FirebaseAuth? {
+    return runCatching {
+        if (context != null && !isFirebaseConfigured(context)) return null
+        Firebase.auth
+    }.getOrNull()
+}
+
+fun safeCurrentFirebaseUser(context: Context? = null): FirebaseUser? =
+    safeFirebaseAuth(context)?.currentUser
+
+private fun resolveOptionalStringResource(context: Context, name: String): String? {
+    val resId = context.resources.getIdentifier(name, "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId).trim() }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
 fun handleFirestoreError(exception: Throwable, operationType: OperationType, path: String?): String {
     val causes = generateSequence(exception) { it.cause }
     val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
         ?: causes.firstOrNull { it !is CancellationException }
         ?: exception
 
-    val auth = FirebaseAuth.getInstance()
-    val currentUser = auth.currentUser
+    val currentUser = safeCurrentFirebaseUser()
 
     val providerInfoList = currentUser?.providerData?.map { provider ->
         JSONObject().apply {
@@ -101,13 +116,17 @@ fun attemptSilentGoogleSignIn(
     onSignedIn: () -> Unit,
     onNotSignedIn: () -> Unit
 ) {
-    if (Firebase.auth.currentUser != null) {
+    val auth = safeFirebaseAuth(context)
+    if (auth == null) {
+        onNotSignedIn()
+        return
+    }
+    if (auth.currentUser != null) {
         onSignedIn()
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
+    val clientId = resolveOptionalStringResource(context, "default_web_client_id")
+    if (clientId == null) {
         onNotSignedIn()
         return
     }
@@ -124,7 +143,7 @@ fun attemptSilentGoogleSignIn(
             val cred = credentialManager.getCredential(context, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onSignedIn()
             } else {
                 onNotSignedIn()
@@ -143,10 +162,14 @@ fun signInWithGoogleInteractive(
     onError: (String) -> Unit,
     onCancelled: () -> Unit = {}
 ) {
-    val clientId = try {
-        activity.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onError("缺少 Google Sign-In 配置（default_web_client_id）")
+    val auth = safeFirebaseAuth(activity)
+    if (auth == null) {
+        onError("当前公开构建未内置 Firebase 云同步配置，请继续使用本地离线与 JSON/CSV 备份。")
+        return
+    }
+    val clientId = resolveOptionalStringResource(activity, "default_web_client_id")
+    if (clientId == null) {
+        onError("当前安装包未包含 Google 登录凭证（default_web_client_id），可在本地完整离线使用。")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -158,7 +181,7 @@ fun signInWithGoogleInteractive(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                 onSuccess()
             } else {
                 onError("未识别的登录凭证类型")
@@ -185,7 +208,7 @@ fun signOutGoogle(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                safeFirebaseAuth()?.signOut()
                 onSignOutComplete()
             }
         }
@@ -333,33 +356,43 @@ sealed interface CloudLiveStatus {
  * Strictly gated behind authenticated Google UID (never runs queries or listeners when signed out).
  * Always uses the provisioned named database ID from R.string.firestore_database_id.
  */
-class CloudSyncRepository(private val db: FirebaseFirestore) {
+class CloudSyncRepository(private val db: FirebaseFirestore?) {
 
     constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
+        runCatching {
+            if (!isFirebaseConfigured(context)) null
+            else {
+                val dbId = resolveOptionalStringResource(context.applicationContext, "firestore_database_id")
+                if (!dbId.isNullOrBlank()) FirebaseFirestore.getInstance(dbId)
+                else FirebaseFirestore.getInstance()
+            }
+        }.getOrNull()
     )
 
-    private val auth: FirebaseAuth = Firebase.auth
+    private val auth: FirebaseAuth?
+        get() = safeFirebaseAuth()
+
+    private fun requireFirestore(): FirebaseFirestore =
+        db ?: throw IllegalStateException("当前安装包未配置 Firebase 云同步，可继续本地离线使用。")
 
     private fun requireUserId(): String {
-        val uid = auth.currentUser?.uid
+        val uid = auth?.currentUser?.uid
         require(!uid.isNullOrBlank()) {
-            "User must be signed in with Google before accessing Firestore cloud sync."
+            "请先登录 Google 账号后再进行云端同步。"
         }
         return uid
     }
 
     fun observeRemoteTransactionCount(uid: String): Flow<CloudLiveStatus> = flow {
-        if (uid.isBlank() || auth.currentUser?.uid != uid) {
+        val firestore = db
+        if (firestore == null || uid.isBlank() || auth?.currentUser?.uid != uid) {
             emit(CloudLiveStatus.LocalOnly)
             return@flow
         }
         val path = "users/$uid/transactions"
         emit(CloudLiveStatus.Loading)
         emitAll(
-            db.collection("users").document(uid).collection("transactions")
+            firestore.collection("users").document(uid).collection("transactions")
                 .snapshots()
                 .map<_, CloudLiveStatus> { snap -> CloudLiveStatus.Connected(snap.size()) }
                 .catch { error ->
@@ -368,7 +401,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val exceptionToLog = firestoreError ?: (error as? Exception)
-                    if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+                    if (exceptionToLog != null && auth?.currentUser?.uid == uid) {
                         handleFirestoreError(exceptionToLog, OperationType.LIST, path)
                     }
                     val root = firestoreError ?: error
@@ -387,8 +420,9 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
     ): Result<CloudSyncSummary> {
         var currentPath = "users/unauthenticated"
         return try {
+            val firestore = requireFirestore()
             val uid = requireUserId()
-            val userDoc = db.collection("users").document(uid)
+            val userDoc = firestore.collection("users").document(uid)
 
             for (l in ledgers) {
                 val docId = "ledger_${l.id}"
@@ -644,8 +678,9 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
     suspend fun pullSnapshotFromCloud(): Result<CloudSnapshotBundle> {
         var currentPath = "users/unauthenticated"
         return try {
+            val firestore = requireFirestore()
             val uid = requireUserId()
-            val userDoc = db.collection("users").document(uid)
+            val userDoc = firestore.collection("users").document(uid)
             val behavior = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
 
             currentPath = "users/$uid/ledgers"

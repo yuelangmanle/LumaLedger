@@ -1,0 +1,430 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.example.ui.theme.LocalLumaColors
+
+/**
+ * Unified Apple Liquid Glass / Ceramic Editorial Level-2 & Level-3 Dialog container.
+ * Replaces stock Material AlertDialogs across the entire app so every secondary/tertiary
+ * popup matches the main screen's optical frosted glass material, typography, and buttons.
+ */
+@Composable
+fun LumaGlassDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    eyebrow: String? = null,
+    subtitle: String? = null,
+    icon: ImageVector? = null,
+    iconTint: Color? = null,
+    scrollable: Boolean = true,
+    actions: @Composable (RowScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val luma = LocalLumaColors.current
+    val resolvedTint = iconTint ?: luma.champagne
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 440.dp)
+                .lumaLiquidGlass(
+                    shape = RoundedCornerShape(28.dp),
+                    elevation = 20.dp,
+                    tintAlpha = if (luma.isDark) 0.92f else 0.95f,
+                    borderWidth = 0.9.dp
+                )
+                .padding(22.dp)
+        ) {
+            // Editorial Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (icon != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(13.dp))
+                                .background(resolvedTint.copy(alpha = 0.14f))
+                                .border(0.6.dp, resolvedTint.copy(alpha = 0.28f), RoundedCornerShape(13.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = resolvedTint,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        if (!eyebrow.isNullOrBlank()) {
+                            Text(
+                                text = eyebrow,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.champagne,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = luma.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (!subtitle.isNullOrBlank()) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = luma.textSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                LumaFrostedCloseButton(onClick = onDismiss)
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            // Body
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 460.dp)
+                    .then(if (scrollable) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                content = content
+            )
+
+            // Footer Actions
+            if (actions != null) {
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    content = actions
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Unified Liquid Glass Confirmation / Destructive Dialog.
+ */
+@Composable
+fun LumaConfirmDialog(
+    title: String,
+    message: String,
+    confirmText: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    cancelText: String = "取消",
+    isDestructive: Boolean = false,
+    icon: ImageVector? = null
+) {
+    val luma = LocalLumaColors.current
+    val haptic = LocalHapticFeedback.current
+    LumaGlassDialog(
+        title = title,
+        eyebrow = if (isDestructive) "CONFIRM ACTION" else "LUMA LEDGER",
+        icon = icon ?: if (isDestructive) LumaIcons.WarningAmber else null,
+        iconTint = if (isDestructive) luma.expenseCoral else luma.champagne,
+        onDismiss = onDismiss,
+        actions = {
+            LumaFrostedButton(
+                text = cancelText,
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            if (isDestructive) {
+                val interactionSource = remember { MutableInteractionSource() }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .lumaTactilePress(interactionSource, pressedScale = 0.97f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(luma.expenseCoral)
+                        .clickable(interactionSource = interactionSource, indication = null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onConfirm()
+                        },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = confirmText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White
+                    )
+                }
+            } else {
+                LumaPrimaryButton(
+                    text = confirmText,
+                    onClick = onConfirm,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodyMedium,
+            color = luma.textSecondary
+        )
+    }
+}
+
+/**
+ * Unified Frosted Circular Close Button for Dialogs, Bottom Sheets, and Full-Screen Subviews.
+ */
+@Composable
+fun LumaFrostedCloseButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescription: String = "关闭"
+) {
+    val luma = LocalLumaColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .lumaTactilePress(interactionSource, pressedScale = 0.92f)
+            .size(38.dp)
+            .lumaLiquidGlass(
+                shape = CircleShape,
+                elevation = 2.dp,
+                tintAlpha = if (luma.isDark) 0.70f else 0.80f,
+                borderWidth = 0.75.dp
+            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = contentDescription,
+            tint = luma.textSecondary,
+            modifier = Modifier.size(18.dp)
+        )
+    }
+}
+
+/**
+ * Unified Apple Ceramic / Liquid Glass Header Bar for Full-Screen Level-2 Dialogs & Sheets.
+ */
+@Composable
+fun LumaModalHeader(
+    eyebrow: String,
+    title: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null
+) {
+    val luma = LocalLumaColors.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = eyebrow,
+                style = MaterialTheme.typography.labelMedium,
+                color = luma.champagne,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineMedium,
+                color = luma.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = luma.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        LumaFrostedCloseButton(onClick = onDismiss)
+    }
+}
+
+/**
+ * Unified Ceramic Frosted TextField matching the Quiet-Luxury Liquid Glass aesthetic.
+ */
+@Composable
+fun LumaTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None
+) {
+    val luma = LocalLumaColors.current
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+        placeholder = placeholder?.let { { Text(it, color = luma.textTertiary) } },
+        singleLine = singleLine,
+        minLines = minLines,
+        keyboardOptions = keyboardOptions,
+        visualTransformation = visualTransformation,
+        shape = RoundedCornerShape(15.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = luma.glassSurface,
+            unfocusedContainerColor = luma.hairline.copy(alpha = if (luma.isDark) 0.42f else 0.36f),
+            focusedBorderColor = luma.champagne,
+            unfocusedBorderColor = luma.glassBorderSubtle,
+            focusedLabelColor = luma.champagne,
+            unfocusedLabelColor = luma.textSecondary,
+            focusedTextColor = luma.textPrimary,
+            unfocusedTextColor = luma.textPrimary,
+            cursorColor = luma.champagne
+        ),
+        modifier = modifier.fillMaxWidth()
+    )
+}
+
+/**
+ * Unified Liquid Glass Selectable Pill Chip used across Level-2/3 dialogs and filter bars.
+ */
+@Composable
+fun LumaGlassChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color? = null,
+    icon: ImageVector? = null
+) {
+    val luma = LocalLumaColors.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(13.dp)
+    val bg = when {
+        selected && accentColor != null -> accentColor
+        selected -> luma.fabContainer
+        else -> luma.hairline.copy(alpha = if (luma.isDark) 0.55f else 0.48f)
+    }
+    val fg = when {
+        selected && accentColor != null -> Color.White
+        selected -> luma.fabContent
+        else -> luma.textPrimary
+    }
+    Row(
+        modifier = modifier
+            .lumaTactilePress(interactionSource, pressedScale = 0.96f)
+            .clip(shape)
+            .background(bg)
+            .border(
+                width = 0.7.dp,
+                color = if (selected) Color.White.copy(alpha = 0.25f) else luma.glassBorderSubtle,
+                shape = shape
+            )
+            .clickable(interactionSource = interactionSource, indication = null) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(14.dp)
+            )
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}

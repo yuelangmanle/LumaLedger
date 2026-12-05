@@ -31,7 +31,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -73,8 +72,10 @@ import com.example.domain.LedgerSortOrder
 import com.example.domain.LedgerTypeFilter
 import com.example.domain.MultiFilterEngine
 import com.example.ui.components.LumaAuroraHeroCard
+import com.example.ui.components.LumaConfirmDialog
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
@@ -828,105 +829,150 @@ fun LedgerScreen(
         )
     }
 
-    // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal
+    // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal (Liquid Glass)
     inspectingTx?.let { tx ->
         val cat = FinanceCatalog.findCategory(tx.categoryId)
         val accName = accountsMap[tx.accountId]?.name ?: "默认账户"
         val isPendingReimburse = tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA"
-        AlertDialog(
-            onDismissRequest = { inspectingTx = null },
-            shape = RoundedCornerShape(26.dp),
-            title = {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(cat.icon, contentDescription = null, tint = cat.color)
-                    Text(tx.note.ifBlank { cat.name }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LumaGlassDialog(
+            title = tx.note.ifBlank { cat.name },
+            eyebrow = "TRANSACTION DETAIL · ${cat.name}",
+            subtitle = "账户：$accName · ${entrySourceLabel(tx.entrySource)}",
+            icon = cat.icon,
+            iconTint = cat.color,
+            onDismiss = { inspectingTx = null }
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(luma.hairline.copy(alpha = 0.42f))
+                    .padding(14.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = when (tx.type) {
-                            "REFUND" -> "退款冲抵：+${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
-                            "EXPENSE" -> if (tx.refundedAmountCny > 0.0) {
-                                "原支出 ${formatMoney(tx.amountCny, state.prefs.privacyMask)} · 已退 ${formatMoney(tx.refundedAmountCny, state.prefs.privacyMask)} · 净支 ${formatMoney(tx.netExpenseCny, state.prefs.privacyMask)}"
+                            "REFUND" -> "退款冲抵  +${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                            "INCOME" -> "+${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                            "TRANSFER" -> "账户互转  ${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                            else -> if (tx.refundedAmountCny > 0.0) {
+                                "净支 ${formatMoney(tx.netExpenseCny, state.prefs.privacyMask)}"
                             } else {
-                                "金额：${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                                "-${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
                             }
-                            else -> "金额：${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
-                        } + if (tx.currencyCode != "CNY") "（原币 ${tx.currencyCode} ${String.format(Locale.US, "%.2f", tx.originalAmount)}）" else "",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text("分类：${cat.name} · 账户：$accName", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
-                    Text("记录方式：${entrySourceLabel(tx.entrySource)}", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
-                    if (tx.parsedTags.isNotEmpty()) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            tx.parsedTags.forEach { t ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(luma.champagne.copy(alpha = 0.14f))
-                                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text("#$t", style = MaterialTheme.typography.labelSmall, color = luma.champagne)
-                                }
-                            }
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = when (tx.type) {
+                            "INCOME", "REFUND" -> luma.incomeGreen
+                            "TRANSFER" -> luma.champagne
+                            else -> luma.textPrimary
                         }
-                    }
-                    if (isPendingReimburse) {
-                        val pendingAmt = if (tx.splitAmount > 0) tx.splitAmount else tx.amountCny
+                    )
+                    if (tx.type == "EXPENSE" && tx.refundedAmountCny > 0.0) {
                         Text(
-                            text = "当前处于「${if (tx.reimburseStatus == "PENDING_AA") "AA待收" else "待报销"}」状态，待回款 ${formatMoney(pendingAmt, state.prefs.privacyMask)}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = luma.warningAmber
+                            text = "原支出 ${formatMoney(tx.amountCny, state.prefs.privacyMask)} · 已冲抵退款 ${formatMoney(tx.refundedAmountCny, state.prefs.privacyMask)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.incomeGreen
+                        )
+                    }
+                    if (tx.currencyCode != "CNY") {
+                        Text(
+                            text = "原币种：${tx.currencyCode} ${String.format(Locale.US, "%.2f", tx.originalAmount)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.textSecondary
                         )
                     }
                 }
-            },
-            confirmButton = {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (isPendingReimburse) {
-                        Button(
-                            onClick = {
-                                onSettleReimburse(tx, tx.accountId)
-                                inspectingTx = null
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = luma.incomeGreen)
-                        ) { Text("核销回款") }
-                    }
-                    if (tx.type == "EXPENSE" && tx.netExpenseCny > 0.0) {
-                        TextButton(onClick = {
-                            inspectingTx = null
-                            refundTargetTx = tx
-                        }) {
-                            Icon(LumaIcons.Undo, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text("退款冲抵", color = luma.champagne)
+            }
+
+            if (tx.parsedTags.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tx.parsedTags.forEach { t ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(luma.champagne.copy(alpha = 0.14f))
+                                .border(0.6.dp, luma.champagne.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text("#$t", style = MaterialTheme.typography.labelSmall, color = luma.champagne, fontWeight = FontWeight.SemiBold)
                         }
                     }
-                    TextButton(onClick = {
-                        inspectingTx = null
-                        onOpenQuickEntry(QuickEntryTab.MANUAL, tx)
-                    }) {
-                        Icon(LumaIcons.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text("编辑")
-                    }
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        onDeleteTx(tx)
-                        inspectingTx = null
-                    },
-                    colors = ButtonDefaults.textButtonColors(contentColor = luma.expenseCoral)
-                ) {
-                    Icon(LumaIcons.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("删除")
                 }
             }
-        )
+
+            if (isPendingReimburse) {
+                val pendingAmt = if (tx.splitAmount > 0) tx.splitAmount else tx.amountCny
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(luma.warningAmber.copy(alpha = 0.12f))
+                        .border(0.6.dp, luma.warningAmber.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = "当前处于「${if (tx.reimburseStatus == "PENDING_AA") "AA待收" else "待报销"}」状态，待回款 ${formatMoney(pendingAmt, state.prefs.privacyMask)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = luma.warningAmber,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+
+            if (isPendingReimburse) {
+                LumaPrimaryButton(
+                    text = "一键核销回款",
+                    icon = LumaIcons.CheckCircleOutline,
+                    onClick = {
+                        onSettleReimburse(tx, tx.accountId)
+                        inspectingTx = null
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                LumaPrimaryButton(
+                    text = "编辑账单",
+                    icon = LumaIcons.Edit,
+                    onClick = {
+                        inspectingTx = null
+                        onOpenQuickEntry(QuickEntryTab.MANUAL, tx)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                if (tx.type == "EXPENSE" && tx.netExpenseCny > 0.0) {
+                    LumaFrostedButton(
+                        text = "退款冲抵",
+                        icon = LumaIcons.Undo,
+                        tint = luma.champagne,
+                        onClick = {
+                            inspectingTx = null
+                            refundTargetTx = tx
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            LumaFrostedButton(
+                text = "删除此笔账单",
+                icon = LumaIcons.DeleteOutline,
+                tint = luma.expenseCoral,
+                onClick = {
+                    onDeleteTx(tx)
+                    inspectingTx = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 
     // Auxiliary Heavy-User Modals & Sheets
@@ -998,21 +1044,17 @@ fun LedgerScreen(
     }
 
     if (confirmBulkDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmBulkDelete = false },
-            title = { Text("确认批量删除 ${selectedTxIds.size} 笔账单？") },
-            text = { Text("删除后将自动回滚所选账单对应的账户余额与关联退款冲抵状态，操作不可恢复。") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onBulkDeleteTransactions(selectedTxIds)
-                        confirmBulkDelete = false
-                        batchMode = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = luma.expenseCoral, contentColor = Color.White)
-                ) { Text("确认删除") }
+        LumaConfirmDialog(
+            title = "确认批量删除 ${selectedTxIds.size} 笔账单？",
+            message = "删除后将自动回滚所选账单对应的账户余额与关联退款冲抵状态，操作不可恢复。",
+            confirmText = "确认删除",
+            isDestructive = true,
+            onConfirm = {
+                onBulkDeleteTransactions(selectedTxIds)
+                confirmBulkDelete = false
+                batchMode = false
             },
-            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("取消") } }
+            onDismiss = { confirmBulkDelete = false }
         )
     }
 }

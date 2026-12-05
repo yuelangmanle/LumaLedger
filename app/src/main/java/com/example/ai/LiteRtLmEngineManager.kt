@@ -135,7 +135,7 @@ class LiteRtLmEngineManager(private val appContext: Context) {
             val created = Engine(config)
             created.initialize()
             created to (backend is Backend.GPU)
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e(TAG, "LiteRT-LM init failed on backend $backend", e)
             null
         }

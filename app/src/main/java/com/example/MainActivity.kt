@@ -55,6 +55,8 @@ import com.example.auto.GestureTrigger
 import com.example.auto.NotificationHelper
 import com.example.firebase.attemptSilentGoogleSignIn
 import com.example.firebase.configureAppCheck
+import com.example.firebase.safeCurrentFirebaseUser
+import com.example.firebase.safeFirebaseAuth
 import com.example.firebase.signInWithGoogleInteractive
 import com.example.firebase.signOutGoogle
 import com.example.ui.components.LumaAmbientBackdrop
@@ -81,9 +83,8 @@ import com.example.ui.theme.LumaLedgerTheme
 import com.example.viewmodel.LumaViewModel
 import com.example.viewmodel.MainTab
 import com.example.viewmodel.QuickEntryTab
-import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -141,7 +142,7 @@ class MainActivity : FragmentActivity() {
             var updateDialogOpen by remember { mutableStateOf(false) }
             var biometricUnlocked by remember { mutableStateOf(false) }
             var ledgerBatchMode by remember { mutableStateOf(false) }
-            var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+            var currentUser by remember { mutableStateOf(safeCurrentFirebaseUser(this@MainActivity)) }
 
             val pagerState = rememberPagerState(
                 initialPage = activeTab.ordinal,
@@ -149,6 +150,7 @@ class MainActivity : FragmentActivity() {
             )
             var isDockDragging by remember { mutableStateOf(false) }
             var dockScrubPos by remember { mutableFloatStateOf(activeTab.ordinal.toFloat()) }
+            var dockScrubJob by remember { mutableStateOf<Job?>(null) }
 
             // Sync pager -> ViewModel when user finishes swiping across pages
             LaunchedEffect(pagerState) {
@@ -169,13 +171,18 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // Observe FirebaseAuth state changes cleanly
+            // Observe FirebaseAuth state changes cleanly (safe when google-services.json is absent)
             DisposableEffect(Unit) {
-                val listener = FirebaseAuth.AuthStateListener { auth ->
-                    currentUser = auth.currentUser
+                val auth = safeFirebaseAuth(this@MainActivity)
+                if (auth == null) {
+                    onDispose {}
+                } else {
+                    val listener = FirebaseAuth.AuthStateListener { a ->
+                        currentUser = a.currentUser
+                    }
+                    auth.addAuthStateListener(listener)
+                    onDispose { auth.removeAuthStateListener(listener) }
                 }
-                Firebase.auth.addAuthStateListener(listener)
-                onDispose { Firebase.auth.removeAuthStateListener(listener) }
             }
 
             // Optional silent Google Sign-In for returning cloud users (never blocks local-first guests)
@@ -184,7 +191,7 @@ class MainActivity : FragmentActivity() {
                     context = this@MainActivity,
                     credentialManager = credentialManager,
                     scope = scope,
-                    onSignedIn = { currentUser = Firebase.auth.currentUser },
+                    onSignedIn = { currentUser = safeCurrentFirebaseUser(this@MainActivity) },
                     onNotSignedIn = { /* Stay seamlessly in local-first mode */ }
                 )
             }
@@ -348,7 +355,7 @@ class MainActivity : FragmentActivity() {
                                                         credentialManager = credentialManager,
                                                         scope = scope,
                                                         onSuccess = {
-                                                            currentUser = Firebase.auth.currentUser
+                                                            currentUser = safeCurrentFirebaseUser(this@MainActivity)
                                                             viewModel.showToast("Google 登录成功 · 可随时备份或恢复云端账本")
                                                         },
                                                         onError = { msg ->
@@ -430,14 +437,16 @@ class MainActivity : FragmentActivity() {
                                             dockScrubPos = pos
                                             val nearest = pos.roundToInt().coerceIn(0, MainTab.entries.lastIndex)
                                             val frac = (pos - nearest).coerceIn(-0.499f, 0.499f)
-                                            scope.launch {
-                                                pagerState.scrollToPage(nearest, frac)
+                                            dockScrubJob?.cancel()
+                                            dockScrubJob = scope.launch {
+                                                runCatching { pagerState.scrollToPage(nearest, frac) }
                                             }
                                         },
                                         onSelectTab = { tab ->
+                                            dockScrubJob?.cancel()
                                             viewModel.selectTab(tab)
                                             scope.launch {
-                                                pagerState.animateScrollToPage(tab.ordinal)
+                                                runCatching { pagerState.animateScrollToPage(tab.ordinal) }
                                             }
                                         },
                                         onDragStateChanged = { dragging ->
@@ -582,29 +591,40 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun launchBiometricAuth(onSuccess: () -> Unit, onUnavailable: () -> Unit) {
-        val bm = BiometricManager.from(this)
-        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
-            BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        if (bm.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
-            onUnavailable()
-            return
-        }
-        val executor = ContextCompat.getMainExecutor(this)
-        val prompt = BiometricPrompt(
-            this,
-            executor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    onSuccess()
-                }
+        runCatching {
+            val bm = BiometricManager.from(this)
+            val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            } else {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK
             }
-        )
-        val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(getString(R.string.biometric_title))
-            .setSubtitle(getString(R.string.biometric_subtitle))
-            .setAllowedAuthenticators(authenticators)
-            .build()
-        prompt.authenticate(info)
+            if (bm.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+                onUnavailable()
+                return
+            }
+            val executor = ContextCompat.getMainExecutor(this)
+            val prompt = BiometricPrompt(
+                this,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        onSuccess()
+                    }
+                }
+            )
+            val builder = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(getString(R.string.biometric_title))
+                .setSubtitle(getString(R.string.biometric_subtitle))
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setAllowedAuthenticators(authenticators)
+            } else {
+                builder.setNegativeButtonText("取消")
+            }
+            prompt.authenticate(builder.build())
+        }.onFailure {
+            onUnavailable()
+        }
     }
 }
 

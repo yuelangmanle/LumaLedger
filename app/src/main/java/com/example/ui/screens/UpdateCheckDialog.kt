@@ -19,13 +19,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,8 +39,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.ui.components.LumaFrostedButton
+import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
+import com.example.ui.components.LumaTextField
 import com.example.ui.components.lumaFrostedGlass
 import com.example.ui.theme.LocalLumaColors
 import com.example.update.ReleaseInfo
@@ -117,12 +116,10 @@ fun UpdateCheckDialog(
                         )
                     }
                 }
-                IconButton(
+                LumaFrostedCloseButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("close_update_dialog_button")
-                ) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = luma.textSecondary)
-                }
+                )
             }
 
             Spacer(Modifier.height(16.dp))
@@ -349,16 +346,12 @@ fun UpdateCheckDialog(
 
             if (editingRepo) {
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
+                LumaTextField(
                     value = slugDraft,
                     onValueChange = { slugDraft = it },
-                    label = { Text("GitHub owner/repo") },
-                    placeholder = { Text("yuelangmanle/LumaLedger") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("update_repo_slug_input")
+                    label = "GitHub owner/repo",
+                    placeholder = "yuelangmanle/LumaLedger",
+                    modifier = Modifier.testTag("update_repo_slug_input")
                 )
                 Spacer(Modifier.height(8.dp))
                 LumaPrimaryButton(

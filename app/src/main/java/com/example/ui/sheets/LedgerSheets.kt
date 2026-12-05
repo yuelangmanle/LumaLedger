@@ -33,7 +33,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -71,8 +70,10 @@ import com.example.domain.LedgerFilterCriteria
 import com.example.domain.LedgerSortOrder
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
+import com.example.ui.components.LumaTextField
 import com.example.ui.components.formatMoney
 import com.example.ui.components.lumaFrostedGlass
 import com.example.ui.components.lumaLiquidGlass
@@ -482,41 +483,45 @@ fun BulkCategoryDialog(
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val luma = LocalLumaColors.current
     var selectedCatId by remember { mutableStateOf("food") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("批量修改 $selectedCount 笔分类") },
-        text = {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FinanceCatalog.allCategories.forEach { cat ->
-                    val active = selectedCatId == cat.id
-                    FilterSelectablePill(
-                        label = cat.name,
-                        selected = active,
-                        accent = cat.color,
-                        selectedTextColor = Color.White,
-                        onClick = { selectedCatId = cat.id }
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
+    LumaGlassDialog(
+        title = "批量修改 $selectedCount 笔分类",
+        eyebrow = "BATCH EDIT",
+        subtitle = "选择新的目标分类后立即统一应用",
+        icon = LumaIcons.FilterList,
+        onDismiss = onDismiss,
+        actions = {
+            LumaFrostedButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            LumaPrimaryButton(
+                text = "确认应用",
                 onClick = {
                     onConfirm(selectedCatId)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = luma.fabContainer, contentColor = luma.fabContent)
-            ) { Text("确认应用") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+                modifier = Modifier.weight(1f)
+            )
         }
-    )
+    ) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FinanceCatalog.allCategories.forEach { cat ->
+                val active = selectedCatId == cat.id
+                FilterSelectablePill(
+                    label = cat.name,
+                    selected = active,
+                    accent = cat.color,
+                    selectedTextColor = Color.White,
+                    onClick = { selectedCatId = cat.id }
+                )
+            }
+        }
+    }
 }
 
 @Composable
@@ -528,46 +533,52 @@ fun BulkMoveAccountDialog(
 ) {
     val luma = LocalLumaColors.current
     var selectedAccId by remember(accounts) { mutableLongStateOf(accounts.firstOrNull()?.id ?: 1L) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("迁移 $selectedCount 笔账单至账户") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("系统将原子扣减原账户、重算目标账户余额。", style = MaterialTheme.typography.bodySmall, color = luma.textSecondary)
-                accounts.forEach { acc ->
-                    val sel = acc.id == selectedAccId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) Color(acc.accentHex).copy(alpha = 0.16f) else luma.hairline.copy(alpha = 0.5f))
-                            .border(
-                                width = if (sel) 1.dp else 0.dp,
-                                color = if (sel) Color(acc.accentHex) else Color.Transparent,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                            .clickable { selectedAccId = acc.id }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(acc.name, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                        if (sel) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color(acc.accentHex), modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
+    LumaGlassDialog(
+        title = "迁移 $selectedCount 笔账单至账户",
+        eyebrow = "BATCH MOVE",
+        subtitle = "系统将原子扣减原账户并重算目标账户余额",
+        icon = LumaIcons.AccountBalanceWallet,
+        onDismiss = onDismiss,
+        actions = {
+            LumaFrostedButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            LumaPrimaryButton(
+                text = "确认迁移",
                 onClick = {
                     onConfirm(selectedAccId)
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = luma.fabContainer, contentColor = luma.fabContent)
-            ) { Text("确认迁移") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+                modifier = Modifier.weight(1f)
+            )
+        }
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            accounts.forEach { acc ->
+                val sel = acc.id == selectedAccId
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (sel) Color(acc.accentHex).copy(alpha = 0.16f) else luma.hairline.copy(alpha = 0.45f))
+                        .border(
+                            width = if (sel) 1.dp else 0.6.dp,
+                            color = if (sel) Color(acc.accentHex) else luma.glassBorderSubtle,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable { selectedAccId = acc.id }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(acc.name, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                    if (sel) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color(acc.accentHex), modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -582,36 +593,20 @@ fun BulkTagDialog(
     var chosenTags by remember { mutableStateOf(emptySet<String>()) }
     var customInput by remember { mutableStateOf("") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("为 $selectedCount 笔账单添加标签") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    knownTags.forEach { tag ->
-                        val active = tag in chosenTags
-                        FilterSelectablePill(
-                            label = "#$tag",
-                            selected = active,
-                            accent = luma.champagne,
-                            selectedTextColor = Color.White,
-                            onClick = {
-                                chosenTags = if (active) chosenTags - tag else chosenTags + tag
-                            }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = customInput,
-                    onValueChange = { customInput = it },
-                    label = { Text("或输入新标签（逗号/空格分隔）") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
-                )
-            }
-        },
-        confirmButton = {
-            Button(
+    LumaGlassDialog(
+        title = "为 $selectedCount 笔账单添加标签",
+        eyebrow = "BATCH TAGS",
+        subtitle = "支持多选已有标签或输入新标签（逗号/空格分隔）",
+        icon = LumaIcons.Label,
+        onDismiss = onDismiss,
+        actions = {
+            LumaFrostedButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            LumaPrimaryButton(
+                text = "添加标签",
                 onClick = {
                     val combined = (chosenTags.toList() + normalizeTagsList(customInput)).distinct()
                     if (combined.isNotEmpty()) {
@@ -619,16 +614,37 @@ fun BulkTagDialog(
                     }
                     onDismiss()
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = luma.fabContainer, contentColor = luma.fabContent)
-            ) { Text("添加标签") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+                modifier = Modifier.weight(1f)
+            )
+        }
+    ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            knownTags.forEach { tag ->
+                val active = tag in chosenTags
+                FilterSelectablePill(
+                    label = "#$tag",
+                    selected = active,
+                    accent = luma.champagne,
+                    selectedTextColor = Color.White,
+                    onClick = {
+                        chosenTags = if (active) chosenTags - tag else chosenTags + tag
+                    }
+                )
+            }
+        }
+        LumaTextField(
+            value = customInput,
+            onValueChange = { customInput = it },
+            label = "新增自定义标签",
+            placeholder = "例如：出差, 客户招待"
+        )
+    }
 }
 
 /**
- * Dialog to record a partial or full Refund Offset against an existing EXPENSE transaction.
+ * Unified Liquid Glass Dialog to record a partial or full Refund Offset against an existing EXPENSE transaction.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RefundOffsetDialog(
     expenseTx: TransactionEntity,
@@ -647,49 +663,21 @@ fun RefundOffsetDialog(
     }
     var noteStr by remember(expenseTx.id) { mutableStateOf("退款冲抵 · ${expenseTx.note.ifBlank { FinanceCatalog.findCategory(expenseTx.categoryId).name }}") }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(26.dp),
-        title = { Text("记录退款冲抵原支出") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "原支出 ${formatMoney(expenseTx.amountCny, privacyMask)} · 最多可冲抵 ${formatMoney(remainingRefundable, privacyMask)}。退款将退回账户并净扣原支出，不会虚增收入或总支出。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = luma.textSecondary
-                )
-                OutlinedTextField(
-                    value = amountStr,
-                    onValueChange = { amountStr = it },
-                    label = { Text("退款金额 (¥)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
-                )
-                Text("退回账户", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    accounts.take(4).forEach { acc ->
-                        val active = acc.id == selectedAccId
-                        FilterSelectablePill(
-                            label = acc.name,
-                            selected = active,
-                            accent = Color(acc.accentHex),
-                            selectedTextColor = Color.White,
-                            onClick = { selectedAccId = acc.id }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = noteStr,
-                    onValueChange = { noteStr = it },
-                    label = { Text("退款说明") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
-                )
-            }
-        },
-        confirmButton = {
-            Button(
+    LumaGlassDialog(
+        title = "记录退款冲抵原支出",
+        eyebrow = "REFUND OFFSET",
+        subtitle = "原支出 ${formatMoney(expenseTx.amountCny, privacyMask)} · 最多可冲抵 ${formatMoney(remainingRefundable, privacyMask)}",
+        icon = LumaIcons.Undo,
+        iconTint = luma.incomeGreen,
+        onDismiss = onDismiss,
+        actions = {
+            LumaFrostedButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            LumaPrimaryButton(
+                text = "确认冲抵",
                 onClick = {
                     val amt = MoneyMath.roundCents(amountStr.toDoubleOrNull() ?: 0.0)
                     if (amt > 0.0 && amt <= remainingRefundable + 0.001) {
@@ -697,14 +685,42 @@ fun RefundOffsetDialog(
                         onDismiss()
                     }
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = luma.incomeGreen, contentColor = Color.White),
-                modifier = Modifier.testTag("confirm_refund_offset_button")
-            ) { Text("确认冲抵") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("confirm_refund_offset_button")
+            )
         }
-    )
+    ) {
+        Text(
+            text = "退款将退回所选账户并自动净扣原支出，不会虚增收入或重复计入总支出。",
+            style = MaterialTheme.typography.bodySmall,
+            color = luma.textSecondary
+        )
+        LumaTextField(
+            value = amountStr,
+            onValueChange = { amountStr = it },
+            label = "退款金额 (¥)",
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+        )
+        Text("退回账户", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            accounts.forEach { acc ->
+                val active = acc.id == selectedAccId
+                FilterSelectablePill(
+                    label = acc.name,
+                    selected = active,
+                    accent = Color(acc.accentHex),
+                    selectedTextColor = Color.White,
+                    onClick = { selectedAccId = acc.id }
+                )
+            }
+        }
+        LumaTextField(
+            value = noteStr,
+            onValueChange = { noteStr = it },
+            label = "退款说明"
+        )
+    }
 }
 
 /**

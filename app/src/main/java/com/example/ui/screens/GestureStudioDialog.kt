@@ -24,18 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -66,8 +59,12 @@ import com.example.auto.GestureAction
 import com.example.auto.GestureTrigger
 import com.example.auto.ScreenStrokeRecognizer
 import com.example.ui.components.LumaAmbientBackdrop
+import com.example.ui.components.LumaFrostedButton
+import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
+import com.example.ui.components.LumaModalHeader
+import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.theme.LocalLumaColors
 
@@ -150,9 +147,7 @@ fun GestureStrokePadDialog(
                         Icon(LumaIcons.Draw, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(20.dp))
                         Text("屏幕手势画板", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Rounded.Close, contentDescription = "关闭画板", tint = luma.textSecondary)
-                    }
+                    LumaFrostedCloseButton(onClick = onDismiss, contentDescription = "关闭画板")
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -304,19 +299,12 @@ fun GestureStudioDialog(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("传感器与自定义手势中心", style = MaterialTheme.typography.headlineMedium, color = luma.textPrimary)
-                            Text("手机背部双击 / 三击传感器 · 屏幕双指与自定义画板手势", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                        }
-                        IconButton(onClick = onDismiss) {
-                            Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = luma.textPrimary)
-                        }
-                    }
+                    LumaModalHeader(
+                        eyebrow = "GESTURE & SENSOR STUDIO",
+                        title = "传感器与自定义手势中心",
+                        subtitle = "手机背部双击 / 三击传感器 · 屏幕双指与自定义画板手势",
+                        onDismiss = onDismiss
+                    )
                 }
 
                 // 1. Hardware Back-Tap Sensor Engine Card
@@ -371,34 +359,28 @@ fun GestureStudioDialog(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedButton(
+                                LumaFrostedButton(
+                                    text = "模拟背部双击",
+                                    icon = LumaIcons.TouchApp,
                                     onClick = {
                                         onDismiss()
                                         onTestTrigger(GestureTrigger.BACK_DOUBLE_TAP)
                                     },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .testTag("simulate_back_double_tap"),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(LumaIcons.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("模拟背部双击")
-                                }
-                                OutlinedButton(
+                                        .testTag("simulate_back_double_tap")
+                                )
+                                LumaFrostedButton(
+                                    text = "模拟背部三击",
+                                    icon = LumaIcons.TouchApp,
                                     onClick = {
                                         onDismiss()
                                         onTestTrigger(GestureTrigger.BACK_TRIPLE_TAP)
                                     },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .testTag("simulate_back_triple_tap"),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(LumaIcons.TouchApp, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("模拟背部三击")
-                                }
+                                        .testTag("simulate_back_triple_tap")
+                                )
                             }
                         }
                     }
@@ -439,24 +421,17 @@ fun GestureStudioDialog(
                         }
                         if (config.screenGesturesEnabled) {
                             Spacer(Modifier.height(12.dp))
-                            Button(
+                            LumaPrimaryButton(
+                                text = "打开屏幕手势画板（一笔画 Z / V / O）",
+                                icon = LumaIcons.Draw,
                                 onClick = {
                                     onDismiss()
                                     onOpenStrokePad()
                                 },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("open_stroke_pad_from_studio"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = luma.fabContainer,
-                                    contentColor = luma.fabContent
-                                )
-                            ) {
-                                Icon(LumaIcons.Draw, contentDescription = null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("打开屏幕手势画板（一笔画 Z / V / O）")
-                            }
+                                    .testTag("open_stroke_pad_from_studio")
+                            )
                         }
                     }
                 }

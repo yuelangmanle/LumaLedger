@@ -263,7 +263,10 @@ fun Modifier.lumaFrostedGlass(
 }
 
 /**
- * Apple iOS Hierarchical Depth-Blur Layer Modifier.
+ * Apple iOS Hierarchical Depth Recoil Layer Modifier.
+ * Uses smooth hardware-safe scale recoil, corner rounding, and a tinted frosted scrim
+ * (avoiding per-frame native RenderEffect reallocation on full-screen hierarchies that can
+ * trigger GPU/RenderThread crashes on Android 12–15 OEM ROMs).
  */
 fun Modifier.lumaDepthLayer(
     isModalActive: Boolean,
@@ -271,34 +274,22 @@ fun Modifier.lumaDepthLayer(
 ): Modifier = composed {
     val luma = LocalLumaColors.current
     val scale by animateFloatAsState(
-        targetValue = if (isModalActive) 0.955f else 1f,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (isModalActive) 0.962f else 1f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
         label = "depth_layer_scale"
     )
     val corner by animateDpAsState(
         targetValue = if (isModalActive) 22.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
         label = "depth_layer_corner"
-    )
-    val animatedBlur by animateDpAsState(
-        targetValue = if (isModalActive) blurRadius else 0.dp,
-        animationSpec = tween(durationMillis = 220),
-        label = "depth_layer_blur"
     )
     val scrimAlpha by animateFloatAsState(
         targetValue = if (isModalActive) {
-            if (luma.isDark) 0.28f else 0.12f
+            if (luma.isDark) 0.36f else 0.18f
         } else 0f,
         animationSpec = tween(durationMillis = 200),
         label = "depth_layer_scrim"
     )
-
-    val blurPx = with(LocalDensity.current) { animatedBlur.coerceAtMost(24.dp).toPx() }
-    val composeBlur = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx > 0.5f) {
-        runCatching {
-            RenderEffect.createBlurEffect(blurPx, blurPx, Shader.TileMode.CLAMP).asComposeRenderEffect()
-        }.getOrNull()
-    } else null
 
     this
         .graphicsLayer {
@@ -306,7 +297,6 @@ fun Modifier.lumaDepthLayer(
             scaleY = scale
             shape = RoundedCornerShape(corner)
             clip = corner > 0.dp
-            renderEffect = composeBlur
         }
         .drawWithContent {
             drawContent()

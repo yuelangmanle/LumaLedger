@@ -34,9 +34,13 @@ class OpenAiCompatibleClient {
         val trimmed = baseUrl.trim().trimEnd('/')
         return when {
             trimmed.endsWith("/chat/completions") -> trimmed
-            trimmed.endsWith("/v1") -> "$trimmed/chat/completions"
+            VERSIONED_BASE_REGEX.matches(trimmed) -> "$trimmed/chat/completions"
             else -> "$trimmed/v1/chat/completions"
         }
+    }
+
+    companion object {
+        private val VERSIONED_BASE_REGEX = Regex(".*/v\\d+$")
     }
 
     suspend fun testConnectivity(baseUrl: String, modelName: String, apiKey: String): Result<Long> =

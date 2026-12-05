@@ -9,6 +9,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -21,6 +22,7 @@ import com.example.auto.CustomGestureConfig
 import com.example.auto.GestureAction
 import com.example.auto.GestureTrigger
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -120,7 +122,12 @@ class LocalSecureStore(private val context: Context) {
         val BUDGET_ROLLOVER_ENABLED = booleanPreferencesKey("budget_rollover_enabled")
     }
 
-    val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data.map { prefs ->
+    val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
+        .catch { err ->
+            Log.e(TAG, "DataStore read error; falling back to defaults", err)
+            emit(emptyPreferences())
+        }
+        .map { prefs ->
         val customProfiles = parseCustomProfiles(prefs[Keys.API_PROFILES_JSON])
         val allProfiles = defaultApiProfiles() + customProfiles
         val defaultGesture = CustomGestureConfig()
@@ -251,6 +258,16 @@ class LocalSecureStore(private val context: Context) {
                 AiScenario.BATCH_PARSE -> it[Keys.ROUTING_BATCH] = profileId
                 AiScenario.RECEIPT_OCR -> it[Keys.ROUTING_RECEIPT] = profileId
                 AiScenario.AUTO_NOTIFY -> it[Keys.ROUTING_NOTIFY] = profileId
+            }
+        }
+    }
+
+    suspend fun setAllScenariosRouting(profileId: String, includeVision: Boolean) {
+        context.lumaDataStore.edit {
+            it[Keys.ROUTING_ADVISOR] = profileId
+            it[Keys.ROUTING_BATCH] = profileId
+            if (includeVision) {
+                it[Keys.ROUTING_RECEIPT] = profileId
             }
         }
     }

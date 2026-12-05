@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,7 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -66,9 +64,12 @@ import com.example.firebase.CloudLiveStatus
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaGlassChip
+import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
+import com.example.ui.components.LumaTextField
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.sheets.QuickTemplateManagerSheet
 import com.example.ui.theme.LocalLumaColors
@@ -609,49 +610,7 @@ fun ProfileHubScreen(
             }
         }
 
-        // 6. Achievement Badges Wall
-        item {
-            LumaGlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("成就勋章陈列室", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                    Text(
-                        text = "${state.prefs.unlockedBadges.size}/${FinanceCatalog.badges.size} 已点亮",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = luma.champagne
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FinanceCatalog.badges.forEach { badge ->
-                        val unlocked = badge.id in state.prefs.unlockedBadges
-                        Column(
-                            modifier = Modifier
-                                .width(102.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (unlocked) luma.champagne.copy(alpha = 0.10f) else luma.hairline.copy(alpha = 0.45f))
-                                .border(0.65.dp, if (unlocked) luma.champagne.copy(alpha = 0.45f) else Color.Transparent, RoundedCornerShape(14.dp))
-                                .alpha(if (unlocked) 1f else 0.50f)
-                                .padding(10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(badge.icon, contentDescription = badge.title, tint = if (unlocked) luma.champagne else luma.textTertiary, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.height(4.dp))
-                            Text(badge.title, style = MaterialTheme.typography.labelMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Text(badge.description, style = MaterialTheme.typography.labelSmall, color = luma.textSecondary, maxLines = 2)
-                        }
-                    }
-                }
-            }
-        }
-
-        // 7. Multi-Ledger Management
+        // 6. Multi-Ledger Management
         item {
             LumaGlassCard {
                 Row(
@@ -846,38 +805,51 @@ fun ProfileHubScreen(
     if (showCreateLedgerDialog) {
         var name by remember { mutableStateOf("") }
         var currency by remember { mutableStateOf("CNY") }
-        AlertDialog(
-            onDismissRequest = { showCreateLedgerDialog = false },
-            title = { Text("新建独立账本") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("账本名称（如：京都旅行 / 家庭共享）") }, singleLine = true)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FinanceCatalog.currencies.forEach { c ->
-                            val sel = currency == c.code
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) luma.fabContainer else luma.hairline)
-                                    .clickable { currency = c.code }
-                                    .padding(horizontal = 9.dp, vertical = 5.dp)
-                            ) {
-                                Text(c.code, style = MaterialTheme.typography.labelSmall, color = if (sel) luma.fabContent else luma.textPrimary)
-                            }
+        LumaGlassDialog(
+            title = "新建独立账本",
+            eyebrow = "MULTI-LEDGER",
+            subtitle = "按生活、旅行、家庭或项目独立核算收支",
+            icon = Icons.Rounded.Add,
+            onDismiss = { showCreateLedgerDialog = false },
+            actions = {
+                LumaFrostedButton(
+                    text = "取消",
+                    onClick = { showCreateLedgerDialog = false },
+                    modifier = Modifier.weight(1f)
+                )
+                LumaPrimaryButton(
+                    text = "创建账本",
+                    enabled = name.isNotBlank(),
+                    onClick = {
+                        if (name.isNotBlank()) {
+                            onCreateLedger(name, listOf(0xFF9A7B4F, 0xFF287050, 0xFF3A6B6E, 0xFF495666, 0xFFB84437).random(), "daily", currency)
+                            showCreateLedgerDialog = false
                         }
-                    }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        ) {
+            LumaTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = "账本名称",
+                placeholder = "例如：京都旅行 / 家庭共享"
+            )
+            Text("默认结算币种", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FinanceCatalog.currencies.forEach { c ->
+                    LumaGlassChip(
+                        text = "${c.symbol} ${c.code}",
+                        selected = currency == c.code,
+                        onClick = { currency = c.code }
+                    )
                 }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    if (name.isNotBlank()) {
-                        onCreateLedger(name, listOf(0xFF9A7B4F, 0xFF287050, 0xFF3A6B6E, 0xFF495666, 0xFFB84437).random(), "daily", currency)
-                        showCreateLedgerDialog = false
-                    }
-                }) { Text("创建") }
-            },
-            dismissButton = { TextButton(onClick = { showCreateLedgerDialog = false }) { Text("取消") } }
-        )
+            }
+        }
     }
 
     if (showTemplateManager) {

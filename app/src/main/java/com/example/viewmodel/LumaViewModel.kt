@@ -42,6 +42,7 @@ import com.example.data.SavingsChallengeEntity
 import com.example.data.SavingsGoalEntity
 import com.example.data.TransactionEntity
 import com.example.data.UserPreferencesState
+import com.example.data.defaultApiProfiles
 import com.example.data.normalizeTagsCsv
 import com.example.data.normalizeTagsList
 import com.example.domain.BillingCycleEngine
@@ -190,7 +191,9 @@ data class FinanceDashboardState(
 
     fun activeProfileFor(scenario: AiScenario): ApiProfile {
         val id = prefs.routing.profileIdFor(scenario)
-        return prefs.apiProfiles.firstOrNull { it.id == id } ?: prefs.apiProfiles.first()
+        return prefs.apiProfiles.firstOrNull { it.id == id }
+            ?: prefs.apiProfiles.firstOrNull()
+            ?: defaultApiProfiles().first()
     }
 }
 
@@ -317,18 +320,22 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
-            financeRepo.ensureSeedData()
-            val executed = financeRepo.processDueRecurringRules()
-            if (executed > 0) {
-                showToast("已自动执行 $executed 笔到期周期固定账单")
-            }
-            val prefs = secureStore.getPreferencesOnce()
-            _selectedYearMonth.value = BillingCycleEngine.currentCycleAnchor(
-                System.currentTimeMillis(),
-                prefs.paydayStartDay
-            )
-            if (prefs.localModelPath.isNotBlank()) {
-                aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, prefs.localModelUseGpu)
+            runCatching {
+                financeRepo.ensureSeedData()
+                val executed = financeRepo.processDueRecurringRules()
+                if (executed > 0) {
+                    showToast("已自动执行 $executed 笔到期周期固定账单")
+                }
+                val prefs = secureStore.getPreferencesOnce()
+                _selectedYearMonth.value = BillingCycleEngine.currentCycleAnchor(
+                    System.currentTimeMillis(),
+                    prefs.paydayStartDay
+                )
+                if (prefs.localModelPath.isNotBlank()) {
+                    aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, prefs.localModelUseGpu)
+                }
+            }.onFailure { err ->
+                android.util.Log.e("LumaViewModel", "Startup initialization warning", err)
             }
         }
     }
@@ -451,20 +458,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("已更新账单并同步账户余额")
             } else {
                 val (inserted, streakPair) = financeRepo.addTransaction(tx)
-                val (streak, newBadges) = streakPair
+                val (streak, _) = streakPair
                 checkBudgetAlertAfterExpense(inserted)
-                val badgeMsg = newBadges.firstOrNull()?.let { id ->
-                    FinanceCatalog.badges.firstOrNull { it.id == id }?.title
-                }
-                if (badgeMsg != null) {
-                    showToast("记账成功 · 解锁新勋章「$badgeMsg」")
-                } else {
-                    showToast(
-                        message = "已入账 · 连续打卡第 $streak 天",
-                        actionLabel = "撤回",
-                        onAction = { deleteTransaction(inserted, silent = true) }
-                    )
-                }
+                showToast(
+                    message = "已入账 · 连续打卡第 $streak 天",
+                    actionLabel = "撤回",
+                    onAction = { deleteTransaction(inserted, silent = true) }
+                )
             }
             closeQuickEntry()
         }
@@ -502,11 +502,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     splitAmount = draft.splitAmount * cur.defaultRateToCny
                 )
             }
-            val (streak, badges) = financeRepo.addTransactionsBatch(txs)
-            val badgeTip = badges.firstOrNull()?.let { id ->
-                " · 解锁「${FinanceCatalog.badges.firstOrNull { it.id == id }?.title ?: id}」"
-            }.orEmpty()
-            showToast("已批量入账 ${txs.size} 笔 · 连续打卡 ${streak} 天$badgeTip")
+            val (streak, _) = financeRepo.addTransactionsBatch(txs)
+            showToast("已批量入账 ${txs.size} 笔 · 连续打卡 ${streak} 天")
             closeQuickEntry()
         }
     }
@@ -748,15 +745,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         if (limitAmount <= 0.0) return
         viewModelScope.launch {
             val state = dashboard.value
-            val unlocked = financeRepo.upsertBudget(
+            financeRepo.upsertBudget(
                 ledgerId = state.selectedLedger?.id ?: 1L,
                 monthKey = state.monthKey,
                 categoryId = categoryId,
                 limitAmount = limitAmount,
                 rolloverEnabled = rolloverEnabled
             )
-            if (unlocked) showToast("预算已设定 · 解锁勋章「预算守门员」")
-            else showToast("周期预算已更新")
+            showToast("周期预算已保存")
         }
     }
 
@@ -832,8 +828,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun depositToGoal(goal: SavingsGoalEntity, amount: Double) {
         if (amount <= 0.0) return
         viewModelScope.launch {
-            val unlocked = financeRepo.depositToGoal(goal, amount)
-            if (unlocked) showToast("恭喜达成心愿「${goal.title}」· 解锁「心愿达成者」勋章！")
+            val reached = financeRepo.depositToGoal(goal, amount)
+            if (reached) showToast("恭喜达成心愿「${goal.title}」！")
             else showToast("已向「${goal.title}」注入 ¥${String.format(Locale.US, "%.2f", amount)}")
         }
     }
@@ -994,15 +990,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         modelName: String,
         rawApiKey: String,
         enableThinking: Boolean,
-        supportsVision: Boolean
+        supportsVision: Boolean,
+        applyToAllScenarios: Boolean = false
     ) {
         if (name.isBlank() || baseUrl.isBlank() || modelName.isBlank()) {
             showToast("请完整填写方案名称、Base URL 和模型 ID", isWarning = true)
             return
         }
         viewModelScope.launch {
+            val finalId = id ?: "custom_${UUID.randomUUID().toString().take(8)}"
             val profile = ApiProfile(
-                id = id ?: "custom_${UUID.randomUUID().toString().take(8)}",
+                id = finalId,
                 name = name.trim(),
                 engineType = com.example.ai.AiEngineType.CUSTOM_CLOUD_API,
                 baseUrl = baseUrl.trim(),
@@ -1012,7 +1010,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 isBuiltIn = false
             )
             secureStore.saveCustomProfile(profile, rawApiKey.takeIf { it.isNotBlank() })
-            showToast("已保存云端 API 方案「${profile.name}」（密钥已本地加密）")
+            if (applyToAllScenarios) {
+                secureStore.setAllScenariosRouting(finalId, includeVision = supportsVision)
+                showToast("已保存「${profile.name}」并设为默认 AI 引擎")
+            } else {
+                showToast("已保存云端 API 方案「${profile.name}」（密钥已本地加密）")
+            }
         }
     }
 

@@ -108,18 +108,21 @@ class BackTapSensorDetector(
     private var pendingDoubleTapRunnable: Runnable? = null
 
     fun start() {
-        if (isStarted || sensorManager == null) return
+        val manager = sensorManager ?: return
+        if (isStarted) return
         val accelSensor = linearAccel ?: rawAccel ?: return
         gravityInitialized = false
         tapCount = 0
-        sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME)
-        gyroscope?.let { sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-        isStarted = true
+        runCatching {
+            manager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME)
+            gyroscope?.let { manager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
+            isStarted = true
+        }
     }
 
     fun stop() {
         if (!isStarted) return
-        sensorManager?.unregisterListener(this)
+        runCatching { sensorManager?.unregisterListener(this) }
         pendingDoubleTapRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingDoubleTapRunnable = null
         tapCount = 0
@@ -129,32 +132,34 @@ class BackTapSensorDetector(
 
     override fun onSensorChanged(event: SensorEvent?) {
         val e = event ?: return
+        val values = e.values ?: return
+        if (values.size < 3) return
         when (e.sensor.type) {
             Sensor.TYPE_GYROSCOPE -> {
-                val gx = e.values[0]
-                val gy = e.values[1]
-                val gz = e.values[2]
+                val gx = values[0]
+                val gy = values[1]
+                val gz = values[2]
                 lastGyroMag = sqrt(gx * gx + gy * gy + gz * gz)
             }
             Sensor.TYPE_LINEAR_ACCELERATION -> {
-                processLinearImpulse(e.values[0], e.values[1], e.values[2])
+                processLinearImpulse(values[0], values[1], values[2])
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 if (!gravityInitialized) {
-                    gravity[0] = e.values[0]
-                    gravity[1] = e.values[1]
-                    gravity[2] = e.values[2]
+                    gravity[0] = values[0]
+                    gravity[1] = values[1]
+                    gravity[2] = values[2]
                     gravityInitialized = true
                     return
                 }
                 // High-pass filter to isolate sudden tap impulse from gravity
                 val alpha = 0.82f
-                gravity[0] = alpha * gravity[0] + (1f - alpha) * e.values[0]
-                gravity[1] = alpha * gravity[1] + (1f - alpha) * e.values[1]
-                gravity[2] = alpha * gravity[2] + (1f - alpha) * e.values[2]
-                val lx = e.values[0] - gravity[0]
-                val ly = e.values[1] - gravity[1]
-                val lz = e.values[2] - gravity[2]
+                gravity[0] = alpha * gravity[0] + (1f - alpha) * values[0]
+                gravity[1] = alpha * gravity[1] + (1f - alpha) * values[1]
+                gravity[2] = alpha * gravity[2] + (1f - alpha) * values[2]
+                val lx = values[0] - gravity[0]
+                val ly = values[1] - gravity[1]
+                val lz = values[2] - gravity[2]
                 processLinearImpulse(lx, ly, lz)
             }
         }

@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -35,7 +34,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -62,11 +60,14 @@ import com.example.data.SavingsGoalEntity
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaGlassChip
+import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaLiquidJarCanvas
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.LumaSegmentedControl
+import com.example.ui.components.LumaTextField
 import com.example.ui.components.RollingMoneyText
 import com.example.ui.components.formatMoney
 import com.example.ui.theme.LocalLumaColors
@@ -549,65 +550,107 @@ fun SavingsAssetsScreen(
         }
     }
 
-    // --- Dialogs ---
+    // --- Unified Apple Liquid Glass Level-2 Dialogs ---
     if (showAddGoalDialog) {
         var title by remember { mutableStateOf("") }
         var target by remember { mutableStateOf("") }
         var note by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddGoalDialog = false },
-            title = { Text("新建心愿储蓄罐") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("心愿名称（如：换新笔记本）") }, singleLine = true)
-                    OutlinedTextField(
-                        value = target,
-                        onValueChange = { target = it },
-                        label = { Text("目标金额 (¥)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
-                    )
-                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("备注（可选）") }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val amt = target.toDoubleOrNull() ?: 0.0
-                    if (title.isNotBlank() && amt > 0) {
-                        onAddGoal(title, amt, listOf(0xFF3A6B6E, 0xFF9A7B4F, 0xFF4A6580, 0xFF287050).random(), note)
-                        showAddGoalDialog = false
-                    }
-                }) { Text("创建") }
-            },
-            dismissButton = { TextButton(onClick = { showAddGoalDialog = false }) { Text("取消") } }
-        )
+        LumaGlassDialog(
+            title = "新建心愿储蓄罐",
+            eyebrow = "SAVINGS GOAL",
+            subtitle = "设定专属攒钱目标，支持分次注入并追踪进度",
+            icon = LumaIcons.Savings,
+            onDismiss = { showAddGoalDialog = false },
+            actions = {
+                LumaFrostedButton(
+                    text = "取消",
+                    onClick = { showAddGoalDialog = false },
+                    modifier = Modifier.weight(1f)
+                )
+                LumaPrimaryButton(
+                    text = "创建心愿",
+                    enabled = title.isNotBlank() && (target.toDoubleOrNull() ?: 0.0) > 0,
+                    onClick = {
+                        val amt = target.toDoubleOrNull() ?: 0.0
+                        if (title.isNotBlank() && amt > 0) {
+                            onAddGoal(title, amt, listOf(0xFF3A6B6E, 0xFF9A7B4F, 0xFF4A6580, 0xFF287050).random(), note)
+                            showAddGoalDialog = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        ) {
+            LumaTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = "心愿名称",
+                placeholder = "例如：换新笔记本 / 京都旅行"
+            )
+            LumaTextField(
+                value = target,
+                onValueChange = { target = it },
+                label = "目标金额 (¥)",
+                placeholder = "例如：8000",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+            LumaTextField(
+                value = note,
+                onValueChange = { note = it },
+                label = "备注（可选）",
+                placeholder = "给自己写一句激励的话"
+            )
+        }
     }
 
     depositingGoal?.let { goal ->
         var amountStr by remember { mutableStateOf("200") }
-        AlertDialog(
-            onDismissRequest = { depositingGoal = null },
-            title = { Text("向「${goal.title}」存入资金") },
-            text = {
-                OutlinedTextField(
-                    value = amountStr,
-                    onValueChange = { amountStr = it },
-                    label = { Text("存入金额 (¥)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true
+        LumaGlassDialog(
+            title = "向「${goal.title}」存入资金",
+            eyebrow = "DEPOSIT",
+            subtitle = "当前已攒 ${formatMoney(goal.currentAmount, state.prefs.privacyMask)} / 目标 ${formatMoney(goal.targetAmount, state.prefs.privacyMask)}",
+            icon = LumaIcons.Savings,
+            iconTint = Color(goal.accentHex),
+            onDismiss = { depositingGoal = null },
+            actions = {
+                LumaFrostedButton(
+                    text = "取消",
+                    onClick = { depositingGoal = null },
+                    modifier = Modifier.weight(1f)
                 )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val amt = amountStr.toDoubleOrNull() ?: 0.0
-                    if (amt > 0) {
-                        onDepositGoal(goal, amt)
-                        depositingGoal = null
-                    }
-                }) { Text("确认存入") }
-            },
-            dismissButton = { TextButton(onClick = { depositingGoal = null }) { Text("取消") } }
-        )
+                LumaPrimaryButton(
+                    text = "确认存入",
+                    enabled = (amountStr.toDoubleOrNull() ?: 0.0) > 0,
+                    onClick = {
+                        val amt = amountStr.toDoubleOrNull() ?: 0.0
+                        if (amt > 0) {
+                            onDepositGoal(goal, amt)
+                            depositingGoal = null
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        ) {
+            LumaTextField(
+                value = amountStr,
+                onValueChange = { amountStr = it },
+                label = "存入金额 (¥)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("100", "200", "500", "1000").forEach { preset ->
+                    LumaGlassChip(
+                        text = "+¥$preset",
+                        selected = amountStr == preset,
+                        onClick = { amountStr = preset }
+                    )
+                }
+            }
+        }
     }
 
     if (showBudgetDialog) {
@@ -615,55 +658,64 @@ fun SavingsAssetsScreen(
         var limitStr by remember { mutableStateOf("3000") }
         var rolloverEnabled by remember { mutableStateOf(state.prefs.budgetRolloverEnabled) }
         val options = listOf("ALL" to "账本总预算") + FinanceCatalog.expenseCategories.map { it.id to it.name }
-        AlertDialog(
-            onDismissRequest = { showBudgetDialog = false },
-            title = { Text("设定 ${state.activeCycle.displayTitle} 预算") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        options.take(8).forEach { (id, label) ->
-                            val sel = selectedCat == id
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) luma.sapphire else luma.hairline)
-                                    .clickable { selectedCat = id }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) Color.White else luma.textPrimary)
-                            }
+        LumaGlassDialog(
+            title = "设定 ${state.activeCycle.displayTitle} 预算",
+            eyebrow = "BUDGET LIMIT",
+            subtitle = "支持账本总预算与分类预算，实时计算日均可用额度",
+            icon = LumaIcons.Tune,
+            onDismiss = { showBudgetDialog = false },
+            actions = {
+                LumaFrostedButton(
+                    text = "取消",
+                    onClick = { showBudgetDialog = false },
+                    modifier = Modifier.weight(1f)
+                )
+                LumaPrimaryButton(
+                    text = "保存预算",
+                    enabled = (limitStr.toDoubleOrNull() ?: 0.0) > 0,
+                    onClick = {
+                        val amt = limitStr.toDoubleOrNull() ?: 0.0
+                        if (amt > 0) {
+                            onSaveBudget(selectedCat, amt, rolloverEnabled)
+                            showBudgetDialog = false
                         }
-                    }
-                    OutlinedTextField(
-                        value = limitStr,
-                        onValueChange = { limitStr = it },
-                        label = { Text("周期限额 (¥)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        ) {
+            Text("选择预算范围", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                options.take(10).forEach { (id, label) ->
+                    LumaGlassChip(
+                        text = label,
+                        selected = selectedCat == id,
+                        accentColor = luma.champagne,
+                        onClick = { selectedCat = id }
                     )
-                    if (selectedCat == "ALL") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("自动结转上周期余缺", style = MaterialTheme.typography.bodyMedium)
-                            Switch(checked = rolloverEnabled, onCheckedChange = { rolloverEnabled = it })
-                        }
-                    }
                 }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val amt = limitStr.toDoubleOrNull() ?: 0.0
-                    if (amt > 0) {
-                        onSaveBudget(selectedCat, amt, rolloverEnabled)
-                        showBudgetDialog = false
-                    }
-                }) { Text("保存预算") }
-            },
-            dismissButton = { TextButton(onClick = { showBudgetDialog = false }) { Text("取消") } }
-        )
+            }
+            LumaTextField(
+                value = limitStr,
+                onValueChange = { limitStr = it },
+                label = "周期限额 (¥)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+            if (selectedCat == "ALL") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(luma.hairline.copy(alpha = 0.36f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("自动结转上周期余缺", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
+                    Switch(checked = rolloverEnabled, onCheckedChange = { rolloverEnabled = it })
+                }
+            }
+        }
     }
 
     if (showRecurringDialog) {
@@ -673,119 +725,172 @@ fun SavingsAssetsScreen(
         var isIncome by remember { mutableStateOf(false) }
         var autoLog by remember { mutableStateOf(true) }
         val defaultAccId = state.accounts.firstOrNull()?.id ?: 1L
-        AlertDialog(
-            onDismissRequest = { showRecurringDialog = false },
-            title = { Text("新增周期固定账单") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("名称（如：月租 / 工资 / 视频会员）") }, singleLine = true)
-                    OutlinedTextField(
-                        value = amountStr,
-                        onValueChange = { amountStr = it },
-                        label = { Text("金额 (¥)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
-                    )
-                    OutlinedTextField(
-                        value = dayStr,
-                        onValueChange = { dayStr = it },
-                        label = { Text("每月几号执行 (1-28)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("属于周期收入（如工资）", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = isIncome, onCheckedChange = { isIncome = it })
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("到期自动静默入账", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = autoLog, onCheckedChange = { autoLog = it })
-                    }
+        LumaGlassDialog(
+            title = "新增周期固定账单",
+            eyebrow = "RECURRING PLAN",
+            subtitle = "房租、订阅会员或每月薪资到期自动记账",
+            icon = LumaIcons.Repeat,
+            onDismiss = { showRecurringDialog = false },
+            actions = {
+                LumaFrostedButton(
+                    text = "取消",
+                    onClick = { showRecurringDialog = false },
+                    modifier = Modifier.weight(1f)
+                )
+                LumaPrimaryButton(
+                    text = "保存计划",
+                    enabled = title.isNotBlank() && (amountStr.toDoubleOrNull() ?: 0.0) > 0,
+                    onClick = {
+                        val amt = amountStr.toDoubleOrNull() ?: 0.0
+                        val day = dayStr.toIntOrNull() ?: 1
+                        val type = if (isIncome) "INCOME" else "EXPENSE"
+                        if (title.isNotBlank() && amt > 0) {
+                            val guessedCat = FinanceCatalog.guessCategory(title, type).id
+                            onAddRecurring(title, type, amt, guessedCat, defaultAccId, day, autoLog)
+                            showRecurringDialog = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        ) {
+            LumaTextField(
+                value = title,
+                onValueChange = { title = it },
+                label = "计划名称",
+                placeholder = "例如：月租 / 工资 / 音乐会员"
+            )
+            LumaTextField(
+                value = amountStr,
+                onValueChange = { amountStr = it },
+                label = "金额 (¥)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+            LumaTextField(
+                value = dayStr,
+                onValueChange = { dayStr = it },
+                label = "每月执行日 (1-28)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(luma.hairline.copy(alpha = 0.36f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("属于周期收入（如工资）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
+                    Switch(checked = isIncome, onCheckedChange = { isIncome = it })
                 }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val amt = amountStr.toDoubleOrNull() ?: 0.0
-                    val day = dayStr.toIntOrNull() ?: 1
-                    val type = if (isIncome) "INCOME" else "EXPENSE"
-                    if (title.isNotBlank() && amt > 0) {
-                        val guessedCat = FinanceCatalog.guessCategory(title, type).id
-                        onAddRecurring(title, type, amt, guessedCat, defaultAccId, day, autoLog)
-                        showRecurringDialog = false
-                    }
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { showRecurringDialog = false }) { Text("取消") } }
-        )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                    Text("到期自动静默入账", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
+                    Switch(checked = autoLog, onCheckedChange = { autoLog = it })
+                }
+            }
+        }
     }
 
     if (showAddAccountDialog) {
         var name by remember { mutableStateOf("") }
         var balStr by remember { mutableStateOf("0") }
         var isCredit by remember { mutableStateOf(false) }
-        AlertDialog(
-            onDismissRequest = { showAddAccountDialog = false },
-            title = { Text("新增资金账户") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("账户名称（如：工商储蓄卡）") }, singleLine = true)
-                    OutlinedTextField(
-                        value = balStr,
-                        onValueChange = { balStr = it },
-                        label = { Text(if (isCredit) "当前待还金额 (¥)" else "当前余额 (¥)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("信用负债账户（信用卡/白条）", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = isCredit, onCheckedChange = { isCredit = it })
-                    }
-                }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val bal = balStr.toDoubleOrNull() ?: 0.0
-                    if (name.isNotBlank()) {
-                        onCreateAccount(
-                            name,
-                            if (isCredit) "CREDIT" else "BANK",
-                            bal,
-                            if (isCredit) 0xFFB84437 else 0xFF4A6580,
-                            if (isCredit) "credit" else "bank",
-                            isCredit
-                        )
-                        showAddAccountDialog = false
-                    }
-                }) { Text("添加") }
-            },
-            dismissButton = { TextButton(onClick = { showAddAccountDialog = false }) { Text("取消") } }
-        )
+        LumaGlassDialog(
+            title = "新增资金账户",
+            eyebrow = "ASSET ACCOUNT",
+            subtitle = "同步纳入净资产核算，支持借记卡、现金与信用负债",
+            icon = LumaIcons.AccountBalanceWallet,
+            onDismiss = { showAddAccountDialog = false },
+            actions = {
+                LumaFrostedButton(
+                    text = "取消",
+                    onClick = { showAddAccountDialog = false },
+                    modifier = Modifier.weight(1f)
+                )
+                LumaPrimaryButton(
+                    text = "添加账户",
+                    enabled = name.isNotBlank(),
+                    onClick = {
+                        val bal = balStr.toDoubleOrNull() ?: 0.0
+                        if (name.isNotBlank()) {
+                            onCreateAccount(
+                                name,
+                                if (isCredit) "CREDIT" else "BANK",
+                                bal,
+                                if (isCredit) 0xFFB84437 else 0xFF4A6580,
+                                if (isCredit) "credit" else "bank",
+                                isCredit
+                            )
+                            showAddAccountDialog = false
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        ) {
+            LumaTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = "账户名称",
+                placeholder = "例如：工商储蓄卡 / 招行信用卡"
+            )
+            LumaTextField(
+                value = balStr,
+                onValueChange = { balStr = it },
+                label = if (isCredit) "当前待还金额 (¥)" else "当前余额 (¥)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(luma.hairline.copy(alpha = 0.36f))
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text("信用负债账户（信用卡 / 白条）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
+                Switch(checked = isCredit, onCheckedChange = { isCredit = it })
+            }
+        }
     }
 
     calibratingAccount?.let { acc ->
         var balStr by remember { mutableStateOf(String.format(Locale.US, "%.2f", acc.balance)) }
-        AlertDialog(
-            onDismissRequest = { calibratingAccount = null },
-            title = { Text("校准「${acc.name}」余额") },
-            text = {
-                OutlinedTextField(
-                    value = balStr,
-                    onValueChange = { balStr = it },
-                    label = { Text(if (acc.isLiability) "最新待还欠款 (¥)" else "最新账户余额 (¥)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true
+        LumaGlassDialog(
+            title = "校准「${acc.name}」余额",
+            eyebrow = "BALANCE CALIBRATION",
+            subtitle = "直接更新当前实际余额，不影响历史消费统计",
+            icon = LumaIcons.Edit,
+            iconTint = Color(acc.accentHex),
+            onDismiss = { calibratingAccount = null },
+            actions = {
+                LumaFrostedButton(
+                    text = "取消",
+                    onClick = { calibratingAccount = null },
+                    modifier = Modifier.weight(1f)
                 )
-            },
-            confirmButton = {
-                Button(onClick = {
-                    val v = balStr.toDoubleOrNull()
-                    if (v != null) {
-                        onUpdateAccountBalance(acc, v)
-                        calibratingAccount = null
-                    }
-                }) { Text("确认校准") }
-            },
-            dismissButton = { TextButton(onClick = { calibratingAccount = null }) { Text("取消") } }
-        )
+                LumaPrimaryButton(
+                    text = "确认校准",
+                    enabled = balStr.toDoubleOrNull() != null,
+                    onClick = {
+                        val v = balStr.toDoubleOrNull()
+                        if (v != null) {
+                            onUpdateAccountBalance(acc, v)
+                            calibratingAccount = null
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        ) {
+            LumaTextField(
+                value = balStr,
+                onValueChange = { balStr = it },
+                label = if (acc.isLiability) "最新待还欠款 (¥)" else "最新账户余额 (¥)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+        }
     }
 }

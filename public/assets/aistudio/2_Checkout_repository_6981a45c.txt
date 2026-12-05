@@ -1,0 +1,77 @@
+﻿2026-12-05T09:28:44.2515871Z ##[group]Run actions/checkout@v4
+2026-12-05T09:28:44.2516487Z with:
+2026-12-05T09:28:44.2516719Z   fetch-depth: 0
+2026-12-05T09:28:44.2516961Z   repository: yuelangmanle/LumaLedger
+2026-12-05T09:28:44.2519051Z   token: ***
+2026-12-05T09:28:44.2519272Z   ssh-strict: true
+2026-12-05T09:28:44.2519491Z   ssh-user: git
+2026-12-05T09:28:44.2519716Z   persist-credentials: true
+2026-12-05T09:28:44.2519956Z   clean: true
+2026-12-05T09:28:44.2520197Z   sparse-checkout-cone-mode: true
+2026-12-05T09:28:44.2520458Z   fetch-tags: false
+2026-12-05T09:28:44.2520688Z   show-progress: true
+2026-12-05T09:28:44.2520927Z   lfs: false
+2026-12-05T09:28:44.2521150Z   submodules: false
+2026-12-05T09:28:44.2521375Z   set-safe-directory: true
+2026-12-05T09:28:44.2521619Z   allow-unsafe-pr-checkout: false
+2026-12-05T09:28:44.2522058Z ##[endgroup]
+2026-12-05T09:28:44.5203670Z Syncing repository: yuelangmanle/LumaLedger
+2026-12-05T09:28:44.5205249Z ##[group]Getting Git version info
+2026-12-05T09:28:44.5206372Z Working directory is '/home/runner/work/LumaLedger/LumaLedger'
+2026-12-05T09:28:44.5207353Z [command]/usr/bin/git version
+2026-12-05T09:28:44.5286664Z git version 2.56.1
+2026-12-05T09:28:44.5313484Z ##[endgroup]
+2026-12-05T09:28:44.5336743Z Temporarily overriding HOME='/home/runner/work/_temp/7a615b12-a54b-4025-bc7c-87e405b7df26' before making global git config changes
+2026-12-05T09:28:44.5356609Z Adding repository directory to the temporary git global config as a safe directory
+2026-12-05T09:28:44.5357961Z [command]/usr/bin/git config --global --add safe.directory /home/runner/work/LumaLedger/LumaLedger
+2026-12-05T09:28:44.5421597Z Deleting the contents of '/home/runner/work/LumaLedger/LumaLedger'
+2026-12-05T09:28:44.5422768Z ##[group]Initializing the repository
+2026-12-05T09:28:44.5423756Z [command]/usr/bin/git init /home/runner/work/LumaLedger/LumaLedger
+2026-12-05T09:28:44.5547123Z hint: Using 'master' as the name for the initial branch. This default branch name
+2026-12-05T09:28:44.5569223Z hint: will change to "main" in Git 3.0. To configure the initial branch name
+2026-12-05T09:28:44.5570394Z hint: to use in all of your new repositories, which will suppress this warning,
+2026-12-05T09:28:44.5571131Z hint: call:
+2026-12-05T09:28:44.5586403Z hint:
+2026-12-05T09:28:44.5596654Z hint: 	git config --global init.defaultBranch <name>
+2026-12-05T09:28:44.5597343Z hint:
+2026-12-05T09:28:44.5597949Z hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+2026-12-05T09:28:44.5599200Z hint: 'development'. The just-created branch can be renamed via this command:
+2026-12-05T09:28:44.5599952Z hint:
+2026-12-05T09:28:44.5600470Z hint: 	git branch -m <name>
+2026-12-05T09:28:44.5601002Z hint:
+2026-12-05T09:28:44.5601761Z hint: Disable this message with "git config set advice.defaultBranchName false"
+2026-12-05T09:28:44.5603025Z Initialized empty Git repository in /home/runner/work/LumaLedger/LumaLedger/.git/
+2026-12-05T09:28:44.5605804Z [command]/usr/bin/git remote add origin https://github.com/yuelangmanle/LumaLedger
+2026-12-05T09:28:44.5630969Z ##[endgroup]
+2026-12-05T09:28:44.5631834Z ##[group]Disabling automatic garbage collection
+2026-12-05T09:28:44.5642759Z [command]/usr/bin/git config --local gc.auto 0
+2026-12-05T09:28:44.5714580Z ##[endgroup]
+2026-12-05T09:28:44.5715773Z ##[group]Setting up auth
+2026-12-05T09:28:44.5716903Z [command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+2026-12-05T09:28:44.5787786Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+2026-12-05T09:28:44.6322131Z [command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+2026-12-05T09:28:44.6357370Z [command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+2026-12-05T09:28:44.6612554Z [command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+2026-12-05T09:28:44.6646043Z [command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+2026-12-05T09:28:44.6886700Z [command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+2026-12-05T09:28:44.6922978Z ##[endgroup]
+2026-12-05T09:28:44.6924145Z ##[group]Fetching the repository
+2026-12-05T09:28:44.6932408Z [command]/usr/bin/git -c protocol.version=2 fetch --prune --no-recurse-submodules origin +refs/heads/*:refs/remotes/origin/* +refs/tags/*:refs/tags/*
+2026-12-05T09:28:45.3075955Z From https://github.com/yuelangmanle/LumaLedger
+2026-12-05T09:28:45.3088444Z  * [new branch]      main       -> origin/main
+2026-12-05T09:28:45.3126775Z [command]/usr/bin/git branch --list --remote origin/main
+2026-12-05T09:28:45.3163507Z   origin/main
+2026-12-05T09:28:45.3185351Z [command]/usr/bin/git rev-parse refs/remotes/origin/main
+2026-12-05T09:28:45.3216429Z cd234a5944e0d1ae788fc2c49a62188f44746fdd
+2026-12-05T09:28:45.3227646Z ##[endgroup]
+2026-12-05T09:28:45.3228468Z ##[group]Determining the checkout info
+2026-12-05T09:28:45.3229287Z ##[endgroup]
+2026-12-05T09:28:45.3229850Z [command]/usr/bin/git sparse-checkout disable
+2026-12-05T09:28:45.3357115Z [command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+2026-12-05T09:28:45.3360355Z ##[group]Checking out the ref
+2026-12-05T09:28:45.3360910Z [command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+2026-12-05T09:28:45.3616234Z Switched to a new branch 'main'
+2026-12-05T09:28:45.3639733Z branch 'main' set up to track 'origin/main'.
+2026-12-05T09:28:45.3641107Z ##[endgroup]
+2026-12-05T09:28:45.3705547Z [command]/usr/bin/git log -1 --format=%H
+2026-12-05T09:28:45.3756842Z cd234a5944e0d1ae788fc2c49a62188f44746fdd

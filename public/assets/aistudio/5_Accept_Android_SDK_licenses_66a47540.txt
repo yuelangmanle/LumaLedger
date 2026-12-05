@@ -1,0 +1,11 @@
+﻿2026-12-05T09:28:45.6057033Z ##[group]Run if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+2026-12-05T09:28:45.6057962Z [36;1mif [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then[0m
+2026-12-05T09:28:45.6058806Z [36;1m  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true[0m
+2026-12-05T09:28:45.6059418Z [36;1mfi[0m
+2026-12-05T09:28:45.6099388Z shell: /usr/bin/bash -e {0}
+2026-12-05T09:28:45.6099744Z env:
+2026-12-05T09:28:45.6099998Z   RELEASE_TAG: v2.2.0
+2026-12-05T09:28:45.6100437Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-05T09:28:45.6101037Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
+2026-12-05T09:28:45.6101533Z ##[endgroup]
+2026-12-05T09:28:54.4268153Z yes: standard output: Broken pipe

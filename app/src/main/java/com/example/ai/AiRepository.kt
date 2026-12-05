@@ -6,6 +6,7 @@ import com.example.data.FinanceCatalog
 import com.example.data.LocalSecureStore
 import com.example.data.UserPreferencesState
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -172,6 +173,22 @@ class LumaAiRepository(
         createStructuredParserModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
     }
 
+    private fun isFirebaseInitialized(): Boolean =
+        runCatching { FirebaseApp.getInstance() }.getOrNull() != null
+
+    private fun buildChinaFriendlyGeminiError(e: Throwable? = null): IllegalStateException {
+        if (!isFirebaseInitialized()) {
+            return IllegalStateException(
+                "当前安装包未内置 Firebase 凭证，内置 Gemini 暂不可用。建议前往「我的 → AI 引擎中心」一键配置 DeepSeek / 通义千问 / 智谱 / Kimi 等国内直连模型，或导入 .litertlm 端侧离线模型。"
+            )
+        }
+        val detail = e?.message.orEmpty()
+        return IllegalStateException(
+            "无法连接内置 Gemini（在中国大陆需境外网络，或服务暂时超时）。建议点击下方「AI 引擎中心」一键切换 DeepSeek / 通义千问 / 智谱 / Kimi 国内直连模型，或导入离线模型。" +
+                if (detail.isNotBlank()) "\n(${detail.take(120)})" else ""
+        )
+    }
+
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
@@ -215,6 +232,9 @@ class LumaAiRepository(
     override suspend fun testApiProfile(profile: ApiProfile): Result<Long> {
         return when (profile.engineType) {
             AiEngineType.BUILTIN_GEMINI -> {
+                if (!isFirebaseInitialized()) {
+                    return Result.failure(buildChinaFriendlyGeminiError())
+                }
                 try {
                     val start = System.currentTimeMillis()
                     withTimeout(15_000L) {
@@ -225,7 +245,7 @@ class LumaAiRepository(
                     throw e
                 } catch (e: Exception) {
                     Log.e(TAG, "Firebase AI Logic ping failed", e)
-                    Result.failure(e)
+                    Result.failure(buildChinaFriendlyGeminiError(e))
                 }
             }
             AiEngineType.LOCAL_LITERT_LM -> {
@@ -295,21 +315,30 @@ class LumaAiRepository(
             }
 
             AiEngineType.BUILTIN_GEMINI -> {
+                if (!isFirebaseInitialized()) {
+                    throw buildChinaFriendlyGeminiError()
+                }
                 val fullPrompt = "$systemPrompt\n\n用户问题：$userPrompt"
-                val usedModel = runWithFallback(primaryAdvisorModel, fallbackAdvisorModel) { model, modelName ->
-                    val label = "Gemini · $modelName"
-                    var receivedAny = false
-                    model.generateContentStream(fullPrompt).collect { chunk ->
-                        val delta = chunk.text
-                        if (!delta.isNullOrEmpty()) {
-                            receivedAny = true
-                            emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
+                val usedModel = try {
+                    runWithFallback(primaryAdvisorModel, fallbackAdvisorModel) { model, modelName ->
+                        val label = "Gemini · $modelName"
+                        var receivedAny = false
+                        model.generateContentStream(fullPrompt).collect { chunk ->
+                            val delta = chunk.text
+                            if (!delta.isNullOrEmpty()) {
+                                receivedAny = true
+                                emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
+                            }
                         }
+                        if (!receivedAny) {
+                            throw IllegalStateException("Gemini 返回了空响应，请稍后重试。")
+                        }
+                        label
                     }
-                    if (!receivedAny) {
-                        throw IllegalStateException("Gemini 返回了空响应，请稍后重试。")
-                    }
-                    label
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw buildChinaFriendlyGeminiError(e)
                 }
                 emit(AdvisorStreamEvent.Done(usedModel, isPlaceholderSample = false))
             }
@@ -369,22 +398,44 @@ class LumaAiRepository(
             }
 
             AiEngineType.BUILTIN_GEMINI -> {
-                val (rawJson, usedModel) = runWithFallback(primaryParserModel, fallbackParserModel) { model, modelName ->
-                    val buffer = StringBuilder()
-                    model.generateContentStream("$systemPrompt\n\n用户文本：\n$text").collect { chunk ->
-                        buffer.append(chunk.text.orEmpty())
+                if (!isFirebaseInitialized()) {
+                    return AiParseResult(
+                        drafts = LocalNlpParser.parseBatchParagraph(text),
+                        engineLabel = "本机离线中文引擎（自动回退）",
+                        requiresFirebaseNotice = false,
+                        infoBanner = "当前安装包未配置内置 Gemini，已自动使用本机零延迟中文引擎解析。可在「AI 引擎中心」一键切换 DeepSeek / 通义千问等国内直连模型。"
+                    )
+                }
+                try {
+                    val (rawJson, usedModel) = runWithFallback(primaryParserModel, fallbackParserModel) { model, modelName ->
+                        val buffer = StringBuilder()
+                        model.generateContentStream("$systemPrompt\n\n用户文本：\n$text").collect { chunk ->
+                            buffer.append(chunk.text.orEmpty())
+                        }
+                        buffer.toString() to modelName
                     }
-                    buffer.toString() to modelName
+                    if (rawJson.isBlank()) {
+                        throw IllegalStateException("Gemini 未返回可解析的明细内容。")
+                    }
+                    val parsed = parseStructuredItemsObject(rawJson).ifEmpty {
+                        LocalNlpParser.parseBatchParagraph(text)
+                    }
+                    AiParseResult(
+                        drafts = parsed,
+                        engineLabel = "Gemini 结构化整理 · $usedModel",
+                        requiresFirebaseNotice = false
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Built-in Gemini batch parse failed; falling back to local Chinese NLP", e)
+                    AiParseResult(
+                        drafts = LocalNlpParser.parseBatchParagraph(text),
+                        engineLabel = "本机离线中文引擎（网络回退）",
+                        requiresFirebaseNotice = false,
+                        infoBanner = "内置 Gemini 连接失败（国内需境外网络），已自动切回本机零延迟引擎完成拆解。建议前往「AI 引擎中心」一键配置 DeepSeek / 通义千问国内直连。"
+                    )
                 }
-                if (rawJson.isBlank()) {
-                    throw IllegalStateException("Gemini 未返回可解析的明细内容。")
-                }
-                val parsed = parseStructuredItemsObject(rawJson)
-                AiParseResult(
-                    drafts = parsed,
-                    engineLabel = "Gemini 结构化整理 · $usedModel",
-                    requiresFirebaseNotice = false
-                )
             }
         }
     }
@@ -440,16 +491,25 @@ class LumaAiRepository(
             }
 
             AiEngineType.BUILTIN_GEMINI -> {
+                if (!isFirebaseInitialized()) {
+                    throw buildChinaFriendlyGeminiError()
+                }
                 val multimodalPrompt = content {
                     image(bitmap)
                     text(promptText)
                 }
-                val (rawJson, usedModel) = runWithFallback(primaryParserModel, fallbackParserModel) { model, modelName ->
-                    val buffer = StringBuilder()
-                    model.generateContentStream(multimodalPrompt).collect { chunk ->
-                        buffer.append(chunk.text.orEmpty())
+                val (rawJson, usedModel) = try {
+                    runWithFallback(primaryParserModel, fallbackParserModel) { model, modelName ->
+                        val buffer = StringBuilder()
+                        model.generateContentStream(multimodalPrompt).collect { chunk ->
+                            buffer.append(chunk.text.orEmpty())
+                        }
+                        buffer.toString() to modelName
                     }
-                    buffer.toString() to modelName
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    throw buildChinaFriendlyGeminiError(e)
                 }
                 if (rawJson.isBlank()) {
                     throw IllegalStateException("Gemini 视觉识图返回为空，请更换清晰图片重试。")
@@ -527,7 +587,7 @@ class LumaAiRepository(
         当前账本汇总：
         $contextSummary
 
-        提示：可在「我的 → 模型与 API 路由中心」导入 .litertlm 端侧模型实现离线深度对话，或切换至内置 Gemini 通道。
+        提示：可在「我的 → AI 引擎中心」一键配置 DeepSeek / 通义千问 / 智谱 / Kimi 国内直连模型，或导入 .litertlm 端侧模型实现完全离线深度对话。
         """.trimIndent()
 
     companion object {

@@ -1,0 +1,35 @@
+﻿2026-12-05T09:28:41.9074062Z Current runner version: '2.338.2'
+2026-12-05T09:28:41.9103756Z ##[group]Runner Image Provisioner
+2026-12-05T09:28:41.9104763Z Hosted Compute Agent
+2026-12-05T09:28:41.9105774Z Version: 20261111.635
+2026-12-05T09:28:41.9106744Z Commit: b8a594ea514ff44cadb5342986c68b1eac6e22ed
+2026-12-05T09:28:41.9107744Z Build Date: 2026-11-11T01:49:01Z
+2026-12-05T09:28:41.9108582Z Worker ID: {70c7b538-87df-48d1-b75b-8edf1abeb184}
+2026-12-05T09:28:41.9109504Z Region: eastus2
+2026-12-05T09:28:41.9110333Z Cloud: Azure
+2026-12-05T09:28:41.9111006Z ##[endgroup]
+2026-12-05T09:28:41.9113295Z ##[group]Operating System
+2026-12-05T09:28:41.9114100Z Ubuntu
+2026-12-05T09:28:41.9114905Z 26.04.1
+2026-12-05T09:28:41.9115561Z LTS
+2026-12-05T09:28:41.9116407Z ##[endgroup]
+2026-12-05T09:28:41.9117216Z ##[group]Runner Image
+2026-12-05T09:28:41.9118078Z Image: ubuntu-26.04
+2026-12-05T09:28:41.9118851Z Version: 20261129.15.1
+2026-12-05T09:28:41.9120245Z Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261129.15/images/ubuntu/Ubuntu2604-Readme.md
+2026-12-05T09:28:41.9122516Z Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261129.15
+2026-12-05T09:28:41.9123793Z ##[endgroup]
+2026-12-05T09:28:41.9125303Z ##[group]GITHUB_TOKEN Permissions
+2026-12-05T09:28:41.9127924Z Contents: write
+2026-12-05T09:28:41.9128764Z Metadata: read
+2026-12-05T09:28:41.9129493Z ##[endgroup]
+2026-12-05T09:28:41.9131745Z Secret source: Actions
+2026-12-05T09:28:41.9132886Z Cache mode: write
+2026-12-05T09:28:41.9134066Z Prepare workflow directory
+2026-12-05T09:28:41.9739050Z Prepare all required actions
+2026-12-05T09:28:41.9872181Z Getting action download info
+2026-12-05T09:28:42.1698197Z Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+2026-12-05T09:28:42.2560017Z Download action repository 'actions/setup-java@v4' (SHA:cf277c60eb25467037889841efdb72551f06f6c3)
+2026-12-05T09:28:42.6682597Z Download action repository 'gradle/actions@v4' (SHA:ed408507eac070d1f99cc633dbcf757c94c7933a)
+2026-12-05T09:28:43.9482146Z Download action repository 'softprops/action-gh-release@v2' (SHA:3bb12739c298aeb8a4eeaf626c5b8d85266b0e65)
+2026-12-05T09:28:44.1745064Z Complete job name: Build & Publish LumaLedger APK
