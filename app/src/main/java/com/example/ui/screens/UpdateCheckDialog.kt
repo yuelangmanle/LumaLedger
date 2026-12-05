@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -60,6 +63,7 @@ fun UpdateCheckDialog(
     onDismiss: () -> Unit
 ) {
     val luma = LocalLumaColors.current
+    val context = LocalContext.current
     var slugDraft by remember(repoSlug) { mutableStateOf(repoSlug) }
     var editingRepo by remember { mutableStateOf(false) }
 
@@ -258,18 +262,30 @@ fun UpdateCheckDialog(
                             .clip(RoundedCornerShape(18.dp))
                             .background(luma.hairline.copy(alpha = 0.35f))
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "仓库尚未发布 Release",
+                            text = "暂未检测到公开 Release",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = luma.textPrimary
                         )
                         Text(
-                            text = "当前检测源 ${state.repoSlug} 还没有公开 Release。推送代码至 GitHub 并创建首个 Release（附带 APK 附件）后，即可在此一键检测与下载更新。",
+                            text = "检测源 ${state.repoSlug} 尚未返回公开 Release。如果您刚刚发包，请确认该 GitHub 仓库已设为 Public（私有仓库无法免登录通过 API 读取），或直接点击下方在浏览器中查看。",
                             style = MaterialTheme.typography.bodySmall,
                             color = luma.textSecondary
+                        )
+                        LumaFrostedButton(
+                            text = "在浏览器中打开 Releases 页面",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/${state.repoSlug}/releases"))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -282,7 +298,7 @@ fun UpdateCheckDialog(
                             .background(luma.expenseCoral.copy(alpha = 0.10f))
                             .border(0.75.dp, luma.expenseCoral.copy(alpha = 0.30f), RoundedCornerShape(18.dp))
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -305,6 +321,18 @@ fun UpdateCheckDialog(
                             text = state.message,
                             style = MaterialTheme.typography.bodySmall,
                             color = luma.textSecondary
+                        )
+                        LumaFrostedButton(
+                            text = "直接打开 GitHub Releases 网页",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/$repoSlug/releases"))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }

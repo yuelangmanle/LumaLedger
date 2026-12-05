@@ -96,9 +96,9 @@ class LiteRtLmEngineManager(private val appContext: Context) {
                     conversation = eng.createConversation(
                         ConversationConfig(
                             systemInstruction = Contents.of(
-                                "你是光羽记账的端侧本地隐私财务助手。回答简洁、准确、中文输出；当被要求输出 JSON 时，只返回合法 JSON。"
+                                "你是「光羽记账」端侧本地隐私财务顾问。回答简洁、条理清晰、使用简体中文，直接给结论与可执行建议，不要输出思维链标签。"
                             ),
-                            samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.4)
+                            samplerConfig = SamplerConfig(topK = 24, topP = 0.9, temperature = 0.35)
                         )
                     )
                     _state.value = LocalModelRuntimeState(
@@ -118,7 +118,7 @@ class LiteRtLmEngineManager(private val appContext: Context) {
                         isLoading = false,
                         isReady = false,
                         statusMessage = "模型加载失败，当前自动回退至轻量离线规则引擎",
-                        error = "请确认导入的是有效的 .litertlm 端侧模型文件（推荐 Qwen 2.5 1.5B 或 Gemma 3 1B）"
+                        error = "请确认导入或下载的是有效的 .litertlm 端侧模型文件（推荐 Qwen3 1.7B、Qwen3 0.6B 或 Gemma 4 E2B）"
                     )
                 }
             }
@@ -149,9 +149,26 @@ class LiteRtLmEngineManager(private val appContext: Context) {
                 val conv = conversation
                     ?: throw IllegalStateException("端侧本地大模型尚未加载")
                 isGenerating = true
+                var insideThinkBlock = false
                 try {
                     conv.sendMessageAsync(prompt).collect { msg ->
-                        send(msg.toString())
+                        var text = msg.toString()
+                        if (text.contains("<think>")) {
+                            insideThinkBlock = true
+                            text = text.substringBefore("<think>")
+                        }
+                        if (insideThinkBlock) {
+                            if (text.contains("</think>")) {
+                                insideThinkBlock = false
+                                text = text.substringAfter("</think>")
+                            } else {
+                                return@collect
+                            }
+                        }
+                        val cleaned = text.replace("</think>", "")
+                        if (cleaned.isNotEmpty()) {
+                            send(cleaned)
+                        }
                     }
                 } catch (e: CancellationException) {
                     conv.cancelProcess()
@@ -168,15 +185,17 @@ class LiteRtLmEngineManager(private val appContext: Context) {
             val eng = engine ?: throw IllegalStateException("端侧本地大模型尚未加载")
             val tempConv = eng.createConversation(
                 ConversationConfig(
-                    systemInstruction = Contents.of("你是精准的中文账单解析器，严格按要求输出 JSON，不要包含多余解释。"),
-                    samplerConfig = SamplerConfig(topK = 10, topP = 0.85, temperature = 0.2)
+                    systemInstruction = Contents.of(
+                        "你是高精度中文账单结构化提取器。严禁输出思考过程或解释，只返回合法 JSON 数组。"
+                    ),
+                    samplerConfig = SamplerConfig(topK = 10, topP = 0.85, temperature = 0.15)
                 )
             )
             isGenerating = true
             try {
                 val sb = StringBuilder()
                 tempConv.sendMessageAsync(prompt).collect { msg -> sb.append(msg.toString()) }
-                sb.toString()
+                stripThinkingTags(sb.toString())
             } finally {
                 isGenerating = false
                 try {
@@ -186,6 +205,12 @@ class LiteRtLmEngineManager(private val appContext: Context) {
             }
         }
     }
+
+    private fun stripThinkingTags(raw: String): String =
+        raw.replace(THINK_BLOCK_REGEX, "")
+            .replace("<think>", "")
+            .replace("</think>", "")
+            .trim()
 
     fun unloadModel() {
         scope.launch {
@@ -227,5 +252,6 @@ class LiteRtLmEngineManager(private val appContext: Context) {
 
     companion object {
         private const val TAG = "LiteRtLmManager"
+        private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
     }
 }

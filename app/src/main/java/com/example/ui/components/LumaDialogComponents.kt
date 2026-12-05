@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -426,5 +429,76 @@ fun LumaGlassChip(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+    }
+}
+
+/**
+ * Crash-proof Apple iOS Liquid Glass Bottom Sheet built directly on Compose Dialog + BackHandler.
+ * Completely eliminates the Material3 1.3.0 ModalBottomSheet PredictiveBack / dismissal crashes
+ * on Android 14–15 devices while delivering true frosted optical glass polish and safe insets.
+ */
+@Composable
+fun LumaBottomSheet(
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val luma = LocalLumaColors.current
+    val sheetShape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
+        )
+    ) {
+        androidx.activity.compose.BackHandler(onBack = onDismiss)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (luma.isDark) 0.56f else 0.34f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
+                )
+                .padding(top = 42.dp),
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Column(
+                modifier = modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 620.dp)
+                    .imePadding()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { /* consume taps inside sheet */ }
+                    )
+                    .lumaLiquidGlass(
+                        shape = sheetShape,
+                        elevation = 24.dp,
+                        tintAlpha = if (luma.isDark) 0.94f else 0.97f,
+                        borderWidth = 0.9.dp
+                    )
+                    .navigationBarsPadding()
+                    .padding(top = 10.dp, bottom = 12.dp)
+            ) {
+                // iOS Grab Handle
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .width(40.dp)
+                        .height(4.5.dp)
+                        .clip(CircleShape)
+                        .background(luma.textTertiary.copy(alpha = 0.38f))
+                )
+                Spacer(Modifier.height(10.dp))
+                content()
+            }
+        }
     }
 }

@@ -34,6 +34,7 @@ class OpenAiCompatibleClient {
         val trimmed = baseUrl.trim().trimEnd('/')
         return when {
             trimmed.endsWith("/chat/completions") -> trimmed
+            trimmed.endsWith("/openai") -> "$trimmed/chat/completions"
             VERSIONED_BASE_REGEX.matches(trimmed) -> "$trimmed/chat/completions"
             else -> "$trimmed/v1/chat/completions"
         }

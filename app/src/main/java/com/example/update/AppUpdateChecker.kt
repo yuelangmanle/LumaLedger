@@ -96,72 +96,114 @@ object AppUpdateChecker {
             return@withContext UpdateCheckResult.Error("仓库格式无效，请使用 owner/repo（例如 yuelangmanle/LumaLedger）")
         }
 
-        val url = "https://api.github.com/repos/$cleanSlug/releases/latest"
-        val request = Request.Builder()
-            .url(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("User-Agent", "LumaLedger-Android/$currentVersion")
-            .get()
-            .build()
+        val headers: Request.Builder.() -> Request.Builder = {
+            header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "LumaLedger-Android/$currentVersion")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+        }
 
         runCatching {
-            client.newCall(request).execute().use { response ->
+            // 1. Try /releases/latest first
+            val latestReq = Request.Builder()
+                .url("https://api.github.com/repos/$cleanSlug/releases/latest")
+                .headers()
+                .get()
+                .build()
+
+            var releaseJson: JSONObject? = null
+            client.newCall(latestReq).execute().use { response ->
                 when (response.code) {
-                    404 -> return@withContext UpdateCheckResult.NoReleasePublished(cleanSlug)
-                    403 -> return@withContext UpdateCheckResult.Error("GitHub API 请求频率受限，请稍后再试")
-                }
-                if (!response.isSuccessful) {
-                    return@withContext UpdateCheckResult.Error("检查更新失败 (HTTP ${response.code})")
-                }
-                val body = response.body?.string().orEmpty()
-                val json = JSONObject(body)
-                val tag = json.optString("tag_name").trim()
-                if (tag.isBlank()) {
-                    return@withContext UpdateCheckResult.NoReleasePublished(cleanSlug)
-                }
-                val name = json.optString("name").ifBlank { tag }
-                val notes = json.optString("body").ifBlank { "本次发布包含体验优化与问题修复。" }
-                val published = json.optString("published_at").take(10)
-                val htmlUrl = json.optString("html_url")
-                    .ifBlank { "https://github.com/$cleanSlug/releases/latest" }
-
-                var apkUrl: String? = null
-                var apkName: String? = null
-                var apkSize = 0L
-                val assets = json.optJSONArray("assets")
-                if (assets != null) {
-                    for (i in 0 until assets.length()) {
-                        val asset = assets.optJSONObject(i) ?: continue
-                        val aName = asset.optString("name")
-                        val dUrl = asset.optString("browser_download_url")
-                        if (dUrl.isNotBlank() && aName.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = dUrl
-                            apkName = aName
-                            apkSize = asset.optLong("size", 0L)
-                            break
-                        }
+                    200 -> {
+                        val body = response.body?.string().orEmpty()
+                        if (body.isNotBlank()) releaseJson = JSONObject(body)
                     }
-                }
-
-                val release = ReleaseInfo(
-                    versionTag = tag,
-                    releaseName = name,
-                    releaseNotes = notes,
-                    publishedAt = published,
-                    htmlUrl = htmlUrl,
-                    downloadUrl = apkUrl ?: htmlUrl,
-                    assetFileName = apkName,
-                    assetSizeBytes = apkSize
-                )
-
-                if (SemVer.isNewer(tag, currentVersion)) {
-                    UpdateCheckResult.UpdateAvailable(release)
-                } else {
-                    UpdateCheckResult.UpToDate(currentVersion = currentVersion, latestTag = tag)
+                    403 -> return@withContext UpdateCheckResult.Error("GitHub API 请求频率受限（每小时 60 次），请稍后再试或直接打开 Releases 页面")
+                    404 -> Unit // Fall through to /releases list fallback & private-repo check
+                    else -> return@withContext UpdateCheckResult.Error("检查更新失败 (HTTP ${response.code})")
                 }
             }
+
+            // 2. Fallback to /releases?per_page=5 (catches prereleases & fresh releases before /latest cache updates)
+            if (releaseJson == null) {
+                val listReq = Request.Builder()
+                    .url("https://api.github.com/repos/$cleanSlug/releases?per_page=5")
+                    .headers()
+                    .get()
+                    .build()
+                client.newCall(listReq).execute().use { response ->
+                    when (response.code) {
+                        200 -> {
+                            val arr = org.json.JSONArray(response.body?.string().orEmpty())
+                            for (i in 0 until arr.length()) {
+                                val candidate = arr.optJSONObject(i) ?: continue
+                                if (!candidate.optBoolean("draft", false) && candidate.optString("tag_name").isNotBlank()) {
+                                    releaseJson = candidate
+                                    break
+                                }
+                            }
+                            if (releaseJson == null) {
+                                return@withContext UpdateCheckResult.NoReleasePublished(cleanSlug)
+                            }
+                        }
+                        404 -> {
+                            // GitHub returns 404 for Private repositories when unauthenticated!
+                            return@withContext UpdateCheckResult.Error(
+                                "无法读取 $cleanSlug 的 Release（HTTP 404）。如果该 GitHub 仓库当前是 Private（私有仓库），应用无法免登录检查更新——请在 GitHub 仓库 Settings 中改为 Public 公开，或点击下方直接打开网页查看。"
+                            )
+                        }
+                        403 -> return@withContext UpdateCheckResult.Error("GitHub API 请求频率受限，请稍后再试")
+                        else -> return@withContext UpdateCheckResult.Error("检查更新失败 (HTTP ${response.code})")
+                    }
+                }
+            }
+
+            val json = releaseJson ?: return@withContext UpdateCheckResult.NoReleasePublished(cleanSlug)
+            val tag = json.optString("tag_name").trim()
+            if (tag.isBlank()) {
+                return@withContext UpdateCheckResult.NoReleasePublished(cleanSlug)
+            }
+            val name = json.optString("name").ifBlank { tag }
+            val notes = json.optString("body").ifBlank { "本次发布包含体验优化与问题修复。" }
+            val published = json.optString("published_at").take(10)
+            val htmlUrl = json.optString("html_url")
+                .ifBlank { "https://github.com/$cleanSlug/releases/latest" }
+
+            var apkUrl: String? = null
+            var apkName: String? = null
+            var apkSize = 0L
+            val assets = json.optJSONArray("assets")
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val asset = assets.optJSONObject(i) ?: continue
+                    val aName = asset.optString("name")
+                    val dUrl = asset.optString("browser_download_url")
+                    if (dUrl.isNotBlank() && aName.endsWith(".apk", ignoreCase = true)) {
+                        apkUrl = dUrl
+                        apkName = aName
+                        apkSize = asset.optLong("size", 0L)
+                        break
+                    }
+                }
+            }
+
+            val release = ReleaseInfo(
+                versionTag = tag,
+                releaseName = name,
+                releaseNotes = notes,
+                publishedAt = published,
+                htmlUrl = htmlUrl,
+                downloadUrl = apkUrl ?: htmlUrl,
+                assetFileName = apkName,
+                assetSizeBytes = apkSize
+            )
+
+            if (SemVer.isNewer(tag, currentVersion)) {
+                UpdateCheckResult.UpdateAvailable(release)
+            } else {
+                UpdateCheckResult.UpToDate(currentVersion = currentVersion, latestTag = tag)
+            }
         }.getOrElse { err ->
-            UpdateCheckResult.Error("网络连接异常：${err.localizedMessage ?: "无法连接 GitHub Releases"}")
+            UpdateCheckResult.Error("网络连接异常：${err.localizedMessage ?: "无法连接 GitHub Releases（中国大陆网络波动时可重试）"}")
         }
     }
 

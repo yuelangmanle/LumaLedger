@@ -17,8 +17,12 @@ import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
 import com.example.ai.LiteRtLmEngineManager
 import com.example.ai.LocalModelRuntimeState
+import com.example.ai.LocalModelStoreManager
 import com.example.ai.LocalNlpParser
 import com.example.ai.LumaAiRepository
+import com.example.ai.ModelMirrorSource
+import com.example.ai.ModelStoreUiState
+import com.example.ai.OnDeviceModelCatalogItem
 import com.example.ai.ParsedTransactionDraft
 import com.example.auto.BackTapSensitivity
 import com.example.auto.GestureAction
@@ -222,6 +226,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AppDatabase.getInstance(application.applicationContext)
     private val financeRepo = FinanceRepository(db, secureStore)
     private val localEngineManager = LiteRtLmEngineManager(application.applicationContext)
+    private val localModelStore = LocalModelStoreManager(application.applicationContext)
     private val aiRepo: AiRepository = LumaAiRepository(secureStore, localEngineManager)
     private val cloudSyncRepo: CloudSyncRepository by lazy { CloudSyncRepository(application.applicationContext) }
 
@@ -266,6 +271,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     val aiState: StateFlow<AiUiState> = _aiState.asStateFlow()
 
     val localModelState: StateFlow<LocalModelRuntimeState> = aiRepo.localModelState
+    val modelStoreState: StateFlow<ModelStoreUiState> = localModelStore.state
+    val modelStoreCatalog: List<OnDeviceModelCatalogItem> = localModelStore.catalog
 
     private var advisorJob: Job? = null
 
@@ -1074,6 +1081,57 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             if (prefs.localModelPath.isNotBlank()) {
                 aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, useGpu)
             }
+        }
+    }
+
+    fun setProfileAsDefaultForAll(profile: ApiProfile) = viewModelScope.launch {
+        secureStore.setAllScenariosRouting(profile.id, includeVision = profile.supportsVision)
+        showToast("已将「${profile.name}」设为默认 AI 引擎")
+    }
+
+    fun selectModelMirrorSource(source: ModelMirrorSource) {
+        localModelStore.selectMirrorSource(source)
+    }
+
+    fun downloadStoreModel(item: OnDeviceModelCatalogItem) {
+        showToast("开始下载 ${item.name}（${localModelStore.state.value.selectedSource.label}）")
+        localModelStore.startDownload(item) { file, displayName ->
+            viewModelScope.launch {
+                val useGpu = dashboard.value.prefs.localModelUseGpu
+                secureStore.setLocalModel(file.absolutePath, displayName, useGpu)
+                aiRepo.loadLocalModel(file.absolutePath, displayName, useGpu)
+                showToast("「$displayName」下载完成，正在加载端侧推理引擎")
+            }
+        }
+    }
+
+    fun cancelStoreModelDownload(modelId: String) {
+        localModelStore.cancelDownload(modelId)
+        showToast("已取消模型下载")
+    }
+
+    fun activateDownloadedStoreModel(item: OnDeviceModelCatalogItem) {
+        val file = localModelStore.state.value.downloadedFiles[item.id]
+        if (file == null || !file.exists()) {
+            showToast("未找到已下载的模型文件，请重新下载", isWarning = true)
+            return
+        }
+        viewModelScope.launch {
+            val useGpu = dashboard.value.prefs.localModelUseGpu
+            secureStore.setLocalModel(file.absolutePath, item.name, useGpu)
+            aiRepo.loadLocalModel(file.absolutePath, item.name, useGpu)
+            showToast("正在加载端侧模型「${item.name}」")
+        }
+    }
+
+    fun deleteDownloadedStoreModel(item: OnDeviceModelCatalogItem) {
+        val currentLoaded = dashboard.value.prefs.localModelPath
+        val file = localModelStore.state.value.downloadedFiles[item.id]
+        localModelStore.deleteDownloadedModel(item.id)
+        if (file != null && currentLoaded == file.absolutePath) {
+            clearLocalModel()
+        } else {
+            showToast("已删除离线模型「${item.name}」释放存储空间")
         }
     }
 

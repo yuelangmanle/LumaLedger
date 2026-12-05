@@ -87,7 +87,6 @@ import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : FragmentActivity() {
@@ -130,6 +129,7 @@ class MainActivity : FragmentActivity() {
             val toast by viewModel.toast.collectAsStateWithLifecycle()
             val aiState by viewModel.aiState.collectAsStateWithLifecycle()
             val localModelState by viewModel.localModelState.collectAsStateWithLifecycle()
+            val modelStoreState by viewModel.modelStoreState.collectAsStateWithLifecycle()
             val cloudLiveStatus by viewModel.cloudLiveStatus.collectAsStateWithLifecycle()
             val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
             val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
@@ -267,22 +267,12 @@ class MainActivity : FragmentActivity() {
                             ) {
                                 HorizontalPager(
                                     state = pagerState,
-                                    beyondViewportPageCount = 1,
+                                    beyondViewportPageCount = 4,
                                     userScrollEnabled = !ledgerBatchMode,
                                     modifier = Modifier.fillMaxSize()
                                 ) { pageIdx ->
                                     val tab = MainTab.entries[pageIdx]
-                                    val pageOffset = abs((pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .graphicsLayer {
-                                                val scale = 1f - pageOffset * 0.03f
-                                                scaleX = scale
-                                                scaleY = scale
-                                                alpha = 1f - pageOffset * 0.18f
-                                            }
-                                    ) {
+                                    Box(modifier = Modifier.fillMaxSize()) {
                                         when (tab) {
                                             MainTab.LEDGER -> LedgerScreen(
                                                 state = dashboard,
@@ -417,11 +407,11 @@ class MainActivity : FragmentActivity() {
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .navigationBarsPadding()
-                                            .padding(bottom = 86.dp)
+                                            .padding(bottom = 90.dp)
                                     )
                                 }
 
-                                // Apple iOS 26 Liquid Glass 5-Tab Floating Dock synced 1:1 with HorizontalPager
+                                // Apple iOS 26 Liquid Glass 5-Tab Floating Dock synced smoothly with HorizontalPager
                                 if (!ledgerBatchMode) {
                                     val liveDockPosition = if (isDockDragging) {
                                         dockScrubPos
@@ -433,13 +423,18 @@ class MainActivity : FragmentActivity() {
                                     LumaFloatingDock(
                                         selectedTab = activeTab,
                                         dockPosition = liveDockPosition,
-                                        onScrubPosition = { pos ->
-                                            dockScrubPos = pos
-                                            val nearest = pos.roundToInt().coerceIn(0, MainTab.entries.lastIndex)
-                                            val frac = (pos - nearest).coerceIn(-0.499f, 0.499f)
-                                            dockScrubJob?.cancel()
-                                            dockScrubJob = scope.launch {
-                                                runCatching { pagerState.scrollToPage(nearest, frac) }
+                                        onScrubPosition = { crossedPos ->
+                                            val targetIdx = crossedPos.roundToInt().coerceIn(0, MainTab.entries.lastIndex)
+                                            dockScrubPos = targetIdx.toFloat()
+                                            val targetTab = MainTab.entries[targetIdx]
+                                            if (viewModel.activeTab.value != targetTab) {
+                                                viewModel.selectTab(targetTab)
+                                            }
+                                            if (pagerState.currentPage != targetIdx) {
+                                                dockScrubJob?.cancel()
+                                                dockScrubJob = scope.launch {
+                                                    runCatching { pagerState.scrollToPage(targetIdx) }
+                                                }
                                             }
                                         },
                                         onSelectTab = { tab ->
@@ -489,11 +484,19 @@ class MainActivity : FragmentActivity() {
                             state = dashboard,
                             aiState = aiState,
                             localModelState = localModelState,
+                            modelStoreState = modelStoreState,
+                            modelStoreCatalog = viewModel.modelStoreCatalog,
                             onDismiss = { apiHubOpen = false },
                             onSetScenarioRoute = viewModel::setScenarioRouting,
+                            onSetProfileAsDefault = viewModel::setProfileAsDefaultForAll,
                             onSaveCustomProfile = viewModel::saveCustomApiProfile,
                             onDeleteCustomProfile = viewModel::deleteCustomApiProfile,
                             onTestProfile = viewModel::testApiProfile,
+                            onSelectMirrorSource = viewModel::selectModelMirrorSource,
+                            onDownloadStoreModel = viewModel::downloadStoreModel,
+                            onCancelStoreDownload = viewModel::cancelStoreModelDownload,
+                            onActivateStoreModel = viewModel::activateDownloadedStoreModel,
+                            onDeleteStoreModel = viewModel::deleteDownloadedStoreModel,
                             onImportLocalModel = viewModel::importLocalModelFromUri,
                             onToggleLocalGpu = viewModel::toggleLocalModelGpu,
                             onClearLocalModel = viewModel::clearLocalModel

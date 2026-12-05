@@ -35,16 +35,13 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -68,7 +65,9 @@ import com.example.data.TransactionEntity
 import com.example.data.normalizeTagsList
 import com.example.domain.LedgerFilterCriteria
 import com.example.domain.LedgerSortOrder
+import com.example.ui.components.LumaBottomSheet
 import com.example.ui.components.LumaFrostedButton
+import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
@@ -86,7 +85,7 @@ import java.util.Locale
 /**
  * Multi-Dimensional Filter & Sort Bottom Sheet (Account, Currency, Tags, Amount Range, Sort Order).
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MultiFilterBottomSheet(
     criteria: LedgerFilterCriteria,
@@ -96,7 +95,6 @@ fun MultiFilterBottomSheet(
     onDismiss: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var selectedAccountIds by remember(criteria) { mutableStateOf(criteria.accountIds) }
     var selectedCurrencies by remember(criteria) { mutableStateOf(criteria.currencies) }
@@ -109,16 +107,10 @@ fun MultiFilterBottomSheet(
     }
     var sortOrder by remember(criteria) { mutableStateOf(criteria.sortOrder) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = luma.canvasBackground,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-    ) {
+    LumaBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 18.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -132,9 +124,7 @@ fun MultiFilterBottomSheet(
                     Icon(LumaIcons.FilterList, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(20.dp))
                     Text("多维组合筛选与排序", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(LumaIcons.Close, contentDescription = "关闭", tint = luma.textSecondary)
-                }
+                LumaFrostedCloseButton(onClick = onDismiss)
             }
 
             // Sort order
@@ -727,7 +717,6 @@ fun RefundOffsetDialog(
  * Click-to-Drill-Down Sheet launched when user taps a Donut Category, Anomaly Alert, or Tag Row.
  * Lists all matching transactions and enables direct Edit, Refund Offset, Settle Reimburse, or Delete.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoryOrTagDrillDownSheet(
     title: String,
@@ -743,20 +732,13 @@ fun CategoryOrTagDrillDownSheet(
     onDismiss: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val accountsMap = remember(accounts) { accounts.associateBy { it.id } }
     val dateFmt = remember { SimpleDateFormat("M月d日 HH:mm", Locale.CHINA) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = luma.canvasBackground,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-    ) {
+    LumaBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
         ) {
             Row(
@@ -776,9 +758,7 @@ fun CategoryOrTagDrillDownSheet(
                         Text(subtitle, style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
                     }
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(LumaIcons.Close, contentDescription = "关闭", tint = luma.textSecondary)
-                }
+                LumaFrostedCloseButton(onClick = onDismiss)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -888,7 +868,7 @@ fun CategoryOrTagDrillDownSheet(
 /**
  * 2-Second Quick Template Manager Sheet (View, Delete, Create reusable consumption templates).
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickTemplateManagerSheet(
     templates: List<QuickTemplateEntity>,
@@ -900,19 +880,12 @@ fun QuickTemplateManagerSheet(
     onDismiss: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showCreateForm by remember { mutableStateOf(false) }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = luma.canvasBackground,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-    ) {
+    LumaBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -925,9 +898,7 @@ fun QuickTemplateManagerSheet(
                     Text("常用消费速记模板", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
                     Text("点一下即刻入账，支持 4 秒内 Toast 一键撤回", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
                 }
-                IconButton(onClick = onDismiss) {
-                    Icon(LumaIcons.Close, contentDescription = "关闭", tint = luma.textSecondary)
-                }
+                LumaFrostedCloseButton(onClick = onDismiss)
             }
 
             if (showCreateForm) {

@@ -376,8 +376,17 @@ class LumaAiRepository(
 
             AiEngineType.LOCAL_LITERT_LM -> {
                 if (localEngine.isModelReady()) {
+                    val compactLocalPrompt = """
+                        /no_think
+                        将以下中文记账文本提取为 JSON 数组。
+                        字段：type("EXPENSE"或"INCOME"), amount(正数), currencyCode("CNY"), categoryId(food/drink/transport/shopping/housing/entertainment/travel/medical/study/social/other_exp/salary/bonus/invest/reimburse_in/gift_in/other_inc), accountHint(如微信/支付宝/储蓄卡/信用卡), note(简短说明), reimburseStatus("NONE"/"PENDING_REIMBURSE"/"PENDING_AA"), splitAmount(数字)。
+                        示例输入：微信买瑞幸咖啡18元，打车32元可报销
+                        示例输出：[{"type":"EXPENSE","amount":18,"currencyCode":"CNY","categoryId":"drink","accountHint":"微信","note":"瑞幸咖啡","reimburseStatus":"NONE","splitAmount":0},{"type":"EXPENSE","amount":32,"currencyCode":"CNY","categoryId":"transport","accountHint":"","note":"打车","reimburseStatus":"PENDING_REIMBURSE","splitAmount":32}]
+                        实际输入：$text
+                        只输出 JSON 数组：
+                    """.trimIndent()
                     val parsed = try {
-                        val raw = localEngine.generateSingleTurn("$systemPrompt 只返回 JSON 数组。\n\n用户输入：$text")
+                        val raw = localEngine.generateSingleTurn(compactLocalPrompt)
                         parseJsonDraftArray(raw)
                     } catch (e: Exception) {
                         Log.w(TAG, "Local LLM batch parse fell back to rules", e)
@@ -535,7 +544,11 @@ class LumaAiRepository(
 
     private fun parseJsonDraftArray(raw: String): List<ParsedTransactionDraft> {
         return try {
-            val cleaned = raw.trim()
+            val cleaned = raw
+                .replace(THINK_TAG_REGEX, "")
+                .replace("<think>", "")
+                .replace("</think>", "")
+                .trim()
                 .removePrefix("```json")
                 .removePrefix("```")
                 .removeSuffix("```")
@@ -592,5 +605,6 @@ class LumaAiRepository(
 
     companion object {
         private const val TAG = "LumaAiRepository"
+        private val THINK_TAG_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
     }
 }

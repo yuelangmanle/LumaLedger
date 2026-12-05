@@ -61,6 +61,7 @@ import com.example.data.FinanceCatalog
 import com.example.data.LedgerEntity
 import com.example.data.QuickTemplateEntity
 import com.example.firebase.CloudLiveStatus
+import com.example.firebase.isFirebaseConfigured
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
@@ -228,9 +229,10 @@ fun ProfileHubScreen(
             }
         }
 
-        // 2. Local-First & Optional Google Cloud Sync Card
-        item {
-            LumaGlassCard {
+        // 2. Local-First & Optional Google Cloud Sync Card (only shown when Firebase is bundled)
+        if (isFirebaseConfigured(context)) {
+            item {
+                LumaGlassCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -348,6 +350,7 @@ fun ProfileHubScreen(
                     }
                 }
             }
+        }
         }
 
         // 2.5 Payday Cycle, Budget Rollover & Quick Templates Hub

@@ -29,16 +29,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,11 +58,14 @@ import com.example.data.MoneyMath
 import com.example.data.TransactionEntity
 import com.example.data.normalizeTagsCsv
 import com.example.data.normalizeTagsList
+import com.example.ui.components.LumaBottomSheet
 import com.example.ui.components.LumaFrostedButton
+import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
+import com.example.ui.components.LumaTextField
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
@@ -76,7 +74,7 @@ import com.example.viewmodel.FinanceDashboardState
 import com.example.viewmodel.QuickEntryTab
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QuickEntrySheet(
     state: FinanceDashboardState,
@@ -94,8 +92,7 @@ fun QuickEntrySheet(
     onSaveBatchDrafts: (List<ParsedTransactionDraft>, String) -> Unit
 ) {
     val luma = LocalLumaColors.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var activeTabIdx by remember(initialTab) { mutableIntStateOf(QuickEntryTab.entries.indexOf(initialTab)) }
+    var activeTabIdx by remember(initialTab) { mutableIntStateOf(QuickEntryTab.entries.indexOf(initialTab).coerceAtLeast(0)) }
 
     // Manual Entry State
     var flowIdx by remember(editingTx) {
@@ -160,16 +157,10 @@ fun QuickEntrySheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = luma.canvasBackground,
-        shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
-    ) {
+    LumaBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -183,11 +174,10 @@ fun QuickEntrySheet(
                 Text(
                     text = if (editingTx != null) "编辑账单" else "光羽极速记账",
                     style = MaterialTheme.typography.titleLarge,
-                    color = luma.textPrimary
+                    color = luma.textPrimary,
+                    fontWeight = FontWeight.SemiBold
                 )
-                IconButton(onClick = onDismiss) {
-                    Icon(LumaIcons.Close, contentDescription = "关闭", tint = luma.textSecondary)
-                }
+                LumaFrostedCloseButton(onClick = onDismiss)
             }
 
             if (editingTx == null) {
@@ -381,12 +371,11 @@ fun QuickEntrySheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                OutlinedTextField(
+                                LumaTextField(
                                     value = customTagInput,
                                     onValueChange = { customTagInput = it },
-                                    placeholder = { Text("自定义标签，如：京都、宠物") },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(14.dp),
+                                    label = "自定义标签",
+                                    placeholder = "如：京都、宠物",
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(
@@ -399,7 +388,7 @@ fun QuickEntrySheet(
                                         }
                                     }
                                 ) {
-                                    Text("+ 添加标签")
+                                    Text("+ 添加")
                                 }
                             }
                         }
@@ -433,15 +422,12 @@ fun QuickEntrySheet(
                         }
                     }
 
-                    OutlinedTextField(
+                    LumaTextField(
                         value = note,
                         onValueChange = { note = it },
-                        placeholder = { Text("添加备注（如：和朋友吃火锅、打车去机场）") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("manual_note_input")
+                        label = "账单备注",
+                        placeholder = "如：和朋友吃火锅、打车去机场",
+                        modifier = Modifier.testTag("manual_note_input")
                     )
 
                     // Optional "Save as 2-Second Quick Template" toggle on new Expense/Income
@@ -463,13 +449,11 @@ fun QuickEntrySheet(
                             Switch(checked = saveAsTemplate, onCheckedChange = { saveAsTemplate = it })
                         }
                         if (saveAsTemplate) {
-                            OutlinedTextField(
+                            LumaTextField(
                                 value = templateTitle,
                                 onValueChange = { templateTitle = it },
-                                placeholder = { Text("模板短名（留空默认用备注或分类名）") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                label = "模板短名",
+                                placeholder = "留空默认用备注或分类名"
                             )
                         }
                     }
@@ -559,15 +543,14 @@ fun QuickEntrySheet(
                         color = luma.sapphire
                     )
 
-                    OutlinedTextField(
+                    LumaTextField(
                         value = aiSingleInput,
                         onValueChange = { aiSingleInput = it },
-                        label = { Text("说/输入一句话（如：昨晚打车回酒店46块微信付的）") },
+                        label = "说 / 输入一句话记账",
+                        placeholder = "如：昨晚打车回酒店46块微信付的",
+                        singleLine = false,
                         minLines = 2,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ai_single_input")
+                        modifier = Modifier.testTag("ai_single_input")
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -618,18 +601,16 @@ fun QuickEntrySheet(
                     Text(
                         text = "一段话智能整理所有支出与收入 · 当前路由：${activeBatch.name}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = luma.aiViolet
+                        color = luma.sapphire
                     )
-                    OutlinedTextField(
+                    LumaTextField(
                         value = aiBatchInput,
                         onValueChange = { aiBatchInput = it },
-                        label = { Text("输入一整天或整趟旅行的收支流水…") },
-                        placeholder = { Text("例：早饭包子豆浆12元微信，坐地铁4块，中午和同事吃火锅AA我付了136支付宝，下午报销差旅费350进储蓄卡，晚上超市买水果54.5") },
+                        label = "输入一整天或整趟旅行的收支流水",
+                        placeholder = "例：早饭包子豆浆12元微信，坐地铁4块，中午和同事吃火锅AA我付了136支付宝，下午报销差旅费350进储蓄卡，晚上超市买水果54.5",
+                        singleLine = false,
                         minLines = 4,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("ai_batch_input")
+                        modifier = Modifier.testTag("ai_batch_input")
                     )
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

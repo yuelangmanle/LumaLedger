@@ -702,10 +702,11 @@ fun LumaQuickAddOrb(
 
 /**
  * Apple iOS 26 Liquid Glass 5-Tab Floating Dock ("液态玻璃导航栏"):
- * - Synchronized 1:1 with HorizontalPager fractional scroll [dockPosition]
- * - Supports direct horizontal finger scrubbing right over the dock bar
- * - Refracting optical glass lens capsule stretches fluidly with velocity, lifts slightly,
- *   magnifies hovered icons/labels smoothly, and triggers micro-haptics at tab crossings.
+ * - Rest state: crisp frosted pill track with soft recessed active capsule & high-contrast active accent
+ * - Drag / scrub state: a raised optical Liquid Glass magnifying lens bubble swells beyond the dock
+ *   top/bottom edges with prismatic chromatic rim dispersion & magnifies icons/labels passing beneath it
+ * - Zero-jank performance: drives horizontal bubble translation purely via graphicsLayer (no per-pixel
+ *   HorizontalPager scroll thrashing), notifying tab crossings cleanly on integer boundaries.
  */
 @Composable
 fun LumaFloatingDock(
@@ -721,7 +722,7 @@ fun LumaFloatingDock(
     val density = LocalDensity.current
     val tabs = MainTab.entries
     val maxIdx = (tabs.size - 1).coerceAtLeast(1)
-    val dockShape = RoundedCornerShape(30.dp)
+    val dockShape = RoundedCornerShape(34.dp)
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPos by remember { mutableFloatStateOf(dockPosition) }
@@ -736,44 +737,87 @@ fun LumaFloatingDock(
     }
 
     val effectivePos = (if (isScrubbing) scrubPos else dockPosition).coerceIn(0f, maxIdx.toFloat())
+
+    // Smooth spring expansion when finger presses & glides (matches Apple iOS 26 magnifying droplet)
+    val lensExpandProgress by animateFloatAsState(
+        targetValue = if (isScrubbing) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        label = "liquid_lens_expand"
+    )
     val animatedStretchX by animateFloatAsState(
-        targetValue = if (isScrubbing) (1.06f + scrubVelocityStretch.coerceIn(0f, 0.14f)) else 1f,
-        animationSpec = spring(dampingRatio = 0.66f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (isScrubbing) (1.22f + scrubVelocityStretch.coerceIn(0f, 0.14f)) else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
         label = "liquid_lens_stretch_x"
     )
     val animatedStretchY by animateFloatAsState(
-        targetValue = if (isScrubbing) 1.08f else 1f,
-        animationSpec = spring(dampingRatio = 0.66f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (isScrubbing) 1.32f else 1f,
+        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
         label = "liquid_lens_stretch_y"
     )
+
+    val activeAccent = if (luma.isDark) Color(0xFFE4C58D) else Color(0xFF0E9F6E)
+    val inactiveInk = if (luma.isDark) Color(0xFFA2A3AE) else Color(0xFF18191D)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 14.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
+        // Outer unclipped host (84dp tall) so the magnified Liquid Glass bubble overflows top & bottom cleanly
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
-                .height(66.dp)
-                .lumaLiquidGlass(
-                    shape = dockShape,
-                    elevation = 16.dp,
-                    highlightBias = effectivePos / maxIdx.toFloat(),
-                    tintAlpha = if (luma.isDark) 0.80f else 0.84f,
-                    borderWidth = 0.95.dp
-                )
-                .padding(4.dp)
+                .height(82.dp),
+            contentAlignment = Alignment.Center
         ) {
-            val itemWidth = maxWidth / tabs.size
+            val trackHorizontalPad = 5.dp
+            val innerWidth = maxWidth - trackHorizontalPad * 2
+            val itemWidth = innerWidth / tabs.size
             val itemWidthPx = with(density) { itemWidth.toPx().coerceAtLeast(1f) }
 
+            // 1. Base Frosted Translucent Capsule Dock Track (64dp tall)
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .height(64.dp)
+                    .shadow(
+                        elevation = if (luma.isDark) 12.dp else 18.dp,
+                        shape = dockShape,
+                        ambientColor = Color(0x28000000),
+                        spotColor = Color(0x22000000)
+                    )
+                    .clip(dockShape)
+                    .background(
+                        brush = Brush.verticalGradient(
+                            colors = if (luma.isDark) {
+                                listOf(Color(0xE823252C), Color(0xE017181E))
+                            } else {
+                                listOf(Color(0xF5FFFFFF), Color(0xEBF7F8FA))
+                            }
+                        )
+                    )
+                    .border(
+                        width = 0.9.dp,
+                        brush = Brush.verticalGradient(
+                            colors = if (luma.isDark) {
+                                listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f))
+                            } else {
+                                listOf(Color.White.copy(alpha = 0.98f), Color(0x18000000))
+                            }
+                        ),
+                        shape = dockShape
+                    )
+            )
+
+            // 2. Interactive Scrubbing Overlay & Tab Items
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(82.dp)
+                    .padding(horizontal = trackHorizontalPad)
                     .pointerInput(tabs.size) {
                         detectHorizontalDragGestures(
                             onDragStart = { startOffset ->
@@ -781,20 +825,25 @@ fun LumaFloatingDock(
                                 onDragStateChanged(true)
                                 val touchedIdx = (startOffset.x / itemWidthPx - 0.5f).coerceIn(0f, maxIdx.toFloat())
                                 scrubPos = touchedIdx
-                                scrubVelocityStretch = 0.06f
-                                onScrubPosition(touchedIdx)
+                                scrubVelocityStretch = 0.05f
+                                val crossedIdx = touchedIdx.roundToInt().coerceIn(0, maxIdx)
+                                if (crossedIdx != lastHapticTabIdx) {
+                                    lastHapticTabIdx = crossedIdx
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onScrubPosition(crossedIdx.toFloat())
+                                }
                             },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
                                 val next = (scrubPos + dragAmount / itemWidthPx).coerceIn(0f, maxIdx.toFloat())
                                 scrubPos = next
-                                scrubVelocityStretch = (abs(dragAmount) / 28f).coerceIn(0f, 0.14f)
-                                onScrubPosition(next)
+                                scrubVelocityStretch = (abs(dragAmount) / 26f).coerceIn(0f, 0.14f)
 
                                 val crossedIdx = next.roundToInt().coerceIn(0, maxIdx)
                                 if (crossedIdx != lastHapticTabIdx) {
                                     lastHapticTabIdx = crossedIdx
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onScrubPosition(crossedIdx.toFloat())
                                 }
                             },
                             onDragEnd = {
@@ -806,37 +855,45 @@ fun LumaFloatingDock(
                                 onSelectTab(tabs[targetTabIdx])
                             },
                             onDragCancel = {
+                                val targetTabIdx = scrubPos.roundToInt().coerceIn(0, maxIdx)
                                 isScrubbing = false
                                 scrubVelocityStretch = 0f
                                 onDragStateChanged(false)
-                                val targetTabIdx = scrubPos.roundToInt().coerceIn(0, maxIdx)
                                 onSelectTab(tabs[targetTabIdx])
                             }
                         )
                     }
             ) {
-                // Sliding Liquid Glass Optical Lens Capsule
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset((effectivePos * itemWidthPx).roundToInt(), 0) }
-                        .width(itemWidth)
-                        .fillMaxHeight()
-                        .lumaLiquidGlass(
-                            shape = RoundedCornerShape(26.dp),
-                            elevation = if (isScrubbing) 8.dp else 4.dp,
-                            highlightBias = effectivePos / maxIdx.toFloat(),
-                            tintAlpha = if (luma.isDark) 0.44f else 0.78f,
-                            borderWidth = 0.9.dp,
-                            stretchX = animatedStretchX,
-                            stretchY = animatedStretchY,
-                            isActiveLens = true
-                        )
-                )
+                // 2a. Rest-State Recessed Pill Highlight (fades out cleanly as magnifying lens rises)
+                if (lensExpandProgress < 0.96f) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(itemWidth)
+                            .height(54.dp)
+                            .graphicsLayer {
+                                translationX = effectivePos * itemWidthPx
+                                alpha = (1f - lensExpandProgress).coerceIn(0f, 1f)
+                            }
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(
+                                if (luma.isDark) Color.White.copy(alpha = 0.14f)
+                                else Color(0xFFE4E6EB).copy(alpha = 0.78f)
+                            )
+                    )
+                }
 
-                Row(modifier = Modifier.fillMaxSize()) {
+                // 2b. Tab Icons & Labels (smoothly magnified when lens glides over them)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .height(64.dp)
+                ) {
                     tabs.forEachIndexed { idx, tab ->
-                        val proximity = (1f - abs(effectivePos - idx)).coerceIn(0f, 1f)
-                        val active = proximity > 0.55f || (!isScrubbing && tab == selectedTab)
+                        val distance = abs(effectivePos - idx)
+                        val proximity = (1f - distance / 0.92f).coerceIn(0f, 1f)
+                        val active = proximity > 0.52f || (!isScrubbing && tab == selectedTab)
                         val icon = when (tab) {
                             MainTab.LEDGER -> if (active) LumaIcons.ReceiptLong else LumaIcons.ReceiptLongOutlined
                             MainTab.STATS -> if (active) LumaIcons.PieChart else LumaIcons.PieChartOutlined
@@ -844,15 +901,15 @@ fun LumaFloatingDock(
                             MainTab.SAVINGS -> if (active) LumaIcons.Savings else LumaIcons.SavingsOutlined
                             MainTab.PROFILE -> if (active) LumaIcons.Tune else LumaIcons.TuneOutlined
                         }
-                        val iconScale = 1f + proximity * (if (isScrubbing) 0.16f else 0.08f)
-                        val tintColor = if (proximity > 0.5f) luma.textPrimary else luma.textTertiary
+                        val magnifyScale = 1f + proximity * (0.06f + lensExpandProgress * 0.22f)
+                        val tintColor = if (proximity > 0.45f) activeAccent else inactiveInk
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .testTag("nav_tab_${tab.name.lowercase()}")
-                                .clip(RoundedCornerShape(26.dp))
+                                .clip(RoundedCornerShape(28.dp))
                                 .clickable(
                                     interactionSource = remember { MutableInteractionSource() },
                                     indication = null
@@ -868,27 +925,84 @@ fun LumaFloatingDock(
                                 contentDescription = tab.title,
                                 tint = tintColor,
                                 modifier = Modifier
-                                    .size(21.dp)
+                                    .size(22.dp)
                                     .graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
+                                        scaleX = magnifyScale
+                                        scaleY = magnifyScale
                                     }
                             )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = tab.title,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                 color = tintColor,
                                 maxLines = 1,
                                 modifier = Modifier.graphicsLayer {
-                                    val textScale = 0.96f + proximity * 0.06f
+                                    val textScale = 0.96f + proximity * (0.05f + lensExpandProgress * 0.14f)
                                     scaleX = textScale
                                     scaleY = textScale
                                 }
                             )
                         }
                     }
+                }
+
+                // 2c. Raised Apple iOS 26 Optical Liquid Glass Magnifying Lens Bubble (drawn OVER icons)
+                if (lensExpandProgress > 0.02f) {
+                    val bubbleShape = RoundedCornerShape(36.dp)
+                    val prismaticRim = Brush.sweepGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.95f * lensExpandProgress),
+                            Color(0xFF7BE8FF).copy(alpha = 0.52f * lensExpandProgress),
+                            Color(0xFFB59CFF).copy(alpha = 0.45f * lensExpandProgress),
+                            Color.White.copy(alpha = 0.85f * lensExpandProgress),
+                            Color(0xFFFFD39B).copy(alpha = 0.48f * lensExpandProgress),
+                            Color(0xFF6FE4C6).copy(alpha = 0.46f * lensExpandProgress),
+                            Color.White.copy(alpha = 0.95f * lensExpandProgress)
+                        )
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .width(itemWidth)
+                            .height(58.dp)
+                            .graphicsLayer {
+                                translationX = effectivePos * itemWidthPx
+                                scaleX = animatedStretchX
+                                scaleY = animatedStretchY
+                                alpha = lensExpandProgress.coerceIn(0f, 1f)
+                            }
+                            .shadow(
+                                elevation = 14.dp,
+                                shape = bubbleShape,
+                                ambientColor = Color(0x2A000000),
+                                spotColor = Color(0x22000000)
+                            )
+                            .clip(bubbleShape)
+                            .background(
+                                brush = Brush.verticalGradient(
+                                    colors = if (luma.isDark) {
+                                        listOf(
+                                            Color.White.copy(alpha = 0.20f),
+                                            Color.White.copy(alpha = 0.05f),
+                                            Color.White.copy(alpha = 0.16f)
+                                        )
+                                    } else {
+                                        listOf(
+                                            Color.White.copy(alpha = 0.56f),
+                                            Color.White.copy(alpha = 0.14f),
+                                            Color.White.copy(alpha = 0.48f)
+                                        )
+                                    }
+                                )
+                            )
+                            .border(
+                                width = 1.6.dp,
+                                brush = prismaticRim,
+                                shape = bubbleShape
+                            )
+                    )
                 }
             }
         }

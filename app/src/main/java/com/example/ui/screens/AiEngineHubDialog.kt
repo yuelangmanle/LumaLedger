@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,30 +26,35 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -55,6 +62,11 @@ import com.example.ai.AiEngineType
 import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
 import com.example.ai.LocalModelRuntimeState
+import com.example.ai.ModelDownloadProgress
+import com.example.ai.ModelMirrorSource
+import com.example.ai.ModelStoreUiState
+import com.example.ai.OnDeviceModelCatalogItem
+import com.example.firebase.isFirebaseConfigured
 import com.example.ui.components.LumaAmbientBackdrop
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
@@ -63,68 +75,94 @@ import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaPrimaryButton
+import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.AiUiState
 import com.example.viewmodel.FinanceDashboardState
+import java.util.Locale
 
-private data class ChinaAiProviderPreset(
-    val shortLabel: String,
-    val profileName: String,
+private data class CloudProviderTemplate(
+    val id: String,
+    val label: String,
+    val tag: String,
+    val defaultName: String,
     val baseUrl: String,
     val modelName: String,
     val supportsVision: Boolean,
-    val subtitle: String
+    val hint: String
 )
 
-private val CHINA_DIRECT_AI_PRESETS = listOf(
-    ChinaAiProviderPreset(
-        shortLabel = "DeepSeek",
-        profileName = "DeepSeek 深度求索",
-        baseUrl = "https://api.deepseek.com/v1",
+private val CLOUD_PROVIDER_TEMPLATES = listOf(
+    CloudProviderTemplate(
+        id = "deepseek",
+        label = "DeepSeek",
+        tag = "国内直连",
+        defaultName = "DeepSeek-V3",
+        baseUrl = "https://api.deepseek.com",
         modelName = "deepseek-chat",
         supportsVision = false,
-        subtitle = "国内直连 · 账单分析性价比首选"
+        hint = "platform.deepseek.com 申请 API Key · 中文财税语义与性价比极佳"
     ),
-    ChinaAiProviderPreset(
-        shortLabel = "通义千问",
-        profileName = "通义千问 Qwen",
+    CloudProviderTemplate(
+        id = "qwen",
+        label = "通义千问",
+        tag = "国内直连",
+        defaultName = "通义千问 Plus",
         baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
         modelName = "qwen-plus",
         supportsVision = false,
-        subtitle = "阿里云百炼 · 国内高速稳定"
+        hint = "阿里云百炼控制台申请 Key · 大陆低延迟稳定直连"
     ),
-    ChinaAiProviderPreset(
-        shortLabel = "千问识图 VL",
-        profileName = "通义千问识图 VL",
+    CloudProviderTemplate(
+        id = "qwen_vl",
+        label = "千问识图 VL",
+        tag = "支持小票",
+        defaultName = "通义千问 VL 视觉",
         baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        modelName = "qwen-vl-plus",
+        modelName = "qwen-vl-max",
         supportsVision = true,
-        subtitle = "国内直连 · 支持小票与支付截图识图"
+        hint = "支持国内直连拍照识别小票与微信/支付宝账单截图"
     ),
-    ChinaAiProviderPreset(
-        shortLabel = "智谱 GLM-4",
-        profileName = "智谱 GLM-4 Flash",
+    CloudProviderTemplate(
+        id = "zhipu",
+        label = "智谱 GLM-4",
+        tag = "有免费额度",
+        defaultName = "智谱 GLM-4-Flash",
         baseUrl = "https://open.bigmodel.cn/api/paas/v4",
         modelName = "glm-4-flash",
         supportsVision = false,
-        subtitle = "智谱清言 · 官方高速免费档"
+        hint = "open.bigmodel.cn 注册即领免费额度 · 轻量极速"
     ),
-    ChinaAiProviderPreset(
-        shortLabel = "Kimi",
-        profileName = "Kimi Moonshot",
+    CloudProviderTemplate(
+        id = "kimi",
+        label = "Kimi 月之暗面",
+        tag = "国内直连",
+        defaultName = "Kimi Moonshot",
         baseUrl = "https://api.moonshot.cn/v1",
         modelName = "moonshot-v1-8k",
         supportsVision = false,
-        subtitle = "月之暗面 · 长段自然语言拆单出色"
+        hint = "platform.moonshot.cn 申请 Key · 长账单总结流畅"
     ),
-    ChinaAiProviderPreset(
-        shortLabel = "硅基流动",
-        profileName = "硅基流动 SiliconFlow",
+    CloudProviderTemplate(
+        id = "siliconflow",
+        label = "硅基流动",
+        tag = "聚合高速",
+        defaultName = "硅基流动 DeepSeek",
         baseUrl = "https://api.siliconflow.cn/v1",
-        modelName = "Qwen/Qwen2.5-7B-Instruct",
+        modelName = "deepseek-ai/DeepSeek-V3",
         supportsVision = false,
-        subtitle = "国内聚合平台 · 开源模型有免费额度"
+        hint = "cloud.siliconflow.cn 聚合 Qwen / DeepSeek 等开源大模型"
+    ),
+    CloudProviderTemplate(
+        id = "gemini_byok",
+        label = "Google Gemini",
+        tag = "自带 Key",
+        defaultName = "Google Gemini 2.5 Flash",
+        baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+        modelName = "gemini-2.5-flash",
+        supportsVision = true,
+        hint = "使用个人 Google AI Studio API Key（aistudio.google.com），支持视觉识图"
     )
 )
 
@@ -134,345 +172,291 @@ fun AiEngineHubDialog(
     state: FinanceDashboardState,
     aiState: AiUiState,
     localModelState: LocalModelRuntimeState,
+    modelStoreState: ModelStoreUiState,
+    modelStoreCatalog: List<OnDeviceModelCatalogItem>,
     onDismiss: () -> Unit,
     onSetScenarioRoute: (AiScenario, String) -> Unit,
+    onSetProfileAsDefault: (ApiProfile) -> Unit,
     onSaveCustomProfile: (String?, String, String, String, String, Boolean, Boolean, Boolean) -> Unit,
     onDeleteCustomProfile: (String) -> Unit,
     onTestProfile: (ApiProfile) -> Unit,
+    onSelectMirrorSource: (ModelMirrorSource) -> Unit,
+    onDownloadStoreModel: (OnDeviceModelCatalogItem) -> Unit,
+    onCancelStoreDownload: (String) -> Unit,
+    onActivateStoreModel: (OnDeviceModelCatalogItem) -> Unit,
+    onDeleteStoreModel: (OnDeviceModelCatalogItem) -> Unit,
     onImportLocalModel: (Uri, Boolean) -> Unit,
     onToggleLocalGpu: (Boolean) -> Unit,
     onClearLocalModel: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    var editingProfile by remember { mutableStateOf<ApiProfile?>(null) }
-    var preselectedPreset by remember { mutableStateOf<ChinaAiProviderPreset?>(null) }
-    var showAddProfileModal by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val firebaseAvailable = remember(context) { isFirebaseConfigured(context) }
 
-    val modelFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    var activeSectionTab by remember { mutableIntStateOf(0) } // 0=云端API, 1=离线商店, 2=场景路由
+    var editingProfile by remember { mutableStateOf<ApiProfile?>(null) }
+    var showProfileEditor by remember { mutableStateOf(false) }
+
+    val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             onImportLocalModel(uri, state.prefs.localModelUseGpu)
         }
     }
 
+    // In public open-source builds without google-services.json, cleanly hide built-in Firebase Gemini
+    val visibleProfiles = remember(state.prefs.apiProfiles, firebaseAvailable) {
+        state.prefs.apiProfiles.filter { profile ->
+            firebaseAvailable || profile.engineType != AiEngineType.BUILTIN_GEMINI
+        }
+    }
+    val cloudProfiles = remember(visibleProfiles) {
+        visibleProfiles.filter { it.engineType != AiEngineType.LOCAL_LITERT_LM }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
-            LazyColumn(
+        BackHandler(onBack = onDismiss)
+        LumaAmbientBackdrop {
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .navigationBarsPadding()
+                    .imePadding()
             ) {
-                item {
-                    LumaModalHeader(
-                        eyebrow = "AI ENGINE & CHINA DIRECT",
-                        title = "AI 引擎与国内直连中心",
-                        subtitle = "无需外网即可一键接入国产大模型，或完全离线运行端侧模型",
-                        onDismiss = onDismiss
-                    )
-                }
+                // Header
+                LumaModalHeader(
+                    eyebrow = "AI ENGINE HUB",
+                    title = "AI 引擎与模型中心",
+                    subtitle = "云端直连 · 端侧离线商店 · 场景智能路由",
+                    onDismiss = onDismiss,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
+                )
 
-                // 0. Mainland China Direct-Connect 1-Tap Presets Card
-                item {
-                    LumaGlassCard {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .background(luma.champagne.copy(alpha = 0.15f))
-                                    .border(0.6.dp, luma.champagne.copy(alpha = 0.30f), RoundedCornerShape(11.dp)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = LumaIcons.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = luma.champagne,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "中国大陆直连 · 一键配置",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = luma.textPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "点选下方任意国内厂商，粘贴 API Key 即可免外网秒连",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = luma.textSecondary
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CHINA_DIRECT_AI_PRESETS.forEach { preset ->
-                                LumaGlassChip(
-                                    text = if (preset.supportsVision) "${preset.shortLabel} · 识图" else preset.shortLabel,
-                                    selected = false,
+                // Clean 3-tab segmented control
+                LumaSegmentedControl(
+                    items = listOf("云端 API", "离线商店", "场景路由"),
+                    selectedIndex = activeSectionTab,
+                    onSelect = { activeSectionTab = it },
+                    modifier = Modifier
+                        .padding(horizontal = 16.dp)
+                        .testTag("ai_hub_tab_control")
+                )
+
+                Spacer(Modifier.height(10.dp))
+
+                LazyColumn(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 72.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    when (activeSectionTab) {
+                        // ==============================================================
+                        // TAB 0: CLOUD API (Unified, zero overlapping sections!)
+                        // ==============================================================
+                        0 -> {
+                            item {
+                                LumaPrimaryButton(
+                                    text = "添加云端模型方案（DeepSeek / 千问 / Gemini）",
+                                    icon = Icons.Rounded.Add,
                                     onClick = {
                                         editingProfile = null
-                                        preselectedPreset = preset
-                                        showAddProfileModal = true
+                                        showProfileEditor = true
                                     },
-                                    modifier = Modifier.testTag("china_preset_${preset.shortLabel}")
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "说明：内置 Gemini 通过 Firebase AI Logic + App Check 免登录直连，但在大陆需境外网络；使用上方国内直连或下方 .litertlm 端侧模型则完全无需外网，密钥仅以 Android Keystore 硬件加密存于本机。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = luma.textTertiary
-                        )
-                    }
-                }
-
-                // 1. 4-Scenario Free Routing Matrix
-                item {
-                    LumaGlassCard {
-                        Text("按功能场景自由路由", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                        Spacer(Modifier.height(4.dp))
-                        Text("点击任意场景切换该功能使用的云端或本地引擎", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
-                        Spacer(Modifier.height(10.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            AiScenario.entries.forEach { scenario ->
-                                var menuExpanded by remember { mutableStateOf(false) }
-                                val current = state.activeProfileFor(scenario)
-                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(luma.hairline.copy(alpha = 0.4f))
-                                        .clickable { menuExpanded = true }
-                                        .padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(scenario.displayName, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                                        Text(scenario.subtitle, style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    Box {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(luma.champagne.copy(alpha = 0.14f))
-                                                .border(0.6.dp, luma.champagne.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
-                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag("add_api_profile_button")
+                                )
+                            }
+
+                            item {
+                                Text(
+                                    text = "支持中国大陆免翻墙直连与个人 Google Gemini API Key，所有密钥仅通过 Android Keystore 本地加密保管。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = luma.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                            }
+
+                            if (cloudProfiles.isEmpty()) {
+                                item {
+                                    LumaGlassCard {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
+                                            Icon(
+                                                imageVector = LumaIcons.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = luma.champagne,
+                                                modifier = Modifier.size(28.dp)
+                                            )
                                             Text(
-                                                text = current.name.take(12),
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = luma.champagne,
+                                                text = "暂未配置云端 API 方案",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = luma.textPrimary,
                                                 fontWeight = FontWeight.SemiBold
                                             )
-                                        }
-                                        DropdownMenu(
-                                            expanded = menuExpanded,
-                                            onDismissRequest = { menuExpanded = false }
-                                        ) {
-                                            state.prefs.apiProfiles.forEach { p ->
-                                                DropdownMenuItem(
-                                                    text = {
-                                                        Column {
-                                                            Text(
-                                                                text = p.name,
-                                                                fontWeight = if (p.id == current.id) FontWeight.Bold else FontWeight.Normal
-                                                            )
-                                                            Text(
-                                                                text = p.modelName,
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = luma.textSecondary
-                                                            )
-                                                        }
-                                                    },
-                                                    onClick = {
-                                                        onSetScenarioRoute(scenario, p.id)
-                                                        menuExpanded = false
-                                                    }
-                                                )
-                                            }
+                                            Text(
+                                                text = "点击上方按钮，一键选用 DeepSeek、通义千问、智谱 GLM-4、Kimi 或个人 Gemini Key；也可切换「离线商店」完全离线使用。",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = luma.textSecondary
+                                            )
                                         }
                                     }
                                 }
+                            } else {
+                                items(cloudProfiles, key = { it.id }) { profile ->
+                                    val isDefault = state.prefs.routing.advisorProfileId == profile.id &&
+                                        state.prefs.routing.batchParseProfileId == profile.id
+                                    CloudProfileCard(
+                                        profile = profile,
+                                        isDefault = isDefault,
+                                        isTesting = aiState.testingProfileId == profile.id,
+                                        onSetDefault = { onSetProfileAsDefault(profile) },
+                                        onTest = { onTestProfile(profile) },
+                                        onEdit = {
+                                            editingProfile = profile
+                                            showProfileEditor = true
+                                        },
+                                        onDelete = { onDeleteCustomProfile(profile.id) }
+                                    )
+                                }
                             }
                         }
-                    }
-                }
 
-                // 2. Local On-Device LLM (LiteRT-LM)
-                item {
-                    LumaGlassCard {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Icon(LumaIcons.Memory, contentDescription = null, tint = luma.incomeGreen)
-                            Text("端侧本地大模型（100% 离线免外网）", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "推荐导入 Qwen 2.5 1.5B（中文口语账单极佳）或 Gemma 3 1B 的 .litertlm 模型文件，彻底断网也能隐私解析与对话；未导入时自动由零延迟本地规则引擎兜底。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = luma.textSecondary
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background((if (localModelState.isReady) luma.incomeGreen else luma.sapphire).copy(alpha = 0.12f))
-                                .padding(12.dp)
-                        ) {
-                            Column {
+                        // ==============================================================
+                        // TAB 1: ON-DEVICE MODEL STORE (China Mirror + Global HF)
+                        // ==============================================================
+                        1 -> {
+                            // 1. Active Runtime Status Card
+                            item {
+                                LocalEngineStatusCard(
+                                    localModelState = localModelState,
+                                    useGpu = state.prefs.localModelUseGpu,
+                                    onToggleGpu = onToggleLocalGpu,
+                                    onImportLocal = { modelPicker.launch(arrayOf("*/*")) },
+                                    onUnload = onClearLocalModel
+                                )
+                            }
+
+                            // 2. Download Mirror Selector
+                            item {
+                                LumaGlassCard {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "模型下载源",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = luma.textPrimary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = modelStoreState.selectedSource.subtitle,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = luma.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Spacer(Modifier.height(10.dp))
+                                    LumaSegmentedControl(
+                                        items = listOf("国内高速镜像", "国外官方源"),
+                                        selectedIndex = if (modelStoreState.selectedSource == ModelMirrorSource.CHINA_MIRROR) 0 else 1,
+                                        onSelect = { idx ->
+                                            onSelectMirrorSource(
+                                                if (idx == 0) ModelMirrorSource.CHINA_MIRROR
+                                                else ModelMirrorSource.GLOBAL_HUGGINGFACE
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("model_mirror_selector")
+                                    )
+                                }
+                            }
+
+                            // 3. Curated On-Device Models List
+                            item {
                                 Text(
-                                    text = localModelState.statusMessage,
+                                    text = "精选端侧大模型商店（LiteRT-LM · 100% 本地离线）",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = if (localModelState.isReady) luma.incomeGreen else luma.sapphire
+                                    color = luma.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                                 )
-                                if (localModelState.modelDisplayName.isNotBlank()) {
-                                    Text("模型文件：${localModelState.modelDisplayName}", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
-                                }
-                                localModelState.error?.let {
-                                    Text(it, style = MaterialTheme.typography.labelSmall, color = luma.expenseCoral)
-                                }
                             }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "优先使用 GPU 加速推理（不支持时自动回退 CPU）",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = luma.textPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Switch(
-                                checked = state.prefs.localModelUseGpu,
-                                onCheckedChange = onToggleLocalGpu
-                            )
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            LumaPrimaryButton(
-                                text = "导入 .litertlm 模型",
-                                icon = LumaIcons.FolderOpen,
-                                onClick = { modelFileLauncher.launch(arrayOf("*/*")) },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("import_local_model_button")
-                            )
-                            if (state.prefs.localModelPath.isNotBlank()) {
-                                LumaFrostedButton(
-                                    text = "卸载",
-                                    onClick = onClearLocalModel
+
+                            items(modelStoreCatalog, key = { it.id }) { catalogItem ->
+                                val downloadedFile = modelStoreState.downloadedFiles[catalogItem.id]
+                                val progress = modelStoreState.activeDownloads[catalogItem.id]
+                                val isCurrentlyLoaded = downloadedFile != null &&
+                                    state.prefs.localModelPath == downloadedFile.absolutePath &&
+                                    localModelState.isReady
+                                ModelStoreItemCard(
+                                    item = catalogItem,
+                                    downloadedFileSizeBytes = downloadedFile?.length(),
+                                    progress = progress,
+                                    isLoaded = isCurrentlyLoaded,
+                                    onDownload = { onDownloadStoreModel(catalogItem) },
+                                    onCancel = { onCancelStoreDownload(catalogItem.id) },
+                                    onActivate = { onActivateStoreModel(catalogItem) },
+                                    onDelete = { onDeleteStoreModel(catalogItem) }
                                 )
                             }
                         }
-                    }
-                }
 
-                // 3. Cloud API Profiles Library
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("API 方案库", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
-                            Text("Keystore 硬件加密 · 支持任意 OpenAI 兼容接口", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
-                        }
-                        LumaFrostedButton(
-                            text = "新增方案",
-                            icon = Icons.Rounded.Add,
-                            onClick = {
-                                editingProfile = null
-                                preselectedPreset = null
-                                showAddProfileModal = true
-                            },
-                            modifier = Modifier.testTag("add_api_profile_button")
-                        )
-                    }
-                }
-
-                items(state.prefs.apiProfiles, key = { it.id }) { profile ->
-                    val isTesting = aiState.testingProfileId == profile.id
-                    LumaGlassCard(contentPadding = 14.dp) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(profile.name, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                                    if (!profile.isBuiltIn) {
-                                        Icon(Icons.Rounded.Lock, contentDescription = "已加密", tint = luma.incomeGreen, modifier = Modifier.size(14.dp))
-                                    }
-                                    if (profile.supportsVision) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(luma.champagne.copy(alpha = 0.14f))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text("识图", style = MaterialTheme.typography.labelSmall, color = luma.champagne)
-                                        }
-                                    }
-                                }
-                                Text("模型：${profile.modelName}", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                                Text("地址：${profile.baseUrl}", style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
-                                if (profile.engineType == AiEngineType.BUILTIN_GEMINI) {
-                                    Text("Firebase AI Logic + App Check · 境外网络免登录可用", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen)
-                                }
-                                profile.lastLatencyMs?.let { ms ->
-                                    Text("上次测速：${ms}ms", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen)
-                                }
+                        // ==============================================================
+                        // TAB 2: SCENARIO ROUTING MATRIX
+                        // ==============================================================
+                        2 -> {
+                            item {
+                                Text(
+                                    text = "按使用场景分别指定最合适的引擎：例如日常对话用云端模型，通知自动记账用零延迟本地引擎。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = luma.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
                             }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(luma.hairline.copy(alpha = 0.5f))
-                                        .border(0.6.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
-                                        .clickable(enabled = !isTesting) { onTestProfile(profile) }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isTesting) {
-                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = luma.champagne)
-                                    } else {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Icon(LumaIcons.Speed, contentDescription = null, tint = luma.textPrimary, modifier = Modifier.size(14.dp))
-                                            Text("测速", style = MaterialTheme.typography.labelMedium, color = luma.textPrimary)
+
+                            items(AiScenario.entries.toList(), key = { it.name }) { scenario ->
+                                val activeId = state.prefs.routing.profileIdFor(scenario)
+                                LumaGlassCard {
+                                    Text(
+                                        text = scenario.displayName,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = luma.textPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(
+                                        text = scenario.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = luma.textSecondary
+                                    )
+                                    Spacer(Modifier.height(10.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        visibleProfiles.forEach { profile ->
+                                            val selected = profile.id == activeId
+                                            LumaGlassChip(
+                                                text = profile.name.take(18),
+                                                selected = selected,
+                                                onClick = { onSetScenarioRoute(scenario, profile.id) },
+                                                modifier = Modifier.testTag("route_${scenario.name}_${profile.id}")
+                                            )
                                         }
-                                    }
-                                }
-                                if (!profile.isBuiltIn) {
-                                    IconButton(onClick = {
-                                        preselectedPreset = null
-                                        editingProfile = profile
-                                    }) {
-                                        Icon(Icons.Rounded.Edit, contentDescription = "编辑", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
-                                    }
-                                    IconButton(onClick = { onDeleteCustomProfile(profile.id) }) {
-                                        Icon(LumaIcons.DeleteOutline, contentDescription = "删除", tint = luma.expenseCoral, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -483,144 +467,736 @@ fun AiEngineHubDialog(
         }
     }
 
-    if (showAddProfileModal || editingProfile != null) {
-        val editing = editingProfile
-        val preset = preselectedPreset
-        var name by remember(editing, preset) {
-            mutableStateOf(editing?.name ?: preset?.profileName ?: "DeepSeek 深度求索")
-        }
-        var baseUrl by remember(editing, preset) {
-            mutableStateOf(editing?.baseUrl ?: preset?.baseUrl ?: "https://api.deepseek.com/v1")
-        }
-        var modelName by remember(editing, preset) {
-            mutableStateOf(editing?.modelName ?: preset?.modelName ?: "deepseek-chat")
-        }
-        var rawApiKey by remember(editing, preset) { mutableStateOf("") }
-        var enableThinking by remember(editing, preset) { mutableStateOf(editing?.enableThinking ?: false) }
-        var supportsVision by remember(editing, preset) {
-            mutableStateOf(editing?.supportsVision ?: preset?.supportsVision ?: false)
-        }
-        var applyToAllScenarios by remember(editing, preset) {
-            mutableStateOf(editing == null)
-        }
+    if (showProfileEditor) {
+        CloudProfileEditorDialog(
+            initial = editingProfile,
+            onDismiss = { showProfileEditor = false },
+            onSave = { id, name, baseUrl, modelName, rawKey, thinking, vision, applyAll ->
+                onSaveCustomProfile(id, name, baseUrl, modelName, rawKey, thinking, vision, applyAll)
+                showProfileEditor = false
+            }
+        )
+    }
+}
 
-        val closeEditor = {
-            showAddProfileModal = false
-            editingProfile = null
-            preselectedPreset = null
-        }
+@Composable
+private fun CloudProfileCard(
+    profile: ApiProfile,
+    isDefault: Boolean,
+    isTesting: Boolean,
+    onSetDefault: () -> Unit,
+    onTest: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val luma = LocalLumaColors.current
+    val accentBg = if (isDefault) luma.incomeGreen.copy(alpha = 0.14f) else luma.hairline.copy(alpha = 0.45f)
+    val accentFg = if (isDefault) luma.incomeGreen else luma.textSecondary
 
-        LumaGlassDialog(
-            title = if (editing != null) "编辑云端 API 方案" else "配置云端 / 国内直连方案",
-            eyebrow = "ENCRYPTED API PROFILE",
-            subtitle = preset?.subtitle ?: "支持 DeepSeek、通义千问、智谱、Kimi、硅基流动及任意 OpenAI 兼容接口",
-            icon = LumaIcons.AutoAwesome,
-            onDismiss = closeEditor,
-            actions = {
-                LumaFrostedButton(
-                    text = "取消",
-                    onClick = closeEditor,
-                    modifier = Modifier.weight(1f)
-                )
-                LumaPrimaryButton(
-                    text = if (applyToAllScenarios) "保存并设为默认" else "加密保存",
-                    onClick = {
-                        onSaveCustomProfile(
-                            editing?.id,
-                            name,
-                            baseUrl,
-                            modelName,
-                            rawApiKey,
-                            enableThinking,
-                            supportsVision,
-                            applyToAllScenarios
+    LumaGlassCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.Top
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = profile.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = luma.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (isDefault) {
+                        StatusPillBadge(
+                            text = "当前默认",
+                            containerColor = luma.incomeGreen.copy(alpha = 0.16f),
+                            contentColor = luma.incomeGreen
                         )
-                        closeEditor()
-                    },
-                    modifier = Modifier
-                        .weight(1.3f)
-                        .testTag("save_api_profile_confirm_button")
+                    } else if (profile.isBuiltIn) {
+                        StatusPillBadge(
+                            text = "内置",
+                            containerColor = luma.champagne.copy(alpha = 0.16f),
+                            contentColor = luma.champagne
+                        )
+                    }
+                }
+
+                Text(
+                    text = "模型：${profile.modelName}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = luma.textPrimary.copy(alpha = 0.86f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Text(
+                    text = profile.baseUrl,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+
+            if (profile.lastLatencyMs != null) {
+                Spacer(Modifier.width(8.dp))
+                StatusPillBadge(
+                    text = "${profile.lastLatencyMs}ms",
+                    containerColor = accentBg,
+                    contentColor = accentFg
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Quick China Direct-Connect Provider Presets inside modal
-            Text("一键填入国内直连预设", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CHINA_DIRECT_AI_PRESETS.forEach { p ->
-                    LumaGlassChip(
-                        text = p.shortLabel,
-                        selected = baseUrl.trim() == p.baseUrl && modelName.trim() == p.modelName,
-                        onClick = {
-                            name = p.profileName
-                            baseUrl = p.baseUrl
-                            modelName = p.modelName
-                            supportsVision = p.supportsVision
-                        }
+            if (!isDefault) {
+                LumaPrimaryButton(
+                    text = "设为默认",
+                    onClick = onSetDefault,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .testTag("set_default_profile_${profile.id}")
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(luma.incomeGreen.copy(alpha = 0.12f))
+                        .border(0.75.dp, luma.incomeGreen.copy(alpha = 0.30f), RoundedCornerShape(14.dp)),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = luma.incomeGreen,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "默认使用中",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = luma.incomeGreen,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
 
-            LumaTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = "方案名称",
-                placeholder = "例如：DeepSeek 深度求索"
-            )
-            LumaTextField(
-                value = baseUrl,
-                onValueChange = { baseUrl = it },
-                label = "Base URL（OpenAI 兼容地址）",
-                placeholder = "https://api.deepseek.com/v1"
-            )
-            LumaTextField(
-                value = modelName,
-                onValueChange = { modelName = it },
-                label = "Model ID（模型标识）",
-                placeholder = "deepseek-chat"
-            )
-            LumaTextField(
-                value = rawApiKey,
-                onValueChange = { rawApiKey = it },
-                label = if (editing != null) "API Key（留空保持原加密密钥）" else "API Key（Android Keystore 硬件加密）",
-                placeholder = "sk-...",
-                visualTransformation = PasswordVisualTransformation()
+            LumaFrostedButton(
+                text = if (isTesting) "测试中…" else "测速",
+                icon = if (isTesting) null else LumaIcons.Speed,
+                enabled = !isTesting,
+                onClick = onTest,
+                modifier = Modifier
+                    .height(40.dp)
+                    .testTag("test_profile_${profile.id}")
             )
 
+            if (!profile.isBuiltIn) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(luma.hairline.copy(alpha = 0.40f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "编辑方案",
+                        tint = luma.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(luma.expenseCoral.copy(alpha = 0.12f))
+                ) {
+                    Icon(
+                        imageVector = LumaIcons.DeleteOutline,
+                        contentDescription = "删除方案",
+                        tint = luma.expenseCoral,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocalEngineStatusCard(
+    localModelState: LocalModelRuntimeState,
+    useGpu: Boolean,
+    onToggleGpu: (Boolean) -> Unit,
+    onImportLocal: () -> Unit,
+    onUnload: () -> Unit
+) {
+    val luma = LocalLumaColors.current
+    val statusColor = when {
+        localModelState.isReady -> luma.incomeGreen
+        localModelState.isLoading -> luma.champagne
+        localModelState.error != null -> luma.expenseCoral
+        else -> luma.textSecondary
+    }
+
+    LumaGlassCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(luma.hairline.copy(alpha = 0.35f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("支持小票 / 账单图片视觉识图", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
-                    Text("如 Qwen-VL、GLM-4V、GPT-4o 等多模态模型请开启", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(statusColor.copy(alpha = 0.14f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (localModelState.isLoading) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = luma.champagne
+                        )
+                    } else {
+                        Icon(
+                            imageVector = LumaIcons.Memory,
+                            contentDescription = null,
+                            tint = statusColor,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
-                Switch(checked = supportsVision, onCheckedChange = { supportsVision = it })
+                Column {
+                    Text(
+                        text = if (localModelState.isReady) {
+                            "当前加载：${localModelState.modelDisplayName}"
+                        } else {
+                            "端侧推理引擎状态"
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = luma.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = localModelState.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = statusColor
+                    )
+                }
+            }
+        }
+
+        if (!localModelState.error.isNullOrBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = localModelState.error,
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.expenseCoral
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(luma.hairline.copy(alpha = if (luma.isDark) 0.42f else 0.36f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "优先使用 GPU 加速推理",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = luma.textPrimary,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "不支持的机型将自动安全回退至 CPU",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary
+                )
+            }
+            Switch(checked = useGpu, onCheckedChange = onToggleGpu)
+        }
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LumaFrostedButton(
+                text = "手动导入本地 .litertlm",
+                icon = LumaIcons.FolderOpen,
+                onClick = onImportLocal,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .testTag("import_local_model_button")
+            )
+            if (localModelState.loadedPath.isNotBlank()) {
+                LumaFrostedButton(
+                    text = "卸载",
+                    onClick = onUnload,
+                    modifier = Modifier.height(40.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModelStoreItemCard(
+    item: OnDeviceModelCatalogItem,
+    downloadedFileSizeBytes: Long?,
+    progress: ModelDownloadProgress?,
+    isLoaded: Boolean,
+    onDownload: () -> Unit,
+    onCancel: () -> Unit,
+    onActivate: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val luma = LocalLumaColors.current
+    val isDownloading = progress?.isDownloading == true
+    val isDownloaded = downloadedFileSizeBytes != null && downloadedFileSizeBytes > 0L
+
+    LumaGlassCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = luma.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                StatusPillBadge(
+                    text = item.tag,
+                    containerColor = if (item.recommended) luma.incomeGreen.copy(alpha = 0.16f)
+                    else luma.champagne.copy(alpha = 0.16f),
+                    contentColor = if (item.recommended) luma.incomeGreen else luma.champagne
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = item.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = luma.textSecondary
+        )
+
+        Spacer(Modifier.height(8.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "体积：${item.approxSizeLabel}",
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.textPrimary.copy(alpha = 0.80f),
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = item.minRamLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.textSecondary
+            )
+            if (isDownloaded) {
+                val mb = downloadedFileSizeBytes / (1024.0 * 1024.0)
+                Text(
+                    text = String.format(Locale.US, "已存 %.0f MB", mb),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.incomeGreen,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        if (isDownloading && progress != null) {
+            Spacer(Modifier.height(10.dp))
+            if (progress.totalBytes > 0L) {
+                LinearProgressIndicator(
+                    progress = { progress.fraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape),
+                    color = luma.incomeGreen,
+                    trackColor = luma.hairline.copy(alpha = 0.55f)
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape),
+                    color = luma.incomeGreen,
+                    trackColor = luma.hairline.copy(alpha = 0.55f)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            val dlMb = progress.bytesDownloaded / (1024.0 * 1024.0)
+            val totalStr = if (progress.totalBytes > 0L) {
+                String.format(Locale.US, " / %.0f MB", progress.totalBytes / (1024.0 * 1024.0))
+            } else ""
+            val speedStr = if (progress.speedMbps > 0.05f) {
+                String.format(Locale.US, " · %.1f MB/s", progress.speedMbps)
+            } else ""
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = String.format(Locale.US, "正在下载 %.1f MB%s%s", dlMb, totalStr, speedStr),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(luma.expenseCoral.copy(alpha = 0.14f))
+                        .clickable(onClick = onCancel)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "取消下载",
+                        tint = luma.expenseCoral,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = "取消",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.expenseCoral,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else {
+            if (!progress?.error.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = progress?.error.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.expenseCoral
+                )
             }
 
+            Spacer(Modifier.height(10.dp))
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(luma.champagne.copy(alpha = 0.10f))
-                    .border(0.6.dp, luma.champagne.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("保存后立即设为全部场景默认引擎", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.Medium)
-                    Text("自动切换顾问、批量整理、语音记账为该方案", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                when {
+                    isLoaded -> {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(luma.incomeGreen.copy(alpha = 0.14f))
+                                .border(0.75.dp, luma.incomeGreen.copy(alpha = 0.34f), RoundedCornerShape(14.dp)),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = luma.incomeGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "已加载并运行中",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.incomeGreen,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(luma.expenseCoral.copy(alpha = 0.12f))
+                        ) {
+                            Icon(
+                                imageVector = LumaIcons.DeleteOutline,
+                                contentDescription = "删除离线模型",
+                                tint = luma.expenseCoral,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    isDownloaded -> {
+                        LumaPrimaryButton(
+                            text = "加载启用",
+                            onClick = onActivate,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .testTag("activate_store_model_${item.id}")
+                        )
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(luma.expenseCoral.copy(alpha = 0.12f))
+                        ) {
+                            Icon(
+                                imageVector = LumaIcons.DeleteOutline,
+                                contentDescription = "删除离线模型",
+                                tint = luma.expenseCoral,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    else -> {
+                        LumaPrimaryButton(
+                            text = "下载并启用 (${item.approxSizeLabel})",
+                            icon = LumaIcons.CloudDownload,
+                            onClick = onDownload,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(40.dp)
+                                .testTag("download_store_model_${item.id}")
+                        )
+                    }
                 }
-                Switch(checked = applyToAllScenarios, onCheckedChange = { applyToAllScenarios = it })
             }
+        }
+    }
+}
+
+@Composable
+private fun StatusPillBadge(
+    text: String,
+    containerColor: Color,
+    contentColor: Color
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(containerColor)
+            .padding(horizontal = 7.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CloudProfileEditorDialog(
+    initial: ApiProfile?,
+    onDismiss: () -> Unit,
+    onSave: (String?, String, String, String, String, Boolean, Boolean, Boolean) -> Unit
+) {
+    val luma = LocalLumaColors.current
+    var selectedTemplateId by remember { mutableStateOf<String?>(null) }
+    var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
+    var baseUrl by remember(initial) { mutableStateOf(initial?.baseUrl ?: "") }
+    var modelName by remember(initial) { mutableStateOf(initial?.modelName ?: "") }
+    var apiKey by remember { mutableStateOf("") }
+    var supportsVision by remember(initial) { mutableStateOf(initial?.supportsVision ?: false) }
+    var applyAll by remember(initial) { mutableStateOf(initial == null) }
+
+    val activeTemplate = remember(selectedTemplateId) {
+        CLOUD_PROVIDER_TEMPLATES.firstOrNull { it.id == selectedTemplateId }
+    }
+
+    LumaGlassDialog(
+        title = if (initial == null) "添加云端模型方案" else "编辑云端方案",
+        eyebrow = "CLOUD API PROFILE",
+        subtitle = "点选下方主流平台自动填充接口地址，或手动填写任意 OpenAI 兼容接口",
+        onDismiss = onDismiss,
+        actions = {
+            LumaFrostedButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f)
+            )
+            LumaPrimaryButton(
+                text = if (applyAll) "保存并启用" else "保存方案",
+                onClick = {
+                    onSave(
+                        initial?.id,
+                        name,
+                        baseUrl,
+                        modelName,
+                        apiKey,
+                        false,
+                        supportsVision,
+                        applyAll
+                    )
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("save_api_profile_button")
+            )
+        }
+    ) {
+        if (initial == null) {
+            Text(
+                text = "快速填入主流厂商模板",
+                style = MaterialTheme.typography.labelMedium,
+                color = luma.textPrimary,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                CLOUD_PROVIDER_TEMPLATES.forEach { tpl ->
+                    LumaGlassChip(
+                        text = "${tpl.label} · ${tpl.tag}",
+                        selected = selectedTemplateId == tpl.id,
+                        onClick = {
+                            selectedTemplateId = tpl.id
+                            name = tpl.defaultName
+                            baseUrl = tpl.baseUrl
+                            modelName = tpl.modelName
+                            supportsVision = tpl.supportsVision
+                        },
+                        modifier = Modifier.testTag("template_${tpl.id}")
+                    )
+                }
+            }
+            if (activeTemplate != null) {
+                Text(
+                    text = activeTemplate.hint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.champagne
+                )
+            }
+        }
+
+        LumaTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = "方案名称",
+            placeholder = "例如：DeepSeek-V3 / 通义千问 / Gemini",
+            modifier = Modifier.testTag("profile_name_input")
+        )
+        LumaTextField(
+            value = baseUrl,
+            onValueChange = { baseUrl = it },
+            label = "Base URL（接口地址）",
+            placeholder = "https://api.deepseek.com",
+            modifier = Modifier.testTag("profile_baseurl_input")
+        )
+        LumaTextField(
+            value = modelName,
+            onValueChange = { modelName = it },
+            label = "模型 ID",
+            placeholder = "deepseek-chat / qwen-plus / gemini-2.5-flash",
+            modifier = Modifier.testTag("profile_model_input")
+        )
+        LumaTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            label = if (initial == null) "API Key（本地加密存储）" else "API Key（留空则保留原密钥）",
+            placeholder = "sk-... 或 AIza...",
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.testTag("profile_apikey_input")
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(luma.hairline.copy(alpha = if (luma.isDark) 0.38f else 0.32f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "支持多模态小票识图",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = luma.textPrimary,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "千问 VL / Gemini / GPT-4o 等视觉模型开启",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary
+                )
+            }
+            Switch(checked = supportsVision, onCheckedChange = { supportsVision = it })
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(luma.incomeGreen.copy(alpha = 0.10f))
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "保存后立即设为默认 AI 引擎",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = luma.textPrimary,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "自动接管财务顾问与自然语言记账",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary
+                )
+            }
+            Switch(checked = applyAll, onCheckedChange = { applyAll = it })
         }
     }
 }

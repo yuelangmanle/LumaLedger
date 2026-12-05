@@ -73,10 +73,10 @@ fun defaultApiProfiles(): List<ApiProfile> = listOf(
     ),
     ApiProfile(
         id = ApiProfile.LOCAL_LLM_ID,
-        name = "端侧本地大模型（LiteRT-LM / 离线规则）",
+        name = "端侧本地大模型（LiteRT-LM 离线商店）",
         engineType = AiEngineType.LOCAL_LITERT_LM,
         baseUrl = "local://litert-lm",
-        modelName = "Qwen 2.5 1.5B / Gemma 3 1B",
+        modelName = "Qwen3 1.7B / Gemma 4 E2B",
         encryptedApiKey = "",
         enableThinking = false,
         supportsVision = false,
