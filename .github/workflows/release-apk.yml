@@ -2,17 +2,22 @@ name: Release Android APK
 
 on:
   push:
+    branches: [ main, master ]
     tags:
       - 'v*.*.*'
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag override (e.g., v2.2.0)'
+        description: 'Release tag override (leave empty to use v<versionName> from app/build.gradle.kts)'
         required: false
         default: ''
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-apk-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release-apk:
@@ -22,70 +27,117 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Set up JDK 17
+      - name: Resolve release tag & check if release is needed
+        id: meta
+        run: |
+          APP_VER=$(grep -oE 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | cut -d'"' -f2)
+          DEFAULT_TAG="v${APP_VER}"
+
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+            SHOULD_RELEASE="true"
+          elif [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            RAW_INPUT="${{ inputs.tag_name }}"
+            if [ -n "$RAW_INPUT" ]; then
+              TAG="$RAW_INPUT"
+            else
+              TAG="$DEFAULT_TAG"
+            fi
+            SHOULD_RELEASE="true"
+          else
+            TAG="$DEFAULT_TAG"
+            EXISTING=$(git ls-remote --tags origin "refs/tags/${TAG}")
+            if [ -n "$EXISTING" ]; then
+              echo "Tag ${TAG} already exists on origin; skipping duplicate branch release."
+              SHOULD_RELEASE="false"
+            else
+              echo "Tag ${TAG} does not exist yet; will build and publish Release ${TAG}."
+              SHOULD_RELEASE="true"
+            fi
+          fi
+
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "should_release=${SHOULD_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Set up JDK 21
+        if: steps.meta.outputs.should_release == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
+
+      - name: Accept Android SDK licenses
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Grant execute permission for gradlew
+        if: steps.meta.outputs.should_release == 'true'
         run: chmod +x gradlew
 
       - name: Setup Gradle
+        if: steps.meta.outputs.should_release == 'true'
         uses: gradle/actions/setup-gradle@v4
 
       - name: Prepare optional Firebase config & signing keystores
+        if: steps.meta.outputs.should_release == 'true'
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d ' \t\r\n' | base64 -d > app/google-services.json
           fi
 
           if [ -f debug.keystore.base64 ] && [ ! -f debug.keystore ]; then
-            base64 -d debug.keystore.base64 > debug.keystore
+            tr -d ' \t\r\n' < debug.keystore.base64 | base64 -d > debug.keystore
           fi
 
           if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            printf '%s' "$KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > my-upload-key.jks
             echo "HAS_RELEASE_KEYSTORE=true" >> "$GITHUB_ENV"
           else
             echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
           fi
 
       - name: Run CoreLogicUnitTest before release
+        if: steps.meta.outputs.should_release == 'true'
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.CoreLogicUnitTest" --stacktrace
 
       - name: Build APK (Release if keystore configured, else installable Debug APK)
+        if: steps.meta.outputs.should_release == 'true'
         env:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
-          TAG="${{ inputs.tag_name }}"
-          if [ -z "$TAG" ]; then
-            TAG="${GITHUB_REF_NAME}"
-          fi
-          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
-
+          TAG="${{ env.RELEASE_TAG }}"
           mkdir -p dist
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             ./gradlew :app:assembleRelease --stacktrace
             cp app/build/outputs/apk/release/app-release.apk "dist/LumaLedger-${TAG}.apk"
+            echo "BUILD_VARIANT=release" >> "$GITHUB_ENV"
           else
             ./gradlew :app:assembleDebug --stacktrace
             cp app/build/outputs/apk/debug/app-debug.apk "dist/LumaLedger-${TAG}.apk"
+            echo "BUILD_VARIANT=debug" >> "$GITHUB_ENV"
           fi
 
           (cd dist && sha256sum "LumaLedger-${TAG}.apk" > SHA256SUMS.txt)
           ls -lh dist
 
       - name: Publish GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
+          target_commitish: ${{ github.sha }}
           name: "光羽记账 LumaLedger ${{ env.RELEASE_TAG }}"
           generate_release_notes: true
           draft: false
