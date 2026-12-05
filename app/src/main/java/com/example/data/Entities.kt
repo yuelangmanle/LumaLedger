@@ -1,0 +1,108 @@
+package com.example.data
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+
+@Entity(tableName = "ledgers")
+data class LedgerEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val accentHex: Long,
+    val iconKey: String,
+    val defaultCurrency: String = "CNY",
+    val isDefault: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "accounts")
+data class AccountEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val type: String, // "WALLET", "BANK", "CASH", "CREDIT"
+    val balance: Double,
+    val accentHex: Long,
+    val iconKey: String,
+    val isLiability: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "transactions")
+data class TransactionEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ledgerId: Long,
+    val accountId: Long,
+    val targetAccountId: Long? = null,
+    val type: String, // "EXPENSE", "INCOME", "TRANSFER"
+    val amountCny: Double,
+    val originalAmount: Double,
+    val currencyCode: String = "CNY",
+    val exchangeRate: Double = 1.0,
+    val categoryId: String,
+    val note: String,
+    val timestamp: Long = System.currentTimeMillis(),
+    val entrySource: String = "MANUAL", // MANUAL, AUTO_NOTIFY, SHAKE, SHARE, AI_SINGLE, AI_BATCH, RECURRING, REIMBURSE_SETTLE
+    val reimburseStatus: String = "NONE", // NONE, PENDING_REIMBURSE, REIMBURSED, PENDING_AA, AA_SETTLED
+    val splitAmount: Double = 0.0 // Pending collectible amount for AA/Reimburse
+)
+
+@Entity(tableName = "budgets")
+data class BudgetEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val ledgerId: Long,
+    val monthKey: String, // "2026-12"
+    val categoryId: String, // "ALL" or category id
+    val limitAmount: Double
+)
+
+@Entity(tableName = "recurring_rules")
+data class RecurringRuleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val ledgerId: Long,
+    val accountId: Long,
+    val type: String, // "EXPENSE" or "INCOME"
+    val amount: Double,
+    val categoryId: String,
+    val dayOfMonth: Int,
+    val frequency: String = "MONTHLY", // MONTHLY, WEEKLY
+    val autoLog: Boolean = true,
+    val lastTriggeredMonth: String = "",
+    val enabled: Boolean = true
+)
+
+@Entity(tableName = "savings_goals")
+data class SavingsGoalEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val targetAmount: Double,
+    val currentAmount: Double = 0.0,
+    val accentHex: Long = 0xFF0A84FF,
+    val note: String = "",
+    val achieved: Boolean = false,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "savings_challenges")
+data class SavingsChallengeEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val subtitle: String,
+    val templateType: String, // "WEEK52", "MILK_TEA_30", "DAILY_SPARE"
+    val totalSteps: Int,
+    val completedStepsCsv: String = "",
+    val stepAmountsCsv: String,
+    val totalSaved: Double = 0.0
+)
+
+@Entity(tableName = "pending_auto_records")
+data class PendingAutoRecordEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sourceApp: String, // "微信支付", "支付宝", "银行通知", "剪贴板/分享"
+    val accountHint: String,
+    val merchant: String,
+    val amount: Double,
+    val type: String, // "EXPENSE" or "INCOME"
+    val categoryId: String,
+    val rawText: String,
+    val createdAt: Long = System.currentTimeMillis()
+)

@@ -1,0 +1,771 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.AccountEntity
+import com.example.data.BudgetEntity
+import com.example.data.FinanceCatalog
+import com.example.data.RecurringRuleEntity
+import com.example.data.SavingsChallengeEntity
+import com.example.data.SavingsGoalEntity
+import com.example.ui.components.LumaAuroraHeroCard
+import com.example.ui.components.LumaFrostedButton
+import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaIcons
+import com.example.ui.components.LumaLiquidJarCanvas
+import com.example.ui.components.LumaPrimaryButton
+import com.example.ui.components.LumaScreenHeader
+import com.example.ui.components.LumaSegmentedControl
+import com.example.ui.components.RollingMoneyText
+import com.example.ui.components.formatMoney
+import com.example.ui.theme.LocalLumaColors
+import com.example.ui.theme.LumaMoneyLargeStyle
+import com.example.ui.theme.LumaMoneySmallStyle
+import com.example.viewmodel.FinanceDashboardState
+import java.util.Locale
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun SavingsAssetsScreen(
+    state: FinanceDashboardState,
+    onAddGoal: (String, Double, Long, String) -> Unit,
+    onDepositGoal: (SavingsGoalEntity, Double) -> Unit,
+    onDeleteGoal: (SavingsGoalEntity) -> Unit,
+    onToggleChallengeStep: (SavingsChallengeEntity, Int) -> Unit,
+    onSaveBudget: (String, Double) -> Unit,
+    onDeleteBudget: (BudgetEntity) -> Unit,
+    onAddRecurring: (String, String, Double, String, Long, Int, Boolean) -> Unit,
+    onTriggerRecurringNow: (RecurringRuleEntity) -> Unit,
+    onDeleteRecurring: (RecurringRuleEntity) -> Unit,
+    onCreateAccount: (String, String, Double, Long, String, Boolean) -> Unit,
+    onUpdateAccountBalance: (AccountEntity, Double) -> Unit,
+    onOpenTransferEntry: () -> Unit
+) {
+    val luma = LocalLumaColors.current
+    var sectionIdx by remember { mutableIntStateOf(0) } // 0: 心愿与挑战, 1: 预算与周期, 2: 资产账户
+
+    // Dialog states
+    var showAddGoalDialog by remember { mutableStateOf(false) }
+    var depositingGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var showBudgetDialog by remember { mutableStateOf(false) }
+    var showRecurringDialog by remember { mutableStateOf(false) }
+    var showAddAccountDialog by remember { mutableStateOf(false) }
+    var calibratingAccount by remember { mutableStateOf<AccountEntity?>(null) }
+
+    val currentBudgets = remember(state.budgets, state.selectedLedgerId, state.monthKey) {
+        val lId = state.selectedLedger?.id ?: 1L
+        state.budgets.filter { it.ledgerId == lId && it.monthKey == state.monthKey }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 120.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                LumaScreenHeader(
+                    eyebrow = "WEALTH & GOALS",
+                    title = "存钱与资产"
+                )
+                LumaSegmentedControl(
+                    items = listOf("心愿与挑战", "预算与周期", "资产账户"),
+                    selectedIndex = sectionIdx,
+                    onSelect = { sectionIdx = it }
+                )
+            }
+        }
+
+        when (sectionIdx) {
+            // ============ 0. 心愿储蓄罐 + 趣味存钱挑战 ============
+            0 -> {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("可视化心愿储蓄罐", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
+                        OutlinedButton(
+                            onClick = { showAddGoalDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("新建心愿")
+                        }
+                    }
+                }
+
+                items(state.savingsGoals, key = { "goal_${it.id}" }) { goal ->
+                    val ratio = if (goal.targetAmount > 0) (goal.currentAmount / goal.targetAmount).toFloat() else 0f
+                    val jarColor = Color(goal.accentHex)
+                    LumaGlassCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LumaLiquidJarCanvas(
+                                progress = ratio,
+                                liquidColor = jarColor,
+                                modifier = Modifier.size(width = 76.dp, height = 96.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(goal.title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                    IconButton(
+                                        onClick = { onDeleteGoal(goal) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(LumaIcons.DeleteOutline, contentDescription = "删除", tint = luma.textTertiary, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                                if (goal.note.isNotBlank()) {
+                                    Text(goal.note, style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "${formatMoney(goal.currentAmount, state.prefs.privacyMask)} / ${formatMoney(goal.targetAmount, state.prefs.privacyMask)}",
+                                    style = LumaMoneySmallStyle,
+                                    color = jarColor
+                                )
+                                Spacer(Modifier.height(8.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { depositingGoal = goal },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = luma.fabContainer,
+                                            contentColor = luma.fabContent
+                                        )
+                                    ) {
+                                        Text("+ 存入一笔")
+                                    }
+                                    if (goal.achieved) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(luma.incomeGreen.copy(alpha = 0.16f))
+                                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("已达成", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Spacer(Modifier.height(4.dp))
+                    Text("趣味存钱挑战", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
+                }
+
+                items(state.savingsChallenges, key = { "chal_${it.id}" }) { challenge ->
+                    val amounts = remember(challenge.stepAmountsCsv) {
+                        challenge.stepAmountsCsv.split(",").mapNotNull { it.toDoubleOrNull() }
+                    }
+                    val completed = remember(challenge.completedStepsCsv) {
+                        challenge.completedStepsCsv.split(",").mapNotNull { it.toIntOrNull() }.toSet()
+                    }
+                    LumaGlassCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(challenge.title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                Text(challenge.subtitle, style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                            }
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = formatMoney(challenge.totalSaved, state.prefs.privacyMask),
+                                    style = LumaMoneySmallStyle,
+                                    color = luma.incomeGreen
+                                )
+                                Text(
+                                    text = "${completed.size}/${challenge.totalSteps} 格",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textTertiary
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            amounts.take(24).forEachIndexed { idx, amt ->
+                                val done = idx in completed
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 48.dp, height = 34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (done) luma.incomeGreen else luma.hairline.copy(alpha = 0.55f))
+                                        .clickable { onToggleChallengeStep(challenge, idx) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (done) {
+                                        Icon(Icons.Rounded.Check, contentDescription = "已完成", tint = Color.White, modifier = Modifier.size(16.dp))
+                                    } else {
+                                        Text(
+                                            text = "¥${amt.toInt()}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = luma.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ============ 1. 分类月度预算红绿灯 + 周期固定账单 ============
+            1 -> {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("${state.selectedMonth}月预算红绿灯", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
+                        Button(
+                            onClick = { showBudgetDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = luma.fabContainer,
+                                contentColor = luma.fabContent
+                            )
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("设置预算")
+                        }
+                    }
+                }
+
+                if (currentBudgets.isEmpty()) {
+                    item {
+                        LumaGlassCard {
+                            Text("尚未设置本月预算", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                            Spacer(Modifier.height(4.dp))
+                            Text("为「总预算」或「餐饮、购物、饮品」设置限额，系统将实时以绿/黄/红三色预警守护现金流。", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
+                        }
+                    }
+                } else {
+                    items(currentBudgets, key = { "bud_${it.id}" }) { budget ->
+                        val isAll = budget.categoryId == "ALL"
+                        val spent = if (isAll) state.monthlyExpense else state.spentForCategoryInMonth(budget.categoryId)
+                        val ratio = if (budget.limitAmount > 0) (spent / budget.limitAmount).toFloat() else 0f
+                        val lightColor = when {
+                            ratio >= 0.95f -> luma.expenseCoral
+                            ratio >= 0.75f -> luma.warningAmber
+                            else -> luma.incomeGreen
+                        }
+                        val statusTag = when {
+                            ratio >= 0.95f -> "红灯超支"
+                            ratio >= 0.75f -> "黄灯预警"
+                            else -> "绿灯健康"
+                        }
+                        val title = if (isAll) "账本月度总预算" else FinanceCatalog.findCategory(budget.categoryId).name
+                        LumaGlassCard {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Box(Modifier.size(10.dp).clip(CircleShape).background(lightColor))
+                                    Text(title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(lightColor.copy(alpha = 0.14f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(statusTag, style = MaterialTheme.typography.labelSmall, color = lightColor, fontWeight = FontWeight.Bold)
+                                    }
+                                    IconButton(onClick = { onDeleteBudget(budget) }, modifier = Modifier.size(26.dp)) {
+                                        Icon(LumaIcons.DeleteOutline, contentDescription = "删除预算", tint = luma.textTertiary, modifier = Modifier.size(17.dp))
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "已用 ${formatMoney(spent, state.prefs.privacyMask)} / 限额 ${formatMoney(budget.limitAmount, state.prefs.privacyMask)} (${(ratio * 100).toInt()}%)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = luma.textSecondary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { ratio.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = lightColor,
+                                trackColor = luma.hairline
+                            )
+                        }
+                    }
+                }
+
+                // Recurring Bills & Subscriptions
+                item {
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("周期固定账单与订阅", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
+                        OutlinedButton(
+                            onClick = { showRecurringDialog = true },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Icon(LumaIcons.Repeat, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("添加周期")
+                        }
+                    }
+                }
+
+                if (state.recurringRules.isEmpty()) {
+                    item {
+                        LumaGlassCard {
+                            Text("房租、发薪日、会员订阅自动入账", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                            Spacer(Modifier.height(4.dp))
+                            Text("设置每月扣款日后，到点打开应用自动幂等补录，彻底告别忘记房租与连续包月会员。", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
+                        }
+                    }
+                } else {
+                    items(state.recurringRules, key = { "rec_${it.id}" }) { rule ->
+                        val cat = FinanceCatalog.findCategory(rule.categoryId)
+                        LumaGlassCard(contentPadding = 14.dp) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(rule.title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                    Text(
+                                        text = "每月 ${rule.dayOfMonth} 日 · ${cat.name} · ${if (rule.autoLog) "自动入账" else "手动触发"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = luma.textSecondary
+                                    )
+                                }
+                                Text(
+                                    text = "${if (rule.type == "INCOME") "+" else "-"}${formatMoney(rule.amount, state.prefs.privacyMask)}",
+                                    style = LumaMoneySmallStyle,
+                                    color = if (rule.type == "INCOME") luma.incomeGreen else luma.textPrimary
+                                )
+                                IconButton(onClick = { onTriggerRecurringNow(rule) }) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "立即入账", tint = luma.sapphire)
+                                }
+                                IconButton(onClick = { onDeleteRecurring(rule) }) {
+                                    Icon(LumaIcons.DeleteOutline, contentDescription = "删除", tint = luma.textTertiary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ============ 2. 资金账户余额联动与净资产总览 ============
+            2 -> {
+                item {
+                    LumaAuroraHeroCard(
+                        accentPrimary = luma.champagne,
+                        accentSecondary = luma.indigo,
+                        accentTertiary = luma.cyan
+                    ) {
+                        Text("账户净资产总览", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.85f))
+                        Spacer(Modifier.height(6.dp))
+                        RollingMoneyText(
+                            amount = state.netWorth,
+                            privacyMask = state.prefs.privacyMask,
+                            style = LumaMoneyLargeStyle,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .padding(10.dp)
+                            ) {
+                                Text("总资产", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
+                                Text(formatMoney(state.totalAssets, state.prefs.privacyMask), style = LumaMoneySmallStyle, color = Color.White)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .padding(10.dp)
+                            ) {
+                                Text("信用负债", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
+                                Text(formatMoney(state.totalLiabilities, state.prefs.privacyMask), style = LumaMoneySmallStyle, color = Color.White)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LumaPrimaryButton(
+                            text = "新增账户",
+                            icon = Icons.Rounded.Add,
+                            onClick = { showAddAccountDialog = true },
+                            modifier = Modifier.weight(1f)
+                        )
+                        LumaFrostedButton(
+                            text = "账户互转",
+                            icon = LumaIcons.SwapHoriz,
+                            onClick = onOpenTransferEntry,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                items(state.accounts, key = { "acc_${it.id}" }) { acc ->
+                    val accColor = Color(acc.accentHex)
+                    LumaGlassCard(onClick = { calibratingAccount = acc }, contentPadding = 16.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(accColor.copy(alpha = 0.15f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(FinanceCatalog.accountIcon(acc.iconKey), contentDescription = null, tint = accColor)
+                                }
+                                Column {
+                                    Text(acc.name, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                    Text(
+                                        text = if (acc.isLiability) "信用负债账户 · 点此校准欠款" else "资金账户 · 点此校准余额",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.textSecondary
+                                    )
+                                }
+                            }
+                            Text(
+                                text = formatMoney(acc.balance, state.prefs.privacyMask),
+                                style = LumaMoneySmallStyle,
+                                color = if (acc.isLiability && acc.balance > 0) luma.expenseCoral else luma.textPrimary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Dialogs ---
+    if (showAddGoalDialog) {
+        var title by remember { mutableStateOf("") }
+        var target by remember { mutableStateOf("") }
+        var note by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddGoalDialog = false },
+            title = { Text("新建心愿储蓄罐") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("心愿名称（如：换新笔记本）") }, singleLine = true)
+                    OutlinedTextField(
+                        value = target,
+                        onValueChange = { target = it },
+                        label = { Text("目标金额 (¥)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true
+                    )
+                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("备注（可选）") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val amt = target.toDoubleOrNull() ?: 0.0
+                    if (title.isNotBlank() && amt > 0) {
+                        onAddGoal(title, amt, listOf(0xFF3A6B6E, 0xFF9A7B4F, 0xFF4A6580, 0xFF287050).random(), note)
+                        showAddGoalDialog = false
+                    }
+                }) { Text("创建") }
+            },
+            dismissButton = { TextButton(onClick = { showAddGoalDialog = false }) { Text("取消") } }
+        )
+    }
+
+    depositingGoal?.let { goal ->
+        var amountStr by remember { mutableStateOf("200") }
+        AlertDialog(
+            onDismissRequest = { depositingGoal = null },
+            title = { Text("向「${goal.title}」存入资金") },
+            text = {
+                OutlinedTextField(
+                    value = amountStr,
+                    onValueChange = { amountStr = it },
+                    label = { Text("存入金额 (¥)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val amt = amountStr.toDoubleOrNull() ?: 0.0
+                    if (amt > 0) {
+                        onDepositGoal(goal, amt)
+                        depositingGoal = null
+                    }
+                }) { Text("确认存入") }
+            },
+            dismissButton = { TextButton(onClick = { depositingGoal = null }) { Text("取消") } }
+        )
+    }
+
+    if (showBudgetDialog) {
+        var selectedCat by remember { mutableStateOf("ALL") }
+        var limitStr by remember { mutableStateOf("3000") }
+        val options = listOf("ALL" to "账本总预算") + FinanceCatalog.expenseCategories.map { it.id to it.name }
+        AlertDialog(
+            onDismissRequest = { showBudgetDialog = false },
+            title = { Text("设定 ${state.selectedMonth} 月预算") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        options.take(8).forEach { (id, label) ->
+                            val sel = selectedCat == id
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) luma.sapphire else luma.hairline)
+                                    .clickable { selectedCat = id }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelMedium, color = if (sel) Color.White else luma.textPrimary)
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = limitStr,
+                        onValueChange = { limitStr = it },
+                        label = { Text("月度限额 (¥)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val amt = limitStr.toDoubleOrNull() ?: 0.0
+                    if (amt > 0) {
+                        onSaveBudget(selectedCat, amt)
+                        showBudgetDialog = false
+                    }
+                }) { Text("保存预算") }
+            },
+            dismissButton = { TextButton(onClick = { showBudgetDialog = false }) { Text("取消") } }
+        )
+    }
+
+    if (showRecurringDialog) {
+        var title by remember { mutableStateOf("") }
+        var amountStr by remember { mutableStateOf("") }
+        var dayStr by remember { mutableStateOf("1") }
+        var isIncome by remember { mutableStateOf(false) }
+        var autoLog by remember { mutableStateOf(true) }
+        val defaultAccId = state.accounts.firstOrNull()?.id ?: 1L
+        AlertDialog(
+            onDismissRequest = { showRecurringDialog = false },
+            title = { Text("新增周期固定账单") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("名称（如：月租 / 工资 / 视频会员）") }, singleLine = true)
+                    OutlinedTextField(
+                        value = amountStr,
+                        onValueChange = { amountStr = it },
+                        label = { Text("金额 (¥)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true
+                    )
+                    OutlinedTextField(
+                        value = dayStr,
+                        onValueChange = { dayStr = it },
+                        label = { Text("每月几号执行 (1-28)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("属于周期收入（如工资）", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = isIncome, onCheckedChange = { isIncome = it })
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("到期自动静默入账", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = autoLog, onCheckedChange = { autoLog = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val amt = amountStr.toDoubleOrNull() ?: 0.0
+                    val day = dayStr.toIntOrNull() ?: 1
+                    val type = if (isIncome) "INCOME" else "EXPENSE"
+                    if (title.isNotBlank() && amt > 0) {
+                        val guessedCat = FinanceCatalog.guessCategory(title, type).id
+                        onAddRecurring(title, type, amt, guessedCat, defaultAccId, day, autoLog)
+                        showRecurringDialog = false
+                    }
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { showRecurringDialog = false }) { Text("取消") } }
+        )
+    }
+
+    if (showAddAccountDialog) {
+        var name by remember { mutableStateOf("") }
+        var balStr by remember { mutableStateOf("0") }
+        var isCredit by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showAddAccountDialog = false },
+            title = { Text("新增资金账户") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("账户名称（如：工商储蓄卡）") }, singleLine = true)
+                    OutlinedTextField(
+                        value = balStr,
+                        onValueChange = { balStr = it },
+                        label = { Text(if (isCredit) "当前待还金额 (¥)" else "当前余额 (¥)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                        Text("信用负债账户（信用卡/白条）", style = MaterialTheme.typography.bodyMedium)
+                        Switch(checked = isCredit, onCheckedChange = { isCredit = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val bal = balStr.toDoubleOrNull() ?: 0.0
+                    if (name.isNotBlank()) {
+                        onCreateAccount(
+                            name,
+                            if (isCredit) "CREDIT" else "BANK",
+                            bal,
+                            if (isCredit) 0xFFB84437 else 0xFF4A6580,
+                            if (isCredit) "credit" else "bank",
+                            isCredit
+                        )
+                        showAddAccountDialog = false
+                    }
+                }) { Text("添加") }
+            },
+            dismissButton = { TextButton(onClick = { showAddAccountDialog = false }) { Text("取消") } }
+        )
+    }
+
+    calibratingAccount?.let { acc ->
+        var balStr by remember { mutableStateOf(String.format(Locale.US, "%.2f", acc.balance)) }
+        AlertDialog(
+            onDismissRequest = { calibratingAccount = null },
+            title = { Text("校准「${acc.name}」余额") },
+            text = {
+                OutlinedTextField(
+                    value = balStr,
+                    onValueChange = { balStr = it },
+                    label = { Text(if (acc.isLiability) "最新待还欠款 (¥)" else "最新账户余额 (¥)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val v = balStr.toDoubleOrNull()
+                    if (v != null) {
+                        onUpdateAccountBalance(acc, v)
+                        calibratingAccount = null
+                    }
+                }) { Text("确认校准") }
+            },
+            dismissButton = { TextButton(onClick = { calibratingAccount = null }) { Text("取消") } }
+        )
+    }
+}

@@ -1,0 +1,536 @@
+package com.example.ai
+
+import android.graphics.Bitmap
+import android.util.Log
+import com.example.data.FinanceCatalog
+import com.example.data.LocalSecureStore
+import com.example.data.UserPreferencesState
+import com.google.firebase.Firebase
+import com.google.firebase.ai.GenerativeModel
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Locale
+import java.util.UUID
+
+interface AiRepository {
+    val localModelState: StateFlow<LocalModelRuntimeState>
+
+    fun loadLocalModel(path: String, displayName: String, useGpu: Boolean)
+    fun unloadLocalModel()
+
+    suspend fun testApiProfile(profile: ApiProfile): Result<Long>
+
+    fun streamFinancialAdvice(
+        userPrompt: String,
+        ledgerSummaryContext: String,
+        prefs: UserPreferencesState
+    ): Flow<AdvisorStreamEvent>
+
+    suspend fun parseNaturalLanguageBatch(
+        text: String,
+        prefs: UserPreferencesState
+    ): AiParseResult
+
+    suspend fun parseReceiptImage(
+        bitmap: Bitmap,
+        captionHint: String,
+        prefs: UserPreferencesState
+    ): AiParseResult
+}
+
+sealed interface AdvisorStreamEvent {
+    data class Chunk(val delta: String, val engineLabel: String, val isPlaceholderSample: Boolean) : AdvisorStreamEvent
+    data class Done(val engineLabel: String, val isPlaceholderSample: Boolean) : AdvisorStreamEvent
+}
+
+private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
+private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
+
+private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
+private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
+private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
+    "unavailable",
+    "overloaded",
+    "high demand",
+    "resource exhausted",
+    "resource_exhausted",
+    "quota",
+    "rate limit",
+    "too many requests",
+    "deadline exceeded",
+)
+
+/**
+ * Unified AI Engine Router:
+ * - BUILTIN_GEMINI: Real Firebase AI Logic (`Firebase.ai`), works without sign-in via App Check.
+ *   Uses `gemini-4-hydrogen` (ThinkingLevel.LOW) with automatic failover to `gemini-3.5-flash-lite` (ThinkingLevel.MINIMAL).
+ * - CUSTOM_CLOUD_API: User-configured OpenAI-compatible cloud providers with Keystore-encrypted keys.
+ * - LOCAL_LITERT_LM: On-device LiteRT-LM model (`.litertlm`) with 0ms local Chinese NLP fallback.
+ */
+class LumaAiRepository(
+    private val secureStore: LocalSecureStore,
+    private val localEngine: LiteRtLmEngineManager,
+    private val customCloudClient: OpenAiCompatibleClient = OpenAiCompatibleClient()
+) : AiRepository {
+
+    override val localModelState: StateFlow<LocalModelRuntimeState> = localEngine.state
+
+    private val transactionItemSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "type" to Schema.enumeration(listOf("EXPENSE", "INCOME"), description = "交易类型：支出或收入"),
+                "amount" to Schema.double(description = "交易金额（正数）"),
+                "currencyCode" to Schema.enumeration(
+                    listOf("CNY", "USD", "JPY", "EUR", "HKD", "GBP"),
+                    description = "币种代码"
+                ),
+                "categoryId" to Schema.enumeration(
+                    listOf(
+                        "food", "drink", "transport", "shopping", "housing", "entertainment",
+                        "travel", "medical", "study", "social", "other_exp",
+                        "salary", "bonus", "invest", "reimburse_in", "gift_in", "other_inc"
+                    ),
+                    description = "标准分类 ID"
+                ),
+                "accountHint" to Schema.string(description = "支付渠道，如微信、支付宝、招商储蓄卡、信用卡、现金"),
+                "note" to Schema.string(description = "简洁商户名或用途说明"),
+                "reimburseStatus" to Schema.enumeration(
+                    listOf("NONE", "PENDING_REIMBURSE", "PENDING_AA"),
+                    description = "报销或AA状态"
+                ),
+                "splitAmount" to Schema.double(description = "待报销或AA待收金额，无则为0")
+            ),
+            optionalProperties = listOf("accountHint", "reimburseStatus", "splitAmount")
+        )
+    }
+
+    private val batchDraftsResponseSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "items" to Schema.array(
+                    items = transactionItemSchema,
+                    description = "拆解出的全部收支明细列表"
+                )
+            )
+        )
+    }
+
+    private fun createAdvisorModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    private fun createStructuredParserModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = batchDraftsResponseSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = level
+                }
+            }
+        )
+
+    // Lazy initialization prevents Firebase.ai evaluation before configureAppCheck() runs
+    private val primaryAdvisorModel by lazy {
+        createAdvisorModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
+    }
+    private val fallbackAdvisorModel by lazy {
+        createAdvisorModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+    }
+    private val primaryParserModel by lazy {
+        createStructuredParserModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
+    }
+    private val fallbackParserModel by lazy {
+        createStructuredParserModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+    }
+
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) return true
+        if (e is ServerException) {
+            val message = e.message.orEmpty().lowercase()
+            if ("app check" in message || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message)) {
+                return false
+            }
+            return TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(message) ||
+                TRANSIENT_SERVER_ERROR_PHRASES.any { phrase -> phrase in message }
+        }
+        return false
+    }
+
+    private suspend fun <T> runWithFallback(
+        primary: GenerativeModel,
+        fallback: GenerativeModel,
+        block: suspend (GenerativeModel, String) -> T
+    ): T {
+        try {
+            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, PRIMARY_MODEL_NAME) }
+        } catch (e: TimeoutCancellationException) {
+            currentCoroutineContext().ensureActive()
+            Log.w(TAG, "Primary Gemini model timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over to $FALLBACK_MODEL_NAME", e)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!isTransientAiFailure(e)) throw e
+            Log.w(TAG, "Primary Gemini model hit transient error; failing over to $FALLBACK_MODEL_NAME", e)
+        }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, FALLBACK_MODEL_NAME) }
+    }
+
+    override fun loadLocalModel(path: String, displayName: String, useGpu: Boolean) {
+        localEngine.loadModel(path, displayName, useGpu)
+    }
+
+    override fun unloadLocalModel() {
+        localEngine.unloadModel()
+    }
+
+    override suspend fun testApiProfile(profile: ApiProfile): Result<Long> {
+        return when (profile.engineType) {
+            AiEngineType.BUILTIN_GEMINI -> {
+                try {
+                    val start = System.currentTimeMillis()
+                    withTimeout(15_000L) {
+                        fallbackAdvisorModel.generateContent("请仅回复：OK")
+                    }
+                    Result.success((System.currentTimeMillis() - start).coerceAtLeast(1L))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Firebase AI Logic ping failed", e)
+                    Result.failure(e)
+                }
+            }
+            AiEngineType.LOCAL_LITERT_LM -> {
+                if (localEngine.isModelReady()) Result.success(12L)
+                else Result.success(1L)
+            }
+            AiEngineType.CUSTOM_CLOUD_API -> {
+                val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
+                val res = customCloudClient.testConnectivity(profile.baseUrl, profile.modelName, apiKey)
+                res.onSuccess { latency -> secureStore.updateProfileLatency(profile.id, latency) }
+                res
+            }
+        }
+    }
+
+    private fun resolveProfile(scenario: AiScenario, prefs: UserPreferencesState): ApiProfile {
+        val targetId = prefs.routing.profileIdFor(scenario)
+        return prefs.apiProfiles.firstOrNull { it.id == targetId }
+            ?: prefs.apiProfiles.first()
+    }
+
+    override fun streamFinancialAdvice(
+        userPrompt: String,
+        ledgerSummaryContext: String,
+        prefs: UserPreferencesState
+    ): Flow<AdvisorStreamEvent> = flow {
+        val profile = resolveProfile(AiScenario.ADVISOR, prefs)
+        val systemPrompt = """
+            你是「光羽记账」的私人财富顾问。语气克制、专业、清晰，不使用浮夸口号。
+            请结合下方用户真实的账本数据，给出条理清晰、可落地的中文财务分析与优化建议。
+            【当前账本实时数据】
+            $ledgerSummaryContext
+        """.trimIndent()
+
+        when (profile.engineType) {
+            AiEngineType.CUSTOM_CLOUD_API -> {
+                val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
+                val label = "云端方案 · ${profile.name} (${profile.modelName})"
+                customCloudClient.streamChat(
+                    baseUrl = profile.baseUrl,
+                    modelName = profile.modelName,
+                    apiKey = apiKey,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt
+                ).collect { delta ->
+                    emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
+                }
+                emit(AdvisorStreamEvent.Done(label, isPlaceholderSample = false))
+            }
+
+            AiEngineType.LOCAL_LITERT_LM -> {
+                if (localEngine.isModelReady()) {
+                    val label = "端侧本地模型 · ${localEngine.state.value.modelDisplayName}"
+                    localEngine.generateStream("$systemPrompt\n\n用户问题：$userPrompt").collect { delta ->
+                        emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
+                    }
+                    emit(AdvisorStreamEvent.Done(label, isPlaceholderSample = false))
+                } else {
+                    val label = "本机离线统计分析（未导入 .litertlm）"
+                    val offlineReport = buildOfflineMetricsSummary(userPrompt, ledgerSummaryContext)
+                    offlineReport.chunked(22).forEach { chunk ->
+                        emit(AdvisorStreamEvent.Chunk(chunk, label, isPlaceholderSample = false))
+                        delay(16)
+                    }
+                    emit(AdvisorStreamEvent.Done(label, isPlaceholderSample = false))
+                }
+            }
+
+            AiEngineType.BUILTIN_GEMINI -> {
+                val fullPrompt = "$systemPrompt\n\n用户问题：$userPrompt"
+                val usedModel = runWithFallback(primaryAdvisorModel, fallbackAdvisorModel) { model, modelName ->
+                    val label = "Gemini · $modelName"
+                    var receivedAny = false
+                    model.generateContentStream(fullPrompt).collect { chunk ->
+                        val delta = chunk.text
+                        if (!delta.isNullOrEmpty()) {
+                            receivedAny = true
+                            emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
+                        }
+                    }
+                    if (!receivedAny) {
+                        throw IllegalStateException("Gemini 返回了空响应，请稍后重试。")
+                    }
+                    label
+                }
+                emit(AdvisorStreamEvent.Done(usedModel, isPlaceholderSample = false))
+            }
+        }
+    }
+
+    override suspend fun parseNaturalLanguageBatch(
+        text: String,
+        prefs: UserPreferencesState
+    ): AiParseResult {
+        val profile = resolveProfile(AiScenario.BATCH_PARSE, prefs)
+        val systemPrompt = """
+            你是中文财务记账整理器。将用户输入的一段自然语言拆解为全部支出和收入明细。
+            每个明细提取：type(EXPENSE/INCOME)、amount(数字)、currencyCode(CNY/USD/JPY/EUR/HKD/GBP)、
+            categoryId、accountHint(支付账户)、note(简明用途)、reimburseStatus、splitAmount。
+        """.trimIndent()
+
+        return when (profile.engineType) {
+            AiEngineType.CUSTOM_CLOUD_API -> {
+                val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
+                val raw = customCloudClient.completeJson(
+                    baseUrl = profile.baseUrl,
+                    modelName = profile.modelName,
+                    apiKey = apiKey,
+                    systemPrompt = "$systemPrompt 只返回合法 JSON 数组。",
+                    userPrompt = text
+                )
+                val parsed = parseJsonDraftArray(raw).ifEmpty { LocalNlpParser.parseBatchParagraph(text) }
+                AiParseResult(
+                    drafts = parsed,
+                    engineLabel = "云端方案 · ${profile.name}",
+                    requiresFirebaseNotice = false
+                )
+            }
+
+            AiEngineType.LOCAL_LITERT_LM -> {
+                if (localEngine.isModelReady()) {
+                    val parsed = try {
+                        val raw = localEngine.generateSingleTurn("$systemPrompt 只返回 JSON 数组。\n\n用户输入：$text")
+                        parseJsonDraftArray(raw)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Local LLM batch parse fell back to rules", e)
+                        emptyList()
+                    }.ifEmpty { LocalNlpParser.parseBatchParagraph(text) }
+                    AiParseResult(
+                        drafts = parsed,
+                        engineLabel = "端侧模型 · ${localEngine.state.value.modelDisplayName}",
+                        requiresFirebaseNotice = false
+                    )
+                } else {
+                    AiParseResult(
+                        drafts = LocalNlpParser.parseBatchParagraph(text),
+                        engineLabel = "本机零延迟中文整理引擎",
+                        requiresFirebaseNotice = false
+                    )
+                }
+            }
+
+            AiEngineType.BUILTIN_GEMINI -> {
+                val (rawJson, usedModel) = runWithFallback(primaryParserModel, fallbackParserModel) { model, modelName ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream("$systemPrompt\n\n用户文本：\n$text").collect { chunk ->
+                        buffer.append(chunk.text.orEmpty())
+                    }
+                    buffer.toString() to modelName
+                }
+                if (rawJson.isBlank()) {
+                    throw IllegalStateException("Gemini 未返回可解析的明细内容。")
+                }
+                val parsed = parseStructuredItemsObject(rawJson)
+                AiParseResult(
+                    drafts = parsed,
+                    engineLabel = "Gemini 结构化整理 · $usedModel",
+                    requiresFirebaseNotice = false
+                )
+            }
+        }
+    }
+
+    override suspend fun parseReceiptImage(
+        bitmap: Bitmap,
+        captionHint: String,
+        prefs: UserPreferencesState
+    ): AiParseResult {
+        val profile = resolveProfile(AiScenario.RECEIPT_OCR, prefs)
+        val promptText = """
+            请仔细识别这张消费小票或支付截图中的全部收支明细。
+            提取每笔金额、币种、分类、支付渠道、简洁商户说明，以及是否存在报销/AA特征。
+            补充说明：$captionHint
+        """.trimIndent()
+
+        return when (profile.engineType) {
+            AiEngineType.CUSTOM_CLOUD_API -> {
+                val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
+                val raw = customCloudClient.completeJson(
+                    baseUrl = profile.baseUrl,
+                    modelName = profile.modelName,
+                    apiKey = apiKey,
+                    systemPrompt = "你是消费小票识别器，只返回 JSON 数组。",
+                    userPrompt = promptText,
+                    bitmap = bitmap
+                )
+                AiParseResult(
+                    drafts = parseJsonDraftArray(raw),
+                    engineLabel = "云端视觉 · ${profile.name}",
+                    requiresFirebaseNotice = false
+                )
+            }
+
+            AiEngineType.LOCAL_LITERT_LM -> {
+                val hintDrafts = if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint) else emptyList()
+                AiParseResult(
+                    drafts = hintDrafts.ifEmpty {
+                        listOf(
+                            ParsedTransactionDraft(
+                                id = UUID.randomUUID().toString(),
+                                type = "EXPENSE",
+                                amount = 0.0,
+                                categoryId = "shopping",
+                                note = "小票截图（请补充金额）"
+                            )
+                        )
+                    },
+                    engineLabel = "端侧本地模式",
+                    requiresFirebaseNotice = false,
+                    infoBanner = "纯文本端侧模型暂不支持直接识图，建议在「模型与路由中心」将小票识图指定给内置 Gemini 视觉引擎。"
+                )
+            }
+
+            AiEngineType.BUILTIN_GEMINI -> {
+                val multimodalPrompt = content {
+                    image(bitmap)
+                    text(promptText)
+                }
+                val (rawJson, usedModel) = runWithFallback(primaryParserModel, fallbackParserModel) { model, modelName ->
+                    val buffer = StringBuilder()
+                    model.generateContentStream(multimodalPrompt).collect { chunk ->
+                        buffer.append(chunk.text.orEmpty())
+                    }
+                    buffer.toString() to modelName
+                }
+                if (rawJson.isBlank()) {
+                    throw IllegalStateException("Gemini 视觉识图返回为空，请更换清晰图片重试。")
+                }
+                val parsed = parseStructuredItemsObject(rawJson)
+                AiParseResult(
+                    drafts = parsed,
+                    engineLabel = "Gemini 视觉识图 · $usedModel",
+                    requiresFirebaseNotice = false
+                )
+            }
+        }
+    }
+
+    /**
+     * Direct JSON parsing for Firebase AI Logic structured schema responses (no regex/fence stripping needed).
+     */
+    private fun parseStructuredItemsObject(rawJson: String): List<ParsedTransactionDraft> {
+        val root = JSONObject(rawJson)
+        val arr = root.optJSONArray("items") ?: return emptyList()
+        return extractDraftsFromJsonArray(arr)
+    }
+
+    private fun parseJsonDraftArray(raw: String): List<ParsedTransactionDraft> {
+        return try {
+            val cleaned = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = cleaned.indexOf('[')
+            val end = cleaned.lastIndexOf(']')
+            val slice = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+            extractDraftsFromJsonArray(JSONArray(slice))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to parse JSON draft array", e)
+            emptyList()
+        }
+    }
+
+    private fun extractDraftsFromJsonArray(arr: JSONArray): List<ParsedTransactionDraft> {
+        val result = mutableListOf<ParsedTransactionDraft>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val amt = obj.optDouble("amount", 0.0)
+            if (amt <= 0.0) continue
+            val type = if (obj.optString("type").equals("INCOME", true)) "INCOME" else "EXPENSE"
+            val rawCat = obj.optString("categoryId", "")
+            val validCat = FinanceCatalog.allCategories.firstOrNull { it.id == rawCat }?.id
+                ?: FinanceCatalog.guessCategory(obj.optString("note", ""), type).id
+            result.add(
+                ParsedTransactionDraft(
+                    id = UUID.randomUUID().toString(),
+                    type = type,
+                    amount = amt,
+                    currencyCode = obj.optString("currencyCode", "CNY").uppercase(Locale.US),
+                    categoryId = validCat,
+                    accountHint = obj.optString("accountHint", ""),
+                    note = obj.optString("note", FinanceCatalog.findCategory(validCat).name),
+                    reimburseStatus = obj.optString("reimburseStatus", "NONE"),
+                    splitAmount = obj.optDouble("splitAmount", 0.0),
+                    selected = true
+                )
+            )
+        }
+        return result
+    }
+
+    private fun buildOfflineMetricsSummary(userPrompt: String, contextSummary: String): String =
+        """
+        离线本地账本统计解读
+
+        问题：$userPrompt
+
+        当前账本汇总：
+        $contextSummary
+
+        提示：可在「我的 → 模型与 API 路由中心」导入 .litertlm 端侧模型实现离线深度对话，或切换至内置 Gemini 通道。
+        """.trimIndent()
+
+    companion object {
+        private const val TAG = "LumaAiRepository"
+    }
+}

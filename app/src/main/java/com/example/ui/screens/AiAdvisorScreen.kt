@@ -1,0 +1,345 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.ai.AiScenario
+import com.example.ui.components.LumaAuroraHeroCard
+import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaIcons
+import com.example.ui.components.LumaScreenHeader
+import com.example.ui.components.lumaFrostedGlass
+import com.example.ui.theme.LocalLumaColors
+import com.example.viewmodel.AiUiState
+import com.example.viewmodel.FinanceDashboardState
+
+@Composable
+fun AiAdvisorScreen(
+    state: FinanceDashboardState,
+    aiState: AiUiState,
+    onSendPrompt: (String) -> Unit,
+    onClearChat: () -> Unit,
+    onOpenApiHub: () -> Unit,
+    onOpenBatchOrganizer: () -> Unit
+) {
+    val luma = LocalLumaColors.current
+    var inputText by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val activeProfile = state.activeProfileFor(AiScenario.ADVISOR)
+
+    LaunchedEffect(aiState.messages.size) {
+        if (aiState.messages.isNotEmpty()) {
+            listState.animateScrollToItem(aiState.messages.lastIndex + 2)
+        }
+    }
+
+    val quickPrompts = listOf(
+        "本月深度财务复盘" to "请结合我本月的真实账本数据，做一次深度消费归因复盘，指出最值得优化的 3 项支出。",
+        "隐形省钱漏洞诊断" to "帮我排查是否存在高频小额隐形消费（如饮品、订阅、外卖），给出下月立即可执行的省钱计划。",
+        "下月预算与存钱规划" to "结合我的收入、分类支出和心愿储蓄罐，帮我规划下个月的分类预算与攒钱节奏。"
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .padding(bottom = 86.dp)
+    ) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                LumaScreenHeader(
+                    eyebrow = "PRIVATE ADVISOR · ${activeProfile.name}",
+                    title = "私人财务顾问",
+                    trailing = {
+                        if (aiState.messages.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .lumaFrostedGlass(shape = CircleShape, elevation = 3.dp)
+                                    .clickable { onClearChat() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(LumaIcons.DeleteSweep, contentDescription = "清空对话", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                )
+            }
+
+            // Architectural Matte Obsidian Private Financial Advisor Card
+            item {
+                LumaAuroraHeroCard(accentPrimary = luma.champagne) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .testTag("advisor_route_pill")
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.10f))
+                                .border(0.6.dp, Color(0x44D4B98C), RoundedCornerShape(14.dp))
+                                .clickable { onOpenApiHub() }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(LumaIcons.Tune, contentDescription = null, tint = Color(0xFFD4B98C), modifier = Modifier.size(14.dp))
+                            Text(
+                                text = "引擎：${activeProfile.name}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFF4F2EC),
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        if (aiState.messages.isNotEmpty()) {
+                            IconButton(
+                                onClick = onClearChat,
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.10f))
+                            ) {
+                                Icon(LumaIcons.DeleteSweep, contentDescription = "清空对话", tint = Color(0xFFF4F2EC), modifier = Modifier.size(17.dp))
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "私人财务分析顾问",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Color(0xFFF6F5F1),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "实时读取「${state.selectedLedger?.name ?: "日常账本"}」${state.monthKey} 现金流、预算与净资产快照",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color.White.copy(alpha = 0.68f)
+                    )
+                }
+            }
+
+            // Quick Analysis & Batch Organizer Chips
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(quickPrompts) { (label, prompt) ->
+                        Box(
+                            modifier = Modifier
+                                .lumaFrostedGlass(shape = RoundedCornerShape(15.dp), elevation = 2.dp)
+                                .clickable(enabled = !aiState.isAdvisorStreaming) { onSendPrompt(prompt) }
+                                .padding(horizontal = 13.dp, vertical = 9.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(LumaIcons.Insights, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
+                                Text(label, style = MaterialTheme.typography.labelLarge, color = luma.textPrimary)
+                            }
+                        }
+                    }
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(luma.champagne.copy(alpha = 0.12f))
+                                .border(0.65.dp, luma.champagne.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                .clickable { onOpenBatchOrganizer() }
+                                .padding(horizontal = 13.dp, vertical = 9.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(LumaIcons.FormatListBulleted, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
+                                Text("一段话批量整理账单", style = MaterialTheme.typography.labelLarge, color = luma.champagne)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Chat Messages
+            if (aiState.messages.isEmpty()) {
+                item {
+                    LumaGlassCard {
+                        Text("随时向私人顾问发问", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "· 「分析一下我这个月哪一类花超了，怎么调整下月预算？」\n· 「按我目前的结余速度，多久能存够京都旅行心愿罐？」\n· 「给我制定一份克制且可持续的 30 天现金流优化方案」",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = luma.textSecondary
+                        )
+                    }
+                }
+            } else {
+                items(aiState.messages, key = { it.id }) { msg ->
+                    if (msg.isUser) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
+                                    .background(luma.fabContainer)
+                                    .padding(horizontal = 15.dp, vertical = 11.dp)
+                            ) {
+                                Text(msg.text, style = MaterialTheme.typography.bodyLarge, color = luma.fabContent)
+                            }
+                        }
+                    } else {
+                        LumaGlassCard(
+                            cornerRadius = 20.dp,
+                            contentPadding = 16.dp
+                        ) {
+                            if (msg.engineLabel.isNotBlank()) {
+                                Text(
+                                    text = msg.engineLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.champagne,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(Modifier.height(6.dp))
+                            }
+                            if (msg.text.isBlank() && aiState.isAdvisorStreaming) {
+                                ThinkingPulseRow()
+                            } else {
+                                Text(
+                                    text = msg.text,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = luma.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            aiState.advisorError?.let { err ->
+                item {
+                    LumaGlassCard(
+                        modifier = Modifier.border(0.8.dp, luma.expenseCoral.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
+                        contentPadding = 14.dp
+                    ) {
+                        Text("分析请求失败：$err", style = MaterialTheme.typography.bodyMedium, color = luma.expenseCoral)
+                    }
+                }
+            }
+        }
+
+        // Bottom Architectural Input Bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = inputText,
+                onValueChange = { inputText = it },
+                placeholder = { Text("输入财务问题，例如本月消费归因或预算建议…", color = luma.textTertiary) },
+                singleLine = true,
+                shape = RoundedCornerShape(22.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = luma.glassSurface,
+                    unfocusedContainerColor = luma.glassSurface,
+                    focusedBorderColor = luma.champagne,
+                    unfocusedBorderColor = luma.glassBorderSubtle
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("advisor_prompt_input")
+            )
+            Box(
+                modifier = Modifier
+                    .testTag("advisor_send_button")
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (inputText.isNotBlank() && !aiState.isAdvisorStreaming) luma.fabContainer else luma.hairline
+                    )
+                    .clickable(enabled = inputText.isNotBlank() && !aiState.isAdvisorStreaming) {
+                        onSendPrompt(inputText)
+                        inputText = ""
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.Send,
+                    contentDescription = "发送问题",
+                    tint = if (inputText.isNotBlank() && !aiState.isAdvisorStreaming) luma.fabContent else luma.textTertiary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingPulseRow() {
+    val luma = LocalLumaColors.current
+    val transition = rememberInfiniteTransition(label = "thinking_pulse")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
+        label = "pulse_alpha"
+    )
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.alpha(alpha)
+    ) {
+        Icon(LumaIcons.Insights, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(17.dp))
+        Text("正在梳理账单结构并生成洞察…", style = MaterialTheme.typography.bodyMedium, color = luma.champagne)
+    }
+}

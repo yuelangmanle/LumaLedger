@@ -1,0 +1,215 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidCurrency(code) {
+      return code in ['CNY', 'USD', 'JPY', 'EUR', 'HKD', 'GBP'];
+    }
+
+    function isValidLedger(data, userId) {
+      return data.userId == userId &&
+             data.localId is int && data.localId > 0 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.accentHex is int &&
+             data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 32 &&
+             isValidCurrency(data.defaultCurrency) &&
+             data.defaultLedger is bool;
+    }
+
+    function isValidAccount(data, userId) {
+      return data.userId == userId &&
+             data.localId is int && data.localId > 0 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.type in ['WALLET', 'BANK', 'CASH', 'CREDIT'] &&
+             data.balance is number &&
+             data.accentHex is int &&
+             data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 32 &&
+             data.liability is bool;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.userId == userId &&
+             data.localId is int && data.localId > 0 &&
+             data.ledgerId is int && data.ledgerId > 0 &&
+             data.accountId is int && data.accountId > 0 &&
+             (!('targetAccountId' in data) || (data.targetAccountId is int && data.targetAccountId > 0)) &&
+             data.type in ['EXPENSE', 'INCOME', 'TRANSFER'] &&
+             data.amountCny is number && data.amountCny >= 0 &&
+             data.originalAmount is number && data.originalAmount >= 0 &&
+             isValidCurrency(data.currencyCode) &&
+             data.exchangeRate is number && data.exchangeRate > 0 &&
+             data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 40 &&
+             data.note is string && data.note.size() <= 200 &&
+             data.recordedAtMs is int && data.recordedAtMs > 0 &&
+             data.entrySource is string && data.entrySource.size() >= 1 && data.entrySource.size() <= 32 &&
+             data.reimburseStatus in ['NONE', 'PENDING_REIMBURSE', 'REIMBURSED', 'PENDING_AA', 'AA_SETTLED'] &&
+             data.splitAmount is number && data.splitAmount >= 0;
+    }
+
+    function isValidSavingsGoal(data, userId) {
+      return data.userId == userId &&
+             data.localId is int && data.localId > 0 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 60 &&
+             data.targetAmount is number && data.targetAmount > 0 &&
+             data.currentAmount is number && data.currentAmount >= 0 &&
+             data.accentHex is int &&
+             data.note is string && data.note.size() <= 120 &&
+             data.achieved is bool;
+    }
+
+    function isValidBudget(data, userId) {
+      return data.userId == userId &&
+             data.localId is int && data.localId > 0 &&
+             data.ledgerId is int && data.ledgerId > 0 &&
+             data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+             data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 40 &&
+             data.limitAmount is number && data.limitAmount > 0;
+    }
+
+    match /users/{userId} {
+      match /ledgers/{ledgerId} {
+        allow get: if isOwner(userId) && isValidId(ledgerId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(ledgerId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'name', 'accentHex', 'iconKey', 'defaultCurrency', 'defaultLedger', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'name', 'accentHex', 'iconKey', 'defaultCurrency', 'defaultLedger', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidLedger(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(ledgerId) &&
+                         isValidLedger(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().localId == existing().localId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'accentHex', 'iconKey', 'defaultCurrency', 'defaultLedger', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(ledgerId);
+      }
+
+      match /accounts/{accountId} {
+        allow get: if isOwner(userId) && isValidId(accountId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(accountId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'name', 'type', 'balance', 'accentHex', 'iconKey', 'liability', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'name', 'type', 'balance', 'accentHex', 'iconKey', 'liability', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidAccount(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(accountId) &&
+                         isValidAccount(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().localId == existing().localId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'balance', 'accentHex', 'iconKey', 'liability', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(accountId);
+      }
+
+      match /transactions/{txId} {
+        allow get: if isOwner(userId) && isValidId(txId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(txId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'ledgerId', 'accountId', 'type', 'amountCny', 'originalAmount', 'currencyCode', 'exchangeRate', 'categoryId', 'note', 'recordedAtMs', 'entrySource', 'reimburseStatus', 'splitAmount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'ledgerId', 'accountId', 'targetAccountId', 'type', 'amountCny', 'originalAmount', 'currencyCode', 'exchangeRate', 'categoryId', 'note', 'recordedAtMs', 'entrySource', 'reimburseStatus', 'splitAmount', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidTransaction(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(txId) &&
+                         isValidTransaction(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().localId == existing().localId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['ledgerId', 'accountId', 'targetAccountId', 'type', 'amountCny', 'originalAmount', 'currencyCode', 'exchangeRate', 'categoryId', 'note', 'recordedAtMs', 'entrySource', 'reimburseStatus', 'splitAmount', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(txId);
+      }
+
+      match /savingsGoals/{goalId} {
+        allow get: if isOwner(userId) && isValidId(goalId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(goalId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'title', 'targetAmount', 'currentAmount', 'accentHex', 'note', 'achieved', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'title', 'targetAmount', 'currentAmount', 'accentHex', 'note', 'achieved', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidSavingsGoal(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(goalId) &&
+                         isValidSavingsGoal(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().localId == existing().localId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'targetAmount', 'currentAmount', 'accentHex', 'note', 'achieved', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(goalId);
+      }
+
+      match /budgets/{budgetId} {
+        allow get: if isOwner(userId) && isValidId(budgetId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(budgetId) &&
+                         incoming().keys().hasAll(['userId', 'localId', 'ledgerId', 'monthKey', 'categoryId', 'limitAmount', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'localId', 'ledgerId', 'monthKey', 'categoryId', 'limitAmount', 'createdAt', 'updatedAt']) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidBudget(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(budgetId) &&
+                         isValidBudget(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().localId == existing().localId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['ledgerId', 'monthKey', 'categoryId', 'limitAmount', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(budgetId);
+      }
+    }
+  }
+}

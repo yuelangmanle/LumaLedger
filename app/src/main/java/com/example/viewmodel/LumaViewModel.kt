@@ -1,0 +1,1141 @@
+package com.example.viewmodel
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.ai.AdvisorStreamEvent
+import com.example.ai.AiChatMessage
+import com.example.ai.AiParseResult
+import com.example.ai.AiRepository
+import com.example.ai.AiScenario
+import com.example.ai.ApiProfile
+import com.example.ai.LiteRtLmEngineManager
+import com.example.ai.LocalModelRuntimeState
+import com.example.ai.LocalNlpParser
+import com.example.ai.LumaAiRepository
+import com.example.ai.ParsedTransactionDraft
+import com.example.auto.BackTapSensitivity
+import com.example.auto.GestureAction
+import com.example.auto.GestureTrigger
+import com.example.auto.NotificationHelper
+import com.example.firebase.CloudLiveStatus
+import com.example.firebase.CloudSyncRepository
+import com.example.BuildConfig
+import com.example.data.AccountEntity
+import com.example.data.AppDatabase
+import com.example.data.BudgetEntity
+import com.example.data.FinanceCatalog
+import com.example.data.FinanceRepository
+import com.example.data.LedgerEntity
+import com.example.data.LocalSecureStore
+import com.example.data.PendingAutoRecordEntity
+import com.example.data.RecurringRuleEntity
+import com.example.data.SavingsChallengeEntity
+import com.example.data.SavingsGoalEntity
+import com.example.data.TransactionEntity
+import com.example.data.UserPreferencesState
+import com.example.update.AppUpdateChecker
+import com.example.update.ReleaseInfo
+import com.example.update.UpdateCheckResult
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileOutputStream
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+
+enum class MainTab(val title: String) {
+    LEDGER("明细"),
+    STATS("统计"),
+    AI_ADVISOR("AI顾问"),
+    SAVINGS("存钱"),
+    PROFILE("我的")
+}
+
+enum class QuickEntryTab(val title: String) {
+    MANUAL("极速手写"),
+    AI_SINGLE("一句话/小票"),
+    AI_BATCH("一段话整理")
+}
+
+data class ToastBanner(
+    val id: String = UUID.randomUUID().toString(),
+    val message: String,
+    val isWarning: Boolean = false
+)
+
+data class FinanceDashboardState(
+    val ledgers: List<LedgerEntity> = emptyList(),
+    val selectedLedgerId: Long = 1L,
+    val selectedYear: Int = Calendar.getInstance().get(Calendar.YEAR),
+    val selectedMonth: Int = Calendar.getInstance().get(Calendar.MONTH) + 1,
+    val accounts: List<AccountEntity> = emptyList(),
+    val allTransactions: List<TransactionEntity> = emptyList(),
+    val budgets: List<BudgetEntity> = emptyList(),
+    val recurringRules: List<RecurringRuleEntity> = emptyList(),
+    val savingsGoals: List<SavingsGoalEntity> = emptyList(),
+    val savingsChallenges: List<SavingsChallengeEntity> = emptyList(),
+    val pendingAutoRecords: List<PendingAutoRecordEntity> = emptyList(),
+    val prefs: UserPreferencesState = UserPreferencesState()
+) {
+    val selectedLedger: LedgerEntity?
+        get() = ledgers.firstOrNull { it.id == selectedLedgerId } ?: ledgers.firstOrNull()
+
+    val monthKey: String
+        get() = String.format(Locale.US, "%04d-%02d", selectedYear, selectedMonth)
+
+    val monthTransactions: List<TransactionEntity>
+        get() {
+            val cal = Calendar.getInstance()
+            val targetLedgerId = selectedLedger?.id ?: return emptyList()
+            return allTransactions.filter { tx ->
+                cal.timeInMillis = tx.timestamp
+                tx.ledgerId == targetLedgerId &&
+                    cal.get(Calendar.YEAR) == selectedYear &&
+                    (cal.get(Calendar.MONTH) + 1) == selectedMonth
+            }
+        }
+
+    val yearTransactions: List<TransactionEntity>
+        get() {
+            val cal = Calendar.getInstance()
+            val targetLedgerId = selectedLedger?.id ?: return emptyList()
+            return allTransactions.filter { tx ->
+                cal.timeInMillis = tx.timestamp
+                tx.ledgerId == targetLedgerId && cal.get(Calendar.YEAR) == selectedYear
+            }
+        }
+
+    val monthlyExpense: Double
+        get() = monthTransactions.filter { it.type == "EXPENSE" }.sumOf { it.amountCny }
+
+    val monthlyIncome: Double
+        get() = monthTransactions.filter { it.type == "INCOME" }.sumOf { it.amountCny }
+
+    val monthlyBalance: Double
+        get() = monthlyIncome - monthlyExpense
+
+    val pendingReimburseTotal: Double
+        get() = allTransactions
+            .filter { it.reimburseStatus == "PENDING_REIMBURSE" || it.reimburseStatus == "PENDING_AA" }
+            .sumOf { if (it.splitAmount > 0.0) it.splitAmount else it.amountCny }
+
+    val totalAssets: Double
+        get() = accounts.filter { !it.isLiability }.sumOf { it.balance }
+
+    val totalLiabilities: Double
+        get() = accounts.filter { it.isLiability }.sumOf { it.balance }
+
+    val netWorth: Double
+        get() = totalAssets - totalLiabilities
+
+    val overallMonthlyBudget: Double?
+        get() {
+            val targetLedgerId = selectedLedger?.id ?: return null
+            return budgets.firstOrNull {
+                it.ledgerId == targetLedgerId && it.monthKey == monthKey && it.categoryId == "ALL"
+            }?.limitAmount
+        }
+
+    fun spentForCategoryInMonth(categoryId: String): Double =
+        monthTransactions.filter { it.type == "EXPENSE" && it.categoryId == categoryId }.sumOf { it.amountCny }
+
+    fun activeProfileFor(scenario: AiScenario): ApiProfile {
+        val id = prefs.routing.profileIdFor(scenario)
+        return prefs.apiProfiles.firstOrNull { it.id == id } ?: prefs.apiProfiles.first()
+    }
+}
+
+data class AiUiState(
+    val messages: List<AiChatMessage> = emptyList(),
+    val isAdvisorStreaming: Boolean = false,
+    val advisorError: String? = null,
+    val isParsing: Boolean = false,
+    val parseResult: AiParseResult? = null,
+    val parseError: String? = null,
+    val testingProfileId: String? = null
+)
+
+sealed class UpdateCheckUiState {
+    data object Idle : UpdateCheckUiState()
+    data object Checking : UpdateCheckUiState()
+    data class UpdateAvailable(val release: ReleaseInfo) : UpdateCheckUiState()
+    data class UpToDate(val currentVersion: String, val latestTag: String?) : UpdateCheckUiState()
+    data class NoReleasePublished(val repoSlug: String) : UpdateCheckUiState()
+    data class Error(val message: String) : UpdateCheckUiState()
+}
+
+class LumaViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val secureStore = LocalSecureStore(application.applicationContext)
+    private val db = AppDatabase.getInstance(application.applicationContext)
+    private val financeRepo = FinanceRepository(db, secureStore)
+    private val localEngineManager = LiteRtLmEngineManager(application.applicationContext)
+    private val aiRepo: AiRepository = LumaAiRepository(secureStore, localEngineManager)
+    private val cloudSyncRepo: CloudSyncRepository by lazy { CloudSyncRepository(application.applicationContext) }
+
+    private val _cloudLiveStatus = MutableStateFlow<CloudLiveStatus>(CloudLiveStatus.LocalOnly)
+    val cloudLiveStatus: StateFlow<CloudLiveStatus> = _cloudLiveStatus.asStateFlow()
+
+    private val _isCloudSyncing = MutableStateFlow(false)
+    val isCloudSyncing: StateFlow<Boolean> = _isCloudSyncing.asStateFlow()
+
+    private val _updateCheckState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
+    val updateCheckState: StateFlow<UpdateCheckUiState> = _updateCheckState.asStateFlow()
+
+    private var cloudObserveJob: Job? = null
+
+    private val _selectedLedgerId = MutableStateFlow(1L)
+    private val _selectedYearMonth = MutableStateFlow(
+        Calendar.getInstance().let { it.get(Calendar.YEAR) to (it.get(Calendar.MONTH) + 1) }
+    )
+
+    private val _activeTab = MutableStateFlow(MainTab.LEDGER)
+    val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
+
+    private val _quickEntryVisible = MutableStateFlow(false)
+    val quickEntryVisible: StateFlow<Boolean> = _quickEntryVisible.asStateFlow()
+
+    private val _quickEntryTab = MutableStateFlow(QuickEntryTab.MANUAL)
+    val quickEntryTab: StateFlow<QuickEntryTab> = _quickEntryTab.asStateFlow()
+
+    private val _editingTransaction = MutableStateFlow<TransactionEntity?>(null)
+    val editingTransaction: StateFlow<TransactionEntity?> = _editingTransaction.asStateFlow()
+
+    private val _incomingSharedText = MutableStateFlow<String?>(null)
+    val incomingSharedText: StateFlow<String?> = _incomingSharedText.asStateFlow()
+
+    private val _incomingSharedImageUri = MutableStateFlow<Uri?>(null)
+    val incomingSharedImageUri: StateFlow<Uri?> = _incomingSharedImageUri.asStateFlow()
+
+    private val _toast = MutableStateFlow<ToastBanner?>(null)
+    val toast: StateFlow<ToastBanner?> = _toast.asStateFlow()
+
+    private val _aiState = MutableStateFlow(AiUiState())
+    val aiState: StateFlow<AiUiState> = _aiState.asStateFlow()
+
+    val localModelState: StateFlow<LocalModelRuntimeState> = aiRepo.localModelState
+
+    private var advisorJob: Job? = null
+
+    private val coreDataFlow = combine(
+        financeRepo.ledgers,
+        financeRepo.accounts,
+        financeRepo.transactions,
+        financeRepo.budgets,
+        financeRepo.recurringRules
+    ) { ledgers, accounts, txs, budgets, rules ->
+        CoreBundle(ledgers, accounts, txs, budgets, rules)
+    }
+
+    private val extraDataFlow = combine(
+        financeRepo.savingsGoals,
+        financeRepo.savingsChallenges,
+        financeRepo.pendingAutoRecords,
+        financeRepo.preferences
+    ) { goals, challenges, pending, prefs ->
+        ExtraBundle(goals, challenges, pending, prefs)
+    }
+
+    val dashboard: StateFlow<FinanceDashboardState> = combine(
+        coreDataFlow,
+        extraDataFlow,
+        _selectedLedgerId,
+        _selectedYearMonth
+    ) { core, extra, ledgerId, ym ->
+        val resolvedLedgerId = if (core.ledgers.any { it.id == ledgerId }) ledgerId
+        else core.ledgers.firstOrNull()?.id ?: 1L
+        FinanceDashboardState(
+            ledgers = core.ledgers,
+            selectedLedgerId = resolvedLedgerId,
+            selectedYear = ym.first,
+            selectedMonth = ym.second,
+            accounts = core.accounts,
+            allTransactions = core.txs,
+            budgets = core.budgets,
+            recurringRules = core.rules,
+            savingsGoals = extra.goals,
+            savingsChallenges = extra.challenges,
+            pendingAutoRecords = extra.pending,
+            prefs = extra.prefs
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = FinanceDashboardState()
+    )
+
+    init {
+        viewModelScope.launch {
+            financeRepo.ensureSeedData()
+            val executed = financeRepo.processDueRecurringRules()
+            if (executed > 0) {
+                showToast("已自动执行 $executed 笔到期周期固定账单")
+            }
+            val prefs = secureStore.getPreferencesOnce()
+            if (prefs.localModelPath.isNotBlank()) {
+                aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, prefs.localModelUseGpu)
+            }
+        }
+    }
+
+    fun selectTab(tab: MainTab) {
+        _activeTab.value = tab
+    }
+
+    fun selectLedger(ledgerId: Long) {
+        _selectedLedgerId.value = ledgerId
+    }
+
+    fun shiftMonth(delta: Int) {
+        val (y, m) = _selectedYearMonth.value
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, y)
+            set(Calendar.MONTH, m - 1)
+            set(Calendar.DAY_OF_MONTH, 1)
+            add(Calendar.MONTH, delta)
+        }
+        _selectedYearMonth.value = cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1)
+    }
+
+    fun openQuickEntry(tab: QuickEntryTab = QuickEntryTab.MANUAL, editTx: TransactionEntity? = null) {
+        _editingTransaction.value = editTx
+        _quickEntryTab.value = tab
+        _quickEntryVisible.value = true
+    }
+
+    fun closeQuickEntry() {
+        _quickEntryVisible.value = false
+        _editingTransaction.value = null
+        _incomingSharedText.value = null
+        _incomingSharedImageUri.value = null
+        _aiState.update { it.copy(parseResult = null, parseError = null) }
+    }
+
+    fun handleIncomingShareText(text: String) {
+        _activeTab.value = MainTab.LEDGER
+        _incomingSharedText.value = text
+        _quickEntryTab.value = if (text.length > 36 || text.contains("\n") || text.contains("，")) {
+            QuickEntryTab.AI_BATCH
+        } else {
+            QuickEntryTab.AI_SINGLE
+        }
+        _quickEntryVisible.value = true
+        parseNaturalLanguage(text)
+    }
+
+    fun handleIncomingShareImage(uri: Uri) {
+        _activeTab.value = MainTab.LEDGER
+        _incomingSharedImageUri.value = uri
+        _quickEntryTab.value = QuickEntryTab.AI_SINGLE
+        _quickEntryVisible.value = true
+        parseReceiptUri(uri, "来自系统分享的付款截图")
+    }
+
+    fun handleGestureTriggered(trigger: GestureTrigger, clipboardText: String?) {
+        val action = dashboard.value.prefs.gestureConfig.actionFor(trigger)
+        if (action == GestureAction.NONE) return
+        when (action) {
+            GestureAction.NONE -> Unit
+            GestureAction.QUICK_MANUAL -> {
+                openQuickEntry(QuickEntryTab.MANUAL)
+                showToast("${trigger.title} · 已唤起极速记账")
+            }
+            GestureAction.AI_SINGLE_CLIPBOARD -> {
+                val trimmed = clipboardText?.trim().orEmpty()
+                val maybeBill = trimmed.isNotBlank() && LocalNlpParser.parseSingleClause(trimmed) != null
+                if (maybeBill) {
+                    _incomingSharedText.value = trimmed
+                    _quickEntryTab.value = QuickEntryTab.AI_SINGLE
+                    _quickEntryVisible.value = true
+                    showToast("${trigger.title} · 已捕获剪贴板账单并解析")
+                    parseNaturalLanguage(trimmed)
+                } else {
+                    openQuickEntry(QuickEntryTab.AI_SINGLE)
+                    showToast("${trigger.title} · 已打开一句话智能记账")
+                }
+            }
+            GestureAction.AI_BATCH -> {
+                openQuickEntry(QuickEntryTab.AI_BATCH)
+                showToast("${trigger.title} · 已打开一段话批量整理")
+            }
+            GestureAction.RECEIPT_OCR -> {
+                openQuickEntry(QuickEntryTab.AI_SINGLE)
+                showToast("${trigger.title} · 请选择小票或截图识图")
+            }
+            GestureAction.TOGGLE_PRIVACY -> {
+                togglePrivacyMask()
+            }
+            GestureAction.OPEN_AI_ADVISOR -> {
+                selectTab(MainTab.AI_ADVISOR)
+                showToast("${trigger.title} · 已直达私人财务顾问")
+            }
+        }
+    }
+
+    fun showToast(message: String, isWarning: Boolean = false) {
+        _toast.value = ToastBanner(message = message, isWarning = isWarning)
+    }
+
+    fun clearToast() {
+        _toast.value = null
+    }
+
+    // --- Transactions ---
+    fun saveTransaction(tx: TransactionEntity, originalIfEditing: TransactionEntity? = null) {
+        if (tx.type == "TRANSFER" && (tx.targetAccountId == null || tx.targetAccountId == tx.accountId)) {
+            showToast("转出账户和转入账户不能相同", isWarning = true)
+            return
+        }
+        viewModelScope.launch {
+            if (originalIfEditing != null) {
+                financeRepo.updateTransaction(originalIfEditing, tx)
+                showToast("已更新账单并同步账户余额")
+            } else {
+                val (streak, newBadges) = financeRepo.addTransaction(tx)
+                checkBudgetAlertAfterExpense(tx)
+                val badgeMsg = newBadges.firstOrNull()?.let { id ->
+                    FinanceCatalog.badges.firstOrNull { it.id == id }?.title
+                }
+                if (badgeMsg != null) {
+                    showToast("记账成功 · 解锁新勋章「$badgeMsg」")
+                } else {
+                    showToast("已入账 · 连续打卡第 $streak 天")
+                }
+            }
+            closeQuickEntry()
+        }
+    }
+
+    fun saveParsedDraftsBatch(drafts: List<ParsedTransactionDraft>, entrySource: String) {
+        val selected = drafts.filter { it.selected && it.amount > 0.0 }
+        if (selected.isEmpty()) {
+            showToast("请至少勾选一笔有效明细", isWarning = true)
+            return
+        }
+        viewModelScope.launch {
+            val state = dashboard.value
+            val ledgerId = state.selectedLedger?.id ?: 1L
+            val accounts = state.accounts
+            val defaultAccountId = accounts.firstOrNull()?.id ?: 1L
+            val txs = selected.map { draft ->
+                val cur = FinanceCatalog.findCurrency(draft.currencyCode)
+                val matchedAcc = accounts.firstOrNull { acc ->
+                    draft.accountHint.isNotBlank() && acc.name.contains(draft.accountHint, ignoreCase = true)
+                }?.id ?: defaultAccountId
+                TransactionEntity(
+                    ledgerId = ledgerId,
+                    accountId = matchedAcc,
+                    type = draft.type,
+                    amountCny = draft.amount * cur.defaultRateToCny,
+                    originalAmount = draft.amount,
+                    currencyCode = cur.code,
+                    exchangeRate = cur.defaultRateToCny,
+                    categoryId = draft.categoryId,
+                    note = draft.note,
+                    timestamp = System.currentTimeMillis(),
+                    entrySource = entrySource,
+                    reimburseStatus = draft.reimburseStatus,
+                    splitAmount = draft.splitAmount * cur.defaultRateToCny
+                )
+            }
+            val (streak, badges) = financeRepo.addTransactionsBatch(txs)
+            val badgeTip = badges.firstOrNull()?.let { id ->
+                " · 解锁「${FinanceCatalog.badges.firstOrNull { it.id == id }?.title ?: id}」"
+            }.orEmpty()
+            showToast("已批量入账 ${txs.size} 笔 · 连续打卡 ${streak} 天$badgeTip")
+            closeQuickEntry()
+        }
+    }
+
+    fun deleteTransaction(tx: TransactionEntity) {
+        viewModelScope.launch {
+            financeRepo.deleteTransaction(tx)
+            showToast("已删除账单并回滚账户余额")
+        }
+    }
+
+    fun settleReimbursement(tx: TransactionEntity, receiveAccountId: Long) {
+        viewModelScope.launch {
+            val settled = financeRepo.settleReimbursement(tx, receiveAccountId)
+            if (settled) {
+                showToast("已一键核销回款并更新账户余额")
+            } else {
+                showToast("该笔账单已完成核销，无需重复操作", isWarning = true)
+            }
+        }
+    }
+
+    private fun checkBudgetAlertAfterExpense(tx: TransactionEntity) {
+        if (tx.type != "EXPENSE") return
+        val state = dashboard.value
+        val catBudget = state.budgets.firstOrNull {
+            it.ledgerId == tx.ledgerId && it.monthKey == state.monthKey && it.categoryId == tx.categoryId
+        }
+        if (catBudget != null && catBudget.limitAmount > 0) {
+            val spent = state.spentForCategoryInMonth(tx.categoryId) + tx.amountCny
+            val ratio = spent / catBudget.limitAmount
+            if (ratio >= 0.95) {
+                val catName = FinanceCatalog.findCategory(tx.categoryId).name
+                showToast("红灯预警：「$catName」本月预算已达 ${(ratio * 100).toInt()}%", isWarning = true)
+            }
+        }
+    }
+
+    // --- Pending Auto Records & Simulation ---
+    fun simulatePaymentNotification(sourceApp: String, merchant: String, amount: Double, type: String = "EXPENSE") {
+        viewModelScope.launch {
+            val fakeText = if (type == "INCOME") {
+                "$sourceApp：收到来自$merchant 的收款${String.format(Locale.US, "%.2f", amount)}元"
+            } else {
+                "$sourceApp：您已向$merchant 支付${String.format(Locale.US, "%.2f", amount)}元"
+            }
+            val parsed = LocalNlpParser.parsePaymentNotification("", sourceApp, fakeText)
+            val entity = PendingAutoRecordEntity(
+                sourceApp = parsed?.sourceApp ?: sourceApp,
+                accountHint = parsed?.accountHint ?: sourceApp,
+                merchant = parsed?.merchant ?: merchant,
+                amount = parsed?.amount ?: amount,
+                type = parsed?.type ?: type,
+                categoryId = parsed?.categoryId ?: FinanceCatalog.guessCategory(merchant, type).id,
+                rawText = fakeText
+            )
+            val id = financeRepo.enqueuePendingAutoRecord(entity)
+            NotificationHelper.showConfirmationNotification(getApplication(), entity.copy(id = id))
+            showToast("已触发自动记账监测：$sourceApp ¥${String.format(Locale.US, "%.2f", amount)}")
+        }
+    }
+
+    fun confirmPendingAutoRecord(recordId: Long) {
+        viewModelScope.launch {
+            val res = financeRepo.confirmPendingAutoRecord(recordId, ledgerIdOverride = dashboard.value.selectedLedger?.id)
+            if (res != null) {
+                showToast("自动账单已一键入账并同步账户余额")
+            }
+        }
+    }
+
+    fun dismissPendingAutoRecord(recordId: Long) {
+        viewModelScope.launch {
+            financeRepo.dismissPendingAutoRecord(recordId)
+            showToast("已忽略该条待确认通知")
+        }
+    }
+
+    // --- Ledgers, Accounts, Budgets, Recurring, Savings ---
+    fun createLedger(name: String, accentHex: Long, iconKey: String, defaultCurrency: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            financeRepo.createLedger(name, accentHex, iconKey, defaultCurrency)
+            showToast("已创建新账本「$name」")
+        }
+    }
+
+    fun deleteLedger(ledger: LedgerEntity) {
+        viewModelScope.launch {
+            financeRepo.deleteLedger(ledger)
+            showToast("已删除账本「${ledger.name}」")
+        }
+    }
+
+    fun createAccount(name: String, type: String, balance: Double, accentHex: Long, iconKey: String, isLiability: Boolean) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            financeRepo.createAccount(name, type, balance, accentHex, iconKey, isLiability)
+            showToast("已添加账户「$name」")
+        }
+    }
+
+    fun updateAccountBalance(account: AccountEntity, newBalance: Double) {
+        viewModelScope.launch {
+            financeRepo.updateAccountBalance(account, newBalance)
+            showToast("已校准「${account.name}」余额")
+        }
+    }
+
+    fun deleteAccount(account: AccountEntity) {
+        viewModelScope.launch {
+            val deleted = financeRepo.deleteAccount(account)
+            if (deleted) {
+                showToast("已移除账户「${account.name}」并迁移关联账单")
+            } else {
+                showToast("至少需要保留一个资金账户", isWarning = true)
+            }
+        }
+    }
+
+    fun saveBudget(categoryId: String, limitAmount: Double) {
+        if (limitAmount <= 0.0) return
+        viewModelScope.launch {
+            val state = dashboard.value
+            val unlocked = financeRepo.upsertBudget(
+                ledgerId = state.selectedLedger?.id ?: 1L,
+                monthKey = state.monthKey,
+                categoryId = categoryId,
+                limitAmount = limitAmount
+            )
+            if (unlocked) showToast("预算已设定 · 解锁勋章「预算守门员」")
+            else showToast("月度预算已更新")
+        }
+    }
+
+    fun deleteBudget(budget: BudgetEntity) {
+        viewModelScope.launch {
+            financeRepo.deleteBudget(budget)
+            showToast("已删除该分类预算")
+        }
+    }
+
+    fun addRecurringRule(
+        title: String,
+        type: String,
+        amount: Double,
+        categoryId: String,
+        accountId: Long,
+        dayOfMonth: Int,
+        autoLog: Boolean
+    ) {
+        if (title.isBlank() || amount <= 0.0) return
+        viewModelScope.launch {
+            financeRepo.addRecurringRule(
+                RecurringRuleEntity(
+                    title = title.trim(),
+                    ledgerId = dashboard.value.selectedLedger?.id ?: 1L,
+                    accountId = accountId,
+                    type = type,
+                    amount = amount,
+                    categoryId = categoryId,
+                    dayOfMonth = dayOfMonth.coerceIn(1, 28),
+                    autoLog = autoLog
+                )
+            )
+            showToast("已添加周期账单「$title」")
+        }
+    }
+
+    fun triggerRecurringRuleNow(rule: RecurringRuleEntity) {
+        viewModelScope.launch {
+            financeRepo.addTransaction(
+                TransactionEntity(
+                    ledgerId = rule.ledgerId,
+                    accountId = rule.accountId,
+                    type = rule.type,
+                    amountCny = rule.amount,
+                    originalAmount = rule.amount,
+                    categoryId = rule.categoryId,
+                    note = "[周期入账] ${rule.title}",
+                    entrySource = "RECURRING"
+                )
+            )
+            val currentMonth = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date())
+            financeRepo.updateRecurringRule(rule.copy(lastTriggeredMonth = currentMonth))
+            showToast("已立即入账「${rule.title}」")
+        }
+    }
+
+    fun deleteRecurringRule(rule: RecurringRuleEntity) {
+        viewModelScope.launch {
+            financeRepo.deleteRecurringRule(rule)
+            showToast("已删除周期计划")
+        }
+    }
+
+    fun addSavingsGoal(title: String, target: Double, accentHex: Long, note: String) {
+        if (title.isBlank() || target <= 0.0) return
+        viewModelScope.launch {
+            financeRepo.addSavingsGoal(title, target, accentHex, note)
+            showToast("已创建心愿储蓄罐「$title」")
+        }
+    }
+
+    fun depositToGoal(goal: SavingsGoalEntity, amount: Double) {
+        if (amount <= 0.0) return
+        viewModelScope.launch {
+            val unlocked = financeRepo.depositToGoal(goal, amount)
+            if (unlocked) showToast("恭喜达成心愿「${goal.title}」· 解锁「心愿达成者」勋章！")
+            else showToast("已向「${goal.title}」注入 ¥${String.format(Locale.US, "%.2f", amount)}")
+        }
+    }
+
+    fun deleteSavingsGoal(goal: SavingsGoalEntity) {
+        viewModelScope.launch {
+            financeRepo.deleteSavingsGoal(goal)
+            showToast("已删除心愿储蓄罐")
+        }
+    }
+
+    fun toggleChallengeStep(challenge: SavingsChallengeEntity, stepIndex: Int) {
+        viewModelScope.launch {
+            financeRepo.toggleChallengeStep(challenge, stepIndex)
+        }
+    }
+
+    // --- Preferences & Security ---
+    fun setDarkMode(enabled: Boolean) = viewModelScope.launch { secureStore.setDarkMode(enabled) }
+    fun togglePrivacyMask() = viewModelScope.launch {
+        val next = !dashboard.value.prefs.privacyMask
+        secureStore.setPrivacyMask(next)
+        showToast(if (next) "已开启隐私金额掩码" else "已恢复金额显示")
+    }
+    fun setBiometricLock(enabled: Boolean) = viewModelScope.launch {
+        secureStore.setBiometricLock(enabled)
+        showToast(if (enabled) "已开启指纹/面容应用安全锁" else "已关闭应用安全锁")
+    }
+    fun setBackTapEnabled(enabled: Boolean) = viewModelScope.launch {
+        secureStore.setBackTapEnabled(enabled)
+        showToast(if (enabled) "已开启手机背部轻敲传感器识别" else "已关闭背部轻敲触发")
+    }
+    fun setScreenGesturesEnabled(enabled: Boolean) = viewModelScope.launch {
+        secureStore.setScreenGesturesEnabled(enabled)
+        showToast(if (enabled) "已开启屏幕双指与自定义画板手势" else "已关闭屏幕自定义手势")
+    }
+    fun setBackTapSensitivity(sensitivity: BackTapSensitivity) = viewModelScope.launch {
+        secureStore.setBackTapSensitivity(sensitivity)
+        showToast("背部敲击灵敏度已调整为「${sensitivity.label}」")
+    }
+    fun setGestureBinding(trigger: GestureTrigger, action: GestureAction) = viewModelScope.launch {
+        secureStore.setGestureBinding(trigger, action)
+        showToast("「${trigger.title}」已绑定至「${action.label}」")
+    }
+    fun setAutoListenSources(wechat: Boolean, alipay: Boolean, bank: Boolean) = viewModelScope.launch {
+        secureStore.setAutoListenSources(wechat, alipay, bank)
+    }
+
+    // --- GitHub Releases Live Update Checker & One-Tap Download ---
+    fun checkForAppUpdate(repoSlugOverride: String? = null) {
+        viewModelScope.launch {
+            _updateCheckState.value = UpdateCheckUiState.Checking
+            val slug = (repoSlugOverride ?: dashboard.value.prefs.updateRepoSlug).trim()
+            val result = AppUpdateChecker.checkLatestRelease(
+                repoSlug = slug,
+                currentVersion = BuildConfig.VERSION_NAME
+            )
+            _updateCheckState.value = when (result) {
+                is UpdateCheckResult.UpdateAvailable -> UpdateCheckUiState.UpdateAvailable(result.release)
+                is UpdateCheckResult.UpToDate -> UpdateCheckUiState.UpToDate(result.currentVersion, result.latestTag)
+                is UpdateCheckResult.NoReleasePublished -> UpdateCheckUiState.NoReleasePublished(result.repoSlug)
+                is UpdateCheckResult.Error -> UpdateCheckUiState.Error(result.message)
+            }
+        }
+    }
+
+    fun saveUpdateRepoAndCheck(repoSlug: String) {
+        val clean = repoSlug.trim()
+        if (!AppUpdateChecker.isValidRepoSlug(clean)) {
+            showToast("仓库格式无效，请输入 owner/repo", isWarning = true)
+            return
+        }
+        viewModelScope.launch {
+            secureStore.setUpdateRepoSlug(clean)
+            checkForAppUpdate(clean)
+        }
+    }
+
+    fun downloadLatestUpdate(release: ReleaseInfo) {
+        val msg = AppUpdateChecker.startDownloadOrOpenRelease(getApplication(), release)
+        showToast(msg)
+    }
+
+    // --- Optional Firebase Cloud Sync (Strictly Gated Behind Authenticated UID) ---
+    fun bindAuthenticatedCloudObserver(uid: String?) {
+        cloudObserveJob?.cancel()
+        cloudObserveJob = null
+        if (uid.isNullOrBlank()) {
+            _cloudLiveStatus.value = CloudLiveStatus.LocalOnly
+            return
+        }
+        cloudObserveJob = viewModelScope.launch {
+            cloudSyncRepo.observeRemoteTransactionCount(uid).collect { status ->
+                _cloudLiveStatus.value = status
+            }
+        }
+    }
+
+    fun pushLocalDataToCloud() {
+        if (_isCloudSyncing.value) return
+        viewModelScope.launch {
+            _isCloudSyncing.value = true
+            val state = dashboard.value
+            val result = cloudSyncRepo.pushSnapshotToCloud(
+                ledgers = state.ledgers,
+                accounts = state.accounts,
+                transactions = state.allTransactions,
+                goals = state.savingsGoals,
+                budgets = state.budgets
+            )
+            _isCloudSyncing.value = false
+            result.onSuccess { summary ->
+                showToast("云端备份完成 · ${summary.transactionsSynced} 笔账单与 ${summary.accountsSynced} 个账户已同步")
+            }.onFailure { err ->
+                showToast("云端同步失败：${err.localizedMessage ?: "请先登录 Google 账号"}", isWarning = true)
+            }
+        }
+    }
+
+    fun pullCloudDataToLocal() {
+        if (_isCloudSyncing.value) return
+        viewModelScope.launch {
+            _isCloudSyncing.value = true
+            val result = cloudSyncRepo.pullSnapshotFromCloud()
+            result.onSuccess { bundle ->
+                val merged = financeRepo.mergeCloudSnapshot(bundle)
+                _isCloudSyncing.value = false
+                showToast("云端恢复完成 · 新增合并 $merged 笔历史账单")
+            }.onFailure { err ->
+                _isCloudSyncing.value = false
+                showToast("云端拉取失败：${err.localizedMessage ?: "请先登录 Google 账号"}", isWarning = true)
+            }
+        }
+    }
+
+    // --- AI Engine & API Profile Manager ---
+    fun setScenarioRouting(scenario: AiScenario, profileId: String) = viewModelScope.launch {
+        secureStore.setScenarioRouting(scenario, profileId)
+        val profileName = dashboard.value.prefs.apiProfiles.firstOrNull { it.id == profileId }?.name ?: "已更新"
+        showToast("已将「${scenario.displayName}」路由至 $profileName")
+    }
+
+    fun saveCustomApiProfile(
+        id: String?,
+        name: String,
+        baseUrl: String,
+        modelName: String,
+        rawApiKey: String,
+        enableThinking: Boolean,
+        supportsVision: Boolean
+    ) {
+        if (name.isBlank() || baseUrl.isBlank() || modelName.isBlank()) {
+            showToast("请完整填写方案名称、Base URL 和模型 ID", isWarning = true)
+            return
+        }
+        viewModelScope.launch {
+            val profile = ApiProfile(
+                id = id ?: "custom_${UUID.randomUUID().toString().take(8)}",
+                name = name.trim(),
+                engineType = com.example.ai.AiEngineType.CUSTOM_CLOUD_API,
+                baseUrl = baseUrl.trim(),
+                modelName = modelName.trim(),
+                enableThinking = enableThinking,
+                supportsVision = supportsVision,
+                isBuiltIn = false
+            )
+            secureStore.saveCustomProfile(profile, rawApiKey.takeIf { it.isNotBlank() })
+            showToast("已保存云端 API 方案「${profile.name}」（密钥已本地加密）")
+        }
+    }
+
+    fun deleteCustomApiProfile(profileId: String) = viewModelScope.launch {
+        secureStore.deleteCustomProfile(profileId)
+        showToast("已删除该 API 方案")
+    }
+
+    fun testApiProfile(profile: ApiProfile) {
+        viewModelScope.launch {
+            _aiState.update { it.copy(testingProfileId = profile.id) }
+            val result = aiRepo.testApiProfile(profile)
+            _aiState.update { it.copy(testingProfileId = null) }
+            result.onSuccess { ms ->
+                showToast("连通成功：${profile.name}（延迟 ${ms}ms）")
+            }.onFailure { err ->
+                showToast(err.message ?: "连通测试失败", isWarning = true)
+            }
+        }
+    }
+
+    fun importLocalModelFromUri(uri: Uri, useGpu: Boolean) {
+        viewModelScope.launch {
+            try {
+                showToast("正在复制端侧模型至应用私有目录，请稍候…")
+                val (destPath, displayName) = withContext(Dispatchers.IO) {
+                    val cr = getApplication<Application>().contentResolver
+                    var name = "local_model.litertlm"
+                    cr.query(uri, null, null, null, null)?.use { cursor ->
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0 && cursor.moveToFirst()) {
+                            name = cursor.getString(idx) ?: name
+                        }
+                    }
+                    val modelsDir = File(getApplication<Application>().filesDir, "litert_models").apply { mkdirs() }
+                    val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                    val target = File(modelsDir, safeName)
+                    cr.openInputStream(uri)?.use { input ->
+                        FileOutputStream(target).use { output -> input.copyTo(output) }
+                    } ?: throw IllegalStateException("无法读取所选模型文件")
+                    target.absolutePath to name
+                }
+                secureStore.setLocalModel(destPath, displayName, useGpu)
+                aiRepo.loadLocalModel(destPath, displayName, useGpu)
+                showToast("已导入端侧模型「$displayName」，正在加载引擎")
+            } catch (e: Exception) {
+                showToast("模型导入失败：${e.localizedMessage}", isWarning = true)
+            }
+        }
+    }
+
+    fun toggleLocalModelGpu(useGpu: Boolean) {
+        viewModelScope.launch {
+            val prefs = dashboard.value.prefs
+            secureStore.setLocalModel(prefs.localModelPath, prefs.localModelName, useGpu)
+            if (prefs.localModelPath.isNotBlank()) {
+                aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, useGpu)
+            }
+        }
+    }
+
+    fun clearLocalModel() {
+        viewModelScope.launch {
+            aiRepo.unloadLocalModel()
+            secureStore.setLocalModel("", "", false)
+            showToast("已卸载本地大模型，切换为轻量离线规则引擎")
+        }
+    }
+
+    // --- AI Advisor & Parsing ---
+    fun sendAdvisorPrompt(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isBlank() || _aiState.value.isAdvisorStreaming) return
+        advisorJob?.cancel()
+
+        val userMsg = AiChatMessage(id = UUID.randomUUID().toString(), isUser = true, text = clean)
+        val replyId = UUID.randomUUID().toString()
+        val placeholderReply = AiChatMessage(id = replyId, isUser = false, text = "")
+
+        _aiState.update {
+            it.copy(
+                messages = it.messages + userMsg + placeholderReply,
+                isAdvisorStreaming = true,
+                advisorError = null
+            )
+        }
+
+        val state = dashboard.value
+        val summary = buildLedgerSummaryContext(state)
+
+        advisorJob = viewModelScope.launch {
+            val sb = StringBuilder()
+            try {
+                aiRepo.streamFinancialAdvice(clean, summary, state.prefs).collect { event ->
+                    when (event) {
+                        is AdvisorStreamEvent.Chunk -> {
+                            sb.append(event.delta)
+                            _aiState.update { ui ->
+                                ui.copy(
+                                    messages = ui.messages.map { msg ->
+                                        if (msg.id == replyId) msg.copy(
+                                            text = sb.toString(),
+                                            engineLabel = event.engineLabel,
+                                            isPlaceholderSample = event.isPlaceholderSample
+                                        ) else msg
+                                    }
+                                )
+                            }
+                        }
+                        is AdvisorStreamEvent.Done -> {
+                            _aiState.update { ui ->
+                                ui.copy(
+                                    isAdvisorStreaming = false,
+                                    messages = ui.messages.map { msg ->
+                                        if (msg.id == replyId) msg.copy(
+                                            engineLabel = event.engineLabel,
+                                            isPlaceholderSample = event.isPlaceholderSample
+                                        ) else msg
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aiState.update { ui ->
+                    ui.copy(
+                        isAdvisorStreaming = false,
+                        advisorError = e.localizedMessage ?: "AI 财务分析请求失败，请检查 API 方案设置",
+                        messages = ui.messages.filterNot { it.id == replyId && it.text.isBlank() }
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearAdvisorChat() {
+        advisorJob?.cancel()
+        _aiState.update { it.copy(messages = emptyList(), isAdvisorStreaming = false, advisorError = null) }
+    }
+
+    fun parseNaturalLanguage(text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            _aiState.update { it.copy(isParsing = true, parseError = null) }
+            try {
+                val res = aiRepo.parseNaturalLanguageBatch(text, dashboard.value.prefs)
+                if (res.drafts.isEmpty()) {
+                    _aiState.update {
+                        it.copy(isParsing = false, parseResult = res, parseError = "未识别到明确金额，试试写明数字如「午饭38元，地铁4块」")
+                    }
+                } else {
+                    _aiState.update { it.copy(isParsing = false, parseResult = res, parseError = null) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aiState.update {
+                    it.copy(isParsing = false, parseError = e.localizedMessage ?: "解析失败，请检查所选 AI 方案配置")
+                }
+            }
+        }
+    }
+
+    fun parseReceiptUri(uri: Uri, captionHint: String = "") {
+        viewModelScope.launch {
+            _aiState.update { it.copy(isParsing = true, parseError = null) }
+            try {
+                val bitmap = withContext(Dispatchers.IO) { decodeBitmapFromUri(uri) }
+                val res = aiRepo.parseReceiptImage(bitmap, captionHint, dashboard.value.prefs)
+                _aiState.update { it.copy(isParsing = false, parseResult = res, parseError = null) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _aiState.update {
+                    it.copy(isParsing = false, parseError = e.localizedMessage ?: "小票识别失败")
+                }
+            }
+        }
+    }
+
+    fun updateParsedDraft(updated: ParsedTransactionDraft) {
+        _aiState.update { ui ->
+            val current = ui.parseResult ?: return@update ui
+            ui.copy(
+                parseResult = current.copy(
+                    drafts = current.drafts.map { if (it.id == updated.id) updated else it }
+                )
+            )
+        }
+    }
+
+    // --- CSV & JSON Backup via zero-permission SAF ---
+    fun exportCsvToUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val csv = financeRepo.buildCsvExport()
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csv.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                showToast("已成功导出 Excel 兼容 CSV 账单文件")
+            } catch (e: Exception) {
+                showToast("CSV 导出失败：${e.localizedMessage}", isWarning = true)
+            }
+        }
+    }
+
+    fun exportJsonBackupToUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val json = financeRepo.buildJsonBackup()
+                withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                showToast("已导出全量 JSON 本地备份")
+            } catch (e: Exception) {
+                showToast("备份导出失败：${e.localizedMessage}", isWarning = true)
+            }
+        }
+    }
+
+    fun restoreJsonBackupFromUri(uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                        ?: throw IllegalStateException("无法读取备份文件")
+                }
+                val count = financeRepo.restoreFromJsonBackup(json)
+                showToast("已成功恢复 $count 笔历史账单")
+            } catch (e: Exception) {
+                showToast("备份恢复失败：${e.localizedMessage}", isWarning = true)
+            }
+        }
+    }
+
+    private fun decodeBitmapFromUri(uri: Uri): Bitmap {
+        val cr = getApplication<Application>().contentResolver
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            ImageDecoder.decodeBitmap(ImageDecoder.createSource(cr, uri)) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            MediaStore.Images.Media.getBitmap(cr, uri)
+        }
+    }
+
+    private fun buildLedgerSummaryContext(state: FinanceDashboardState): String {
+        val ledgerName = state.selectedLedger?.name ?: "日常账本"
+        val topCats = state.monthTransactions
+            .filter { it.type == "EXPENSE" }
+            .groupBy { it.categoryId }
+            .mapValues { (_, list) -> list.sumOf { it.amountCny } }
+            .entries.sortedByDescending { it.value }
+            .take(5)
+            .joinToString("；") { (catId, sum) ->
+                "${FinanceCatalog.findCategory(catId).name} ¥${String.format(Locale.US, "%.2f", sum)}"
+            }.ifBlank { "暂无支出记录" }
+        val goalsText = state.savingsGoals.take(3).joinToString("；") { g ->
+            "${g.title}(${String.format(Locale.US, "%.0f", g.currentAmount)}/${String.format(Locale.US, "%.0f", g.targetAmount)})"
+        }.ifBlank { "暂无心愿罐" }
+
+        return """
+            - 当前账本：$ledgerName（${state.monthKey}）
+            - 本月支出：¥${String.format(Locale.US, "%.2f", state.monthlyExpense)}，本月收入：¥${String.format(Locale.US, "%.2f", state.monthlyIncome)}，月结余：¥${String.format(Locale.US, "%.2f", state.monthlyBalance)}
+            - 账户净资产：¥${String.format(Locale.US, "%.2f", state.netWorth)}（总资产 ¥${String.format(Locale.US, "%.2f", state.totalAssets)}，负债 ¥${String.format(Locale.US, "%.2f", state.totalLiabilities)}）
+            - 待报销/AA待收：¥${String.format(Locale.US, "%.2f", state.pendingReimburseTotal)}
+            - Top 支出分类：$topCats
+            - 心愿储蓄罐：$goalsText
+        """.trimIndent()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        localEngineManager.shutdown()
+    }
+
+    private data class CoreBundle(
+        val ledgers: List<LedgerEntity>,
+        val accounts: List<AccountEntity>,
+        val txs: List<TransactionEntity>,
+        val budgets: List<BudgetEntity>,
+        val rules: List<RecurringRuleEntity>
+    )
+
+    private data class ExtraBundle(
+        val goals: List<SavingsGoalEntity>,
+        val challenges: List<SavingsChallengeEntity>,
+        val pending: List<PendingAutoRecordEntity>,
+        val prefs: UserPreferencesState
+    )
+}

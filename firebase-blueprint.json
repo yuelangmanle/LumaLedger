@@ -1,0 +1,121 @@
+{
+  "entities": {
+    "CloudLedger": {
+      "title": "CloudLedger",
+      "description": "User-owned bookkeeping ledger synced optionally to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "localId": { "type": "integer", "description": "Room local primary key" },
+        "name": { "type": "string", "description": "Ledger display name (1-40 chars)" },
+        "accentHex": { "type": "integer", "description": "ARGB accent color long" },
+        "iconKey": { "type": "string", "description": "Icon identifier" },
+        "defaultCurrency": { "type": "string", "enum": ["CNY", "USD", "JPY", "EUR", "HKD", "GBP"] },
+        "defaultLedger": { "type": "boolean", "description": "Whether this is the default ledger" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "localId", "name", "accentHex", "iconKey", "defaultCurrency", "defaultLedger", "createdAt", "updatedAt"]
+    },
+    "CloudAccount": {
+      "title": "CloudAccount",
+      "description": "User-owned payment or liability account synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "localId": { "type": "integer", "description": "Room local primary key" },
+        "name": { "type": "string", "description": "Account display name (1-40 chars)" },
+        "type": { "type": "string", "enum": ["WALLET", "BANK", "CASH", "CREDIT"] },
+        "balance": { "type": "number", "description": "Current balance in CNY" },
+        "accentHex": { "type": "integer", "description": "ARGB accent color long" },
+        "iconKey": { "type": "string", "description": "Icon identifier" },
+        "liability": { "type": "boolean", "description": "Whether this account is a credit liability" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "localId", "name", "type", "balance", "accentHex", "iconKey", "liability", "createdAt", "updatedAt"]
+    },
+    "CloudTransaction": {
+      "title": "CloudTransaction",
+      "description": "User-owned transaction record synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "localId": { "type": "integer", "description": "Room local primary key" },
+        "ledgerId": { "type": "integer", "description": "Associated ledger ID" },
+        "accountId": { "type": "integer", "description": "Associated account ID" },
+        "targetAccountId": { "type": "integer", "description": "Optional target account for transfers" },
+        "type": { "type": "string", "enum": ["EXPENSE", "INCOME", "TRANSFER"] },
+        "amountCny": { "type": "number", "description": "Converted CNY amount" },
+        "originalAmount": { "type": "number", "description": "Original currency amount" },
+        "currencyCode": { "type": "string", "enum": ["CNY", "USD", "JPY", "EUR", "HKD", "GBP"] },
+        "exchangeRate": { "type": "number", "description": "Exchange rate to CNY" },
+        "categoryId": { "type": "string", "description": "Category identifier" },
+        "note": { "type": "string", "description": "Transaction note (0-200 chars)" },
+        "recordedAtMs": { "type": "integer", "description": "Transaction epoch timestamp in milliseconds" },
+        "entrySource": { "type": "string", "description": "Record source tag" },
+        "reimburseStatus": { "type": "string", "enum": ["NONE", "PENDING_REIMBURSE", "REIMBURSED", "PENDING_AA", "AA_SETTLED"] },
+        "splitAmount": { "type": "number", "description": "Pending collectible split/reimbursement amount" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "localId", "ledgerId", "accountId", "type", "amountCny", "originalAmount", "currencyCode", "exchangeRate", "categoryId", "note", "recordedAtMs", "entrySource", "reimburseStatus", "splitAmount", "createdAt", "updatedAt"]
+    },
+    "CloudSavingsGoal": {
+      "title": "CloudSavingsGoal",
+      "description": "User-owned savings jar goal synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "localId": { "type": "integer", "description": "Room local primary key" },
+        "title": { "type": "string", "description": "Goal title (1-60 chars)" },
+        "targetAmount": { "type": "number", "description": "Target amount (> 0)" },
+        "currentAmount": { "type": "number", "description": "Saved amount (>= 0)" },
+        "accentHex": { "type": "integer", "description": "ARGB accent color long" },
+        "note": { "type": "string", "description": "Optional note (0-120 chars)" },
+        "achieved": { "type": "boolean", "description": "Whether target has been reached" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "localId", "title", "targetAmount", "currentAmount", "accentHex", "note", "achieved", "createdAt", "updatedAt"]
+    },
+    "CloudBudget": {
+      "title": "CloudBudget",
+      "description": "User-owned monthly budget limit synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "localId": { "type": "integer", "description": "Room local primary key" },
+        "ledgerId": { "type": "integer", "description": "Ledger ID" },
+        "monthKey": { "type": "string", "description": "YYYY-MM month key" },
+        "categoryId": { "type": "string", "description": "Category ID or ALL" },
+        "limitAmount": { "type": "number", "description": "Monthly budget limit (> 0)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "localId", "ledgerId", "monthKey", "categoryId", "limitAmount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/ledgers/{ledgerId}": {
+      "schema": { "$ref": "#/entities/CloudLedger" },
+      "description": "Per-user ledgers synced from local Room storage"
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/CloudAccount" },
+      "description": "Per-user payment and liability accounts"
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/CloudTransaction" },
+      "description": "Per-user bookkeeping transactions"
+    },
+    "/users/{userId}/savingsGoals/{goalId}": {
+      "schema": { "$ref": "#/entities/CloudSavingsGoal" },
+      "description": "Per-user savings jar goals"
+    },
+    "/users/{userId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/CloudBudget" },
+      "description": "Per-user monthly budget caps"
+    }
+  }
+}

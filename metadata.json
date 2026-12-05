@@ -1,0 +1,6 @@
+{
+  "name": "光羽记账",
+  "description": "兼具 iOS 光学玻璃质感、灵动弹簧动效、支付通知与手势自动记账、一段话批量整理、本地大模型与多云端 API 路由及 Gemini 深度思考财务复盘的全能安卓记账应用。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

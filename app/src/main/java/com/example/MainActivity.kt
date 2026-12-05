@@ -1,0 +1,557 @@
+package com.example
+
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.credentials.CredentialManager
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auto.BackTapSensorDetector
+import com.example.auto.GestureAction
+import com.example.auto.GestureTrigger
+import com.example.auto.NotificationHelper
+import com.example.firebase.attemptSilentGoogleSignIn
+import com.example.firebase.configureAppCheck
+import com.example.firebase.signInWithGoogleInteractive
+import com.example.firebase.signOutGoogle
+import androidx.compose.foundation.background
+import androidx.compose.ui.graphics.Color
+import com.example.ui.components.LumaAmbientBackdrop
+import com.example.ui.components.LumaDynamicToast
+import com.example.ui.components.LumaIcons
+import com.example.ui.components.LumaFloatingDock
+import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaQuickAddOrb
+import com.example.ui.components.lumaDepthLayer
+import com.example.ui.screens.AiAdvisorScreen
+import com.example.ui.screens.AiEngineHubDialog
+import com.example.ui.screens.ChangelogDialog
+import com.example.ui.screens.GestureStrokePadDialog
+import com.example.ui.screens.GestureStudioDialog
+import com.example.ui.screens.LedgerScreen
+import com.example.ui.screens.ProfileHubScreen
+import com.example.ui.screens.SavingsAssetsScreen
+import com.example.ui.screens.StatsScreen
+import com.example.ui.screens.UpdateCheckDialog
+import com.example.ui.screens.lumaTwoFingerSwipeGesture
+import com.example.ui.sheets.QuickEntrySheet
+import com.example.ui.theme.LocalLumaColors
+import com.example.ui.theme.LumaLedgerTheme
+import com.example.viewmodel.LumaViewModel
+import com.example.viewmodel.MainTab
+import com.example.viewmodel.QuickEntryTab
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+
+class MainActivity : FragmentActivity() {
+
+    private val viewModel: LumaViewModel by viewModels()
+    private var backTapDetector: BackTapSensorDetector? = null
+    private lateinit var credentialManager: CredentialManager
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // CRITICAL: Configure Firebase App Check FIRST before any Firebase.ai or Firestore usage
+        configureAppCheck(this, intent)
+        enableEdgeToEdge()
+        credentialManager = CredentialManager.create(this)
+        NotificationHelper.ensureChannel(this)
+        handleShareIntent(intent)
+
+        backTapDetector = BackTapSensorDetector(
+            context = this,
+            onDoubleTap = {
+                runOnUiThread {
+                    viewModel.handleGestureTriggered(GestureTrigger.BACK_DOUBLE_TAP, readClipboardText())
+                }
+            },
+            onTripleTap = {
+                runOnUiThread {
+                    viewModel.handleGestureTriggered(GestureTrigger.BACK_TRIPLE_TAP, readClipboardText())
+                }
+            }
+        )
+
+        setContent {
+            val dashboard by viewModel.dashboard.collectAsStateWithLifecycle()
+            val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
+            val quickEntryVisible by viewModel.quickEntryVisible.collectAsStateWithLifecycle()
+            val quickEntryTab by viewModel.quickEntryTab.collectAsStateWithLifecycle()
+            val editingTx by viewModel.editingTransaction.collectAsStateWithLifecycle()
+            val incomingText by viewModel.incomingSharedText.collectAsStateWithLifecycle()
+            val incomingImage by viewModel.incomingSharedImageUri.collectAsStateWithLifecycle()
+            val toast by viewModel.toast.collectAsStateWithLifecycle()
+            val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+            val localModelState by viewModel.localModelState.collectAsStateWithLifecycle()
+            val cloudLiveStatus by viewModel.cloudLiveStatus.collectAsStateWithLifecycle()
+            val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
+            val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+
+            val scope = rememberCoroutineScope()
+            var apiHubOpen by remember { mutableStateOf(false) }
+            var gestureStudioOpen by remember { mutableStateOf(false) }
+            var strokePadOpen by remember { mutableStateOf(false) }
+            var changelogOpen by remember { mutableStateOf(false) }
+            var updateDialogOpen by remember { mutableStateOf(false) }
+            var biometricUnlocked by remember { mutableStateOf(false) }
+            var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+            // Observe FirebaseAuth state changes cleanly
+            DisposableEffect(Unit) {
+                val listener = FirebaseAuth.AuthStateListener { auth ->
+                    currentUser = auth.currentUser
+                }
+                Firebase.auth.addAuthStateListener(listener)
+                onDispose { Firebase.auth.removeAuthStateListener(listener) }
+            }
+
+            // Optional silent Google Sign-In for returning cloud users (never blocks local-first guests)
+            LaunchedEffect(Unit) {
+                attemptSilentGoogleSignIn(
+                    context = this@MainActivity,
+                    credentialManager = credentialManager,
+                    scope = scope,
+                    onSignedIn = { currentUser = Firebase.auth.currentUser },
+                    onNotSignedIn = { /* Stay seamlessly in local-first mode */ }
+                )
+            }
+
+            // Gate Firestore cloud live observer strictly behind authenticated UID
+            LaunchedEffect(currentUser?.uid) {
+                viewModel.bindAuthenticatedCloudObserver(currentUser?.uid)
+            }
+
+            // Dynamically sync hardware Back-Tap sensor with user customization
+            val gestureConfig = dashboard.prefs.gestureConfig
+            DisposableEffect(
+                gestureConfig.backTapEnabled,
+                gestureConfig.backTapSensitivity,
+                gestureConfig.backTripleTapAction
+            ) {
+                backTapDetector?.sensitivity = gestureConfig.backTapSensitivity
+                backTapDetector?.tripleTapEnabled = gestureConfig.backTripleTapAction != GestureAction.NONE
+                if (gestureConfig.backTapEnabled) {
+                    backTapDetector?.start()
+                } else {
+                    backTapDetector?.stop()
+                }
+                onDispose {
+                    backTapDetector?.stop()
+                }
+            }
+
+            // BackHandler returns to Home Ledger tab from secondary tabs
+            BackHandler(enabled = activeTab != MainTab.LEDGER) {
+                viewModel.selectTab(MainTab.LEDGER)
+            }
+
+            LumaLedgerTheme(darkTheme = dashboard.prefs.darkMode) {
+                val requiresLock = dashboard.prefs.biometricLockEnabled && !biometricUnlocked
+
+                if (requiresLock) {
+                    BiometricLockGate(
+                        onRequestUnlock = {
+                            launchBiometricAuth(
+                                onSuccess = { biometricUnlocked = true },
+                                onUnavailable = {
+                                    biometricUnlocked = true
+                                    viewModel.showToast("当前设备未录入生物特征，已自动放行", isWarning = true)
+                                }
+                            )
+                        }
+                    )
+                } else {
+                    val anyModalOpen = quickEntryVisible || apiHubOpen || gestureStudioOpen ||
+                        strokePadOpen || changelogOpen || updateDialogOpen
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color(0xFF0A0A0C))
+                    ) {
+                        LumaAmbientBackdrop(
+                            modifier = Modifier.lumaDepthLayer(isModalActive = anyModalOpen)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .lumaTwoFingerSwipeGesture(
+                                        enabled = gestureConfig.screenGesturesEnabled,
+                                        onSwipeDown = {
+                                            viewModel.handleGestureTriggered(GestureTrigger.TWO_FINGER_SWIPE_DOWN, readClipboardText())
+                                        },
+                                        onSwipeUp = {
+                                            viewModel.handleGestureTriggered(GestureTrigger.TWO_FINGER_SWIPE_UP, readClipboardText())
+                                        }
+                                    )
+                            ) {
+                            Crossfade(
+                                targetState = activeTab,
+                                animationSpec = tween(220),
+                                label = "main_tab_crossfade"
+                            ) { tab ->
+                                when (tab) {
+                                    MainTab.LEDGER -> LedgerScreen(
+                                        state = dashboard,
+                                        onSelectLedger = viewModel::selectLedger,
+                                        onShiftMonth = viewModel::shiftMonth,
+                                        onTogglePrivacy = viewModel::togglePrivacyMask,
+                                        onOpenQuickEntry = { qTab, edit -> viewModel.openQuickEntry(qTab, edit) },
+                                        onDeleteTx = viewModel::deleteTransaction,
+                                        onSettleReimburse = viewModel::settleReimbursement,
+                                        onConfirmAutoRecord = viewModel::confirmPendingAutoRecord,
+                                        onDismissAutoRecord = viewModel::dismissPendingAutoRecord,
+                                        onSimulateAutoNotify = {
+                                            viewModel.simulatePaymentNotification("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE")
+                                        },
+                                        onOpenStrokePad = { strokePadOpen = true }
+                                    )
+
+                                    MainTab.STATS -> StatsScreen(
+                                        state = dashboard,
+                                        onSettleReimburse = viewModel::settleReimbursement
+                                    )
+
+                                    MainTab.AI_ADVISOR -> AiAdvisorScreen(
+                                        state = dashboard,
+                                        aiState = aiState,
+                                        onSendPrompt = viewModel::sendAdvisorPrompt,
+                                        onClearChat = viewModel::clearAdvisorChat,
+                                        onOpenApiHub = { apiHubOpen = true },
+                                        onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) }
+                                    )
+
+                                    MainTab.SAVINGS -> SavingsAssetsScreen(
+                                        state = dashboard,
+                                        onAddGoal = viewModel::addSavingsGoal,
+                                        onDepositGoal = viewModel::depositToGoal,
+                                        onDeleteGoal = viewModel::deleteSavingsGoal,
+                                        onToggleChallengeStep = viewModel::toggleChallengeStep,
+                                        onSaveBudget = viewModel::saveBudget,
+                                        onDeleteBudget = viewModel::deleteBudget,
+                                        onAddRecurring = viewModel::addRecurringRule,
+                                        onTriggerRecurringNow = viewModel::triggerRecurringRuleNow,
+                                        onDeleteRecurring = viewModel::deleteRecurringRule,
+                                        onCreateAccount = viewModel::createAccount,
+                                        onUpdateAccountBalance = viewModel::updateAccountBalance,
+                                        onOpenTransferEntry = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) }
+                                    )
+
+                                    MainTab.PROFILE -> ProfileHubScreen(
+                                        state = dashboard,
+                                        localModelState = localModelState,
+                                        currentUser = currentUser,
+                                        cloudLiveStatus = cloudLiveStatus,
+                                        isCloudSyncing = isCloudSyncing,
+                                        updateCheckState = updateCheckState,
+                                        onSignInGoogle = {
+                                            signInWithGoogleInteractive(
+                                                activity = this@MainActivity,
+                                                credentialManager = credentialManager,
+                                                scope = scope,
+                                                onSuccess = {
+                                                    currentUser = Firebase.auth.currentUser
+                                                    viewModel.showToast("Google 登录成功 · 可随时备份或恢复云端账本")
+                                                },
+                                                onError = { msg ->
+                                                    viewModel.showToast("Google 登录失败：$msg", isWarning = true)
+                                                }
+                                            )
+                                        },
+                                        onSignOutGoogle = {
+                                            signOutGoogle(
+                                                credentialManager = credentialManager,
+                                                scope = scope,
+                                                onSignOutComplete = {
+                                                    currentUser = null
+                                                    viewModel.showToast("已退出 Google 账号 · 保持本地模式运行")
+                                                }
+                                            )
+                                        },
+                                        onPushToCloud = viewModel::pushLocalDataToCloud,
+                                        onPullFromCloud = viewModel::pullCloudDataToLocal,
+                                        onOpenApiHub = { apiHubOpen = true },
+                                        onOpenGestureStudio = { gestureStudioOpen = true },
+                                        onOpenChangelog = { changelogOpen = true },
+                                        onCheckForUpdate = {
+                                            updateDialogOpen = true
+                                            viewModel.checkForAppUpdate()
+                                        },
+                                        onCreateLedger = viewModel::createLedger,
+                                        onDeleteLedger = viewModel::deleteLedger,
+                                        onSetDarkMode = viewModel::setDarkMode,
+                                        onTogglePrivacyMask = viewModel::togglePrivacyMask,
+                                        onSetBiometricLock = viewModel::setBiometricLock,
+                                        onSetAutoListenSources = viewModel::setAutoListenSources,
+                                        onSimulatePaymentNotify = viewModel::simulatePaymentNotification,
+                                        onExportCsv = viewModel::exportCsvToUri,
+                                        onExportBackup = viewModel::exportJsonBackupToUri,
+                                        onRestoreBackup = viewModel::restoreJsonBackupFromUri
+                                    )
+                                }
+                            }
+
+                            // Monochrome sculpted Quick-Add capsule above the 5-tab dock on Ledger screen
+                            if (activeTab == MainTab.LEDGER) {
+                                LumaQuickAddOrb(
+                                    onClick = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) },
+                                    onLongClick = {
+                                        val clip = readClipboardText()
+                                        if (!clip.isNullOrBlank()) {
+                                            viewModel.handleIncomingShareText(clip)
+                                        } else {
+                                            viewModel.openQuickEntry(QuickEntryTab.AI_BATCH)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding()
+                                        .padding(bottom = 84.dp)
+                                )
+                            }
+
+                            // 5-Tab Architectural Floating Dock
+                            LumaFloatingDock(
+                                selectedTab = activeTab,
+                                onSelectTab = viewModel::selectTab,
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            )
+
+                            // Dynamic-Island Style Floating Editorial Toast
+                            LumaDynamicToast(
+                                toast = toast,
+                                onDismiss = viewModel::clearToast,
+                                modifier = Modifier.align(Alignment.TopCenter)
+                            )
+                        }
+                    }
+                    }
+
+                    if (quickEntryVisible) {
+                        QuickEntrySheet(
+                            state = dashboard,
+                            aiState = aiState,
+                            initialTab = quickEntryTab,
+                            editingTx = editingTx,
+                            incomingText = incomingText,
+                            incomingImageUri = incomingImage,
+                            onDismiss = viewModel::closeQuickEntry,
+                            onSaveSingle = viewModel::saveTransaction,
+                            onParseNaturalText = viewModel::parseNaturalLanguage,
+                            onParseReceiptUri = viewModel::parseReceiptUri,
+                            onUpdateDraft = viewModel::updateParsedDraft,
+                            onSaveBatchDrafts = viewModel::saveParsedDraftsBatch
+                        )
+                    }
+
+                    if (apiHubOpen) {
+                        AiEngineHubDialog(
+                            state = dashboard,
+                            aiState = aiState,
+                            localModelState = localModelState,
+                            onDismiss = { apiHubOpen = false },
+                            onSetScenarioRoute = viewModel::setScenarioRouting,
+                            onSaveCustomProfile = viewModel::saveCustomApiProfile,
+                            onDeleteCustomProfile = viewModel::deleteCustomApiProfile,
+                            onTestProfile = viewModel::testApiProfile,
+                            onImportLocalModel = viewModel::importLocalModelFromUri,
+                            onToggleLocalGpu = viewModel::toggleLocalModelGpu,
+                            onClearLocalModel = viewModel::clearLocalModel
+                        )
+                    }
+
+                    if (gestureStudioOpen) {
+                        GestureStudioDialog(
+                            config = gestureConfig,
+                            hasHardwareSensor = backTapDetector?.hasHardwareSensor == true,
+                            onDismiss = { gestureStudioOpen = false },
+                            onSetBackTapEnabled = viewModel::setBackTapEnabled,
+                            onSetScreenGesturesEnabled = viewModel::setScreenGesturesEnabled,
+                            onSetBackTapSensitivity = viewModel::setBackTapSensitivity,
+                            onSetBinding = viewModel::setGestureBinding,
+                            onTestTrigger = { trigger ->
+                                viewModel.handleGestureTriggered(trigger, readClipboardText())
+                            },
+                            onOpenStrokePad = { strokePadOpen = true }
+                        )
+                    }
+
+                    if (strokePadOpen) {
+                        GestureStrokePadDialog(
+                            config = gestureConfig,
+                            onStrokeRecognized = { trigger ->
+                                viewModel.handleGestureTriggered(trigger, readClipboardText())
+                            },
+                            onDismiss = { strokePadOpen = false }
+                        )
+                    }
+
+                    if (changelogOpen) {
+                        ChangelogDialog(
+                            onCheckForUpdate = {
+                                updateDialogOpen = true
+                                viewModel.checkForAppUpdate()
+                            },
+                            onDismiss = { changelogOpen = false }
+                        )
+                    }
+
+                    if (updateDialogOpen) {
+                        UpdateCheckDialog(
+                            state = updateCheckState,
+                            repoSlug = dashboard.prefs.updateRepoSlug,
+                            onSaveRepoAndCheck = viewModel::saveUpdateRepoAndCheck,
+                            onRetryCheck = { viewModel.checkForAppUpdate() },
+                            onDownloadUpdate = viewModel::downloadLatestUpdate,
+                            onOpenChangelog = { changelogOpen = true },
+                            onDismiss = { updateDialogOpen = false }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleShareIntent(intent)
+    }
+
+    private fun handleShareIntent(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_SEND) return
+        val mime = intent.type.orEmpty()
+        when {
+            mime.startsWith("text/") -> {
+                val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (!sharedText.isNullOrBlank()) {
+                    viewModel.handleIncomingShareText(sharedText)
+                }
+            }
+            mime.startsWith("image/") -> {
+                val uri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM)
+                }
+                if (uri != null) {
+                    viewModel.handleIncomingShareImage(uri)
+                }
+            }
+        }
+    }
+
+    private fun readClipboardText(): String? {
+        return try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            cm?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun launchBiometricAuth(onSuccess: () -> Unit, onUnavailable: () -> Unit) {
+        val bm = BiometricManager.from(this)
+        val authenticators = BiometricManager.Authenticators.BIOMETRIC_WEAK or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        if (bm.canAuthenticate(authenticators) != BiometricManager.BIOMETRIC_SUCCESS) {
+            onUnavailable()
+            return
+        }
+        val executor = ContextCompat.getMainExecutor(this)
+        val prompt = BiometricPrompt(
+            this,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    onSuccess()
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle(getString(R.string.biometric_title))
+            .setSubtitle(getString(R.string.biometric_subtitle))
+            .setAllowedAuthenticators(authenticators)
+            .build()
+        prompt.authenticate(info)
+    }
+}
+
+@Composable
+private fun BiometricLockGate(onRequestUnlock: () -> Unit) {
+    val luma = LocalLumaColors.current
+    LaunchedEffect(Unit) { onRequestUnlock() }
+    LumaAmbientBackdrop {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(28.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            LumaGlassCard(contentPadding = 28.dp) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = LumaIcons.Fingerprint,
+                        contentDescription = "指纹面容解锁",
+                        tint = luma.champagne,
+                        modifier = Modifier.size(52.dp)
+                    )
+                    Text("光羽记账已锁定", style = MaterialTheme.typography.headlineMedium, color = luma.textPrimary)
+                    Text("请使用指纹、面容或设备密码解锁以查看您的私人账本。", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
+                    Spacer(Modifier.height(6.dp))
+                    Button(
+                        onClick = onRequestUnlock,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = luma.fabContainer,
+                            contentColor = luma.fabContent
+                        )
+                    ) {
+                        Text("验证解锁")
+                    }
+                }
+            }
+        }
+    }
+}
