@@ -171,6 +171,9 @@ interface FinanceDao {
     @Query("SELECT * FROM pending_auto_records ORDER BY createdAt DESC")
     fun observePendingAutoRecords(): Flow<List<PendingAutoRecordEntity>>
 
+    @Query("SELECT * FROM pending_auto_records ORDER BY createdAt DESC")
+    suspend fun getPendingAutoRecordsOnce(): List<PendingAutoRecordEntity>
+
     @Query("SELECT * FROM pending_auto_records WHERE id = :id LIMIT 1")
     suspend fun getPendingAutoRecordById(id: Long): PendingAutoRecordEntity?
 

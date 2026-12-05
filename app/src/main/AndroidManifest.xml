@@ -46,7 +46,31 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Bidirectional Apilot V2 API Profile receiver (JSON share / file open / direct IMPORT_API_CONFIGS) -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="com.apilot.action.IMPORT_API_CONFIGS" />
+                <action android:name="com.aistudio.lumaledger.action.IMPORT_API_CONFIGS" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
         </activity>
+
+        <!-- Scoped FileProvider for one-time Apilot V2 content:// URI transfers -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Payment Notification Listener for Automatic Bookkeeping -->
         <service
@@ -63,6 +87,39 @@
         <receiver
             android:name=".auto.AutoRecordActionReceiver"
             android:exported="false" />
+
+        <!-- Translucent Global Gesture Pad launched from Quick Settings Tile or Desktop Widget -->
+        <activity
+            android:name=".auto.GestureOverlayActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.LumaTranslucentOverlay" />
+
+        <!-- Android Quick Settings Tile ("光羽手势记账") for cross-app gesture summoning -->
+        <service
+            android:name=".auto.LumaQuickTileService"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher"
+            android:label="@string/qs_tile_gesture_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Home Screen Summary & Quick-Action Widget -->
+        <receiver
+            android:name=".widget.LumaSummaryWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/luma_summary_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

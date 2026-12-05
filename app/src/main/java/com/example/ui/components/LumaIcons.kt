@@ -642,4 +642,226 @@ object LumaIcons {
             moveTo(15.4f, 15.4f); lineTo(19.8f, 19.8f)
         }
     }
+
+    // ---- v2.4.0 Expanded Category & Custom Creator Icons (Zero DEX bloat) ----
+    val MilkTea: ImageVector by lazy {
+        strokeIcon("MilkTea") {
+            moveTo(7.5f, 8.5f); lineTo(16.5f, 8.5f); lineTo(15.2f, 20f); lineTo(8.8f, 20f); close()
+            moveTo(6.5f, 8.5f); lineTo(17.5f, 8.5f)
+            moveTo(12f, 8.5f); lineTo(13.8f, 3.8f)
+            circlePath(10.5f, 17f, 0.7f); circlePath(13.5f, 17f, 0.7f); circlePath(12f, 14.8f, 0.7f)
+        }
+    }
+    val Cookie: ImageVector by lazy {
+        strokeIcon("Cookie") {
+            circlePath(12f, 12f, 8f)
+            circlePath(9.2f, 9.5f, 0.8f); circlePath(14.5f, 10f, 0.8f)
+            circlePath(10.5f, 14.8f, 0.8f); circlePath(14.5f, 14.5f, 0.8f)
+        }
+    }
+    val AppleFruit: ImageVector by lazy {
+        strokeIcon("AppleFruit") {
+            moveTo(12f, 7.5f)
+            quadTo(16.8f, 6.5f, 18f, 11.2f)
+            quadTo(19f, 16.5f, 15f, 19.5f)
+            quadTo(13.2f, 20.4f, 12f, 19.2f)
+            quadTo(10.8f, 20.4f, 9f, 19.5f)
+            quadTo(5f, 16.5f, 6f, 11.2f)
+            quadTo(7.2f, 6.5f, 12f, 7.5f)
+            close()
+            moveTo(12f, 7.5f); quadTo(12.2f, 4.5f, 14.5f, 3.8f)
+        }
+    }
+    val ShoppingCart: ImageVector by lazy {
+        strokeIcon("ShoppingCart") {
+            moveTo(3.5f, 5f); lineTo(6.2f, 5f); lineTo(8.5f, 15f); lineTo(18.5f, 15f); lineTo(20.5f, 8f); lineTo(7f, 8f)
+            circlePath(9.8f, 18.8f, 1.2f); circlePath(17.2f, 18.8f, 1.2f)
+        }
+    }
+    val Checkroom: ImageVector by lazy {
+        strokeIcon("Checkroom") {
+            moveTo(12f, 5.5f); quadTo(12f, 4f, 13.5f, 4f); quadTo(15f, 4f, 15f, 5.4f); quadTo(15f, 6.8f, 12f, 8f)
+            moveTo(12f, 8f); lineTo(3.8f, 15.2f); quadTo(3f, 16f, 4f, 17f); lineTo(20f, 17f); quadTo(21f, 16f, 20.2f, 15.2f); close()
+        }
+    }
+    val SparkleFace: ImageVector by lazy {
+        strokeIcon("SparkleFace") {
+            circlePath(12f, 12f, 8.2f)
+            circlePath(9.3f, 10.5f, 0.7f); circlePath(14.7f, 10.5f, 0.7f)
+            moveTo(9f, 14.5f); quadTo(12f, 17f, 15f, 14.5f)
+        }
+    }
+    val Pets: ImageVector by lazy {
+        strokeIcon("Pets") {
+            circlePath(7f, 9f, 1.4f); circlePath(10.5f, 6.8f, 1.4f)
+            circlePath(14.5f, 6.8f, 1.4f); circlePath(17.5f, 9.2f, 1.4f)
+            moveTo(8f, 15.8f); quadTo(12f, 10.5f, 16f, 15.8f)
+            quadTo(17.2f, 18.5f, 14.2f, 18.8f); lineTo(9.8f, 18.8f); quadTo(6.8f, 18.5f, 8f, 15.8f); close()
+        }
+    }
+    val FitnessCenter: ImageVector by lazy {
+        strokeIcon("FitnessCenter") {
+            moveTo(5.5f, 12f); lineTo(18.5f, 12f)
+            roundRectPath(4.5f, 8f, 7f, 16f, 1f)
+            roundRectPath(17f, 8f, 19.5f, 16f, 1f)
+            moveTo(3f, 10f); lineTo(3f, 14f)
+            moveTo(21f, 10f); lineTo(21f, 14f)
+        }
+    }
+    val Smartphone: ImageVector by lazy {
+        strokeIcon("Smartphone") {
+            roundRectPath(6.5f, 3.5f, 17.5f, 20.5f, 2.2f)
+            moveTo(10.5f, 17.5f); lineTo(13.5f, 17.5f)
+        }
+    }
+    val MusicNote: ImageVector by lazy {
+        strokeIcon("MusicNote") {
+            moveTo(10f, 17f); lineTo(10f, 6.5f); lineTo(18.5f, 4.8f); lineTo(18.5f, 15.2f)
+            circlePath(7.8f, 17.2f, 2.2f); circlePath(16.3f, 15.4f, 2.2f)
+        }
+    }
+    val Movie: ImageVector by lazy {
+        strokeIcon("Movie") {
+            roundRectPath(3.5f, 5.5f, 20.5f, 18.5f, 2.2f)
+            moveTo(3.5f, 9.5f); lineTo(20.5f, 9.5f)
+            moveTo(8f, 5.5f); lineTo(6.5f, 9.5f)
+            moveTo(13f, 5.5f); lineTo(11.5f, 9.5f)
+            moveTo(18f, 5.5f); lineTo(16.5f, 9.5f)
+        }
+    }
+    val DirectionsCar: ImageVector by lazy {
+        strokeIcon("DirectionsCar") {
+            moveTo(5f, 12f); lineTo(7f, 7f); lineTo(17f, 7f); lineTo(19f, 12f)
+            roundRectPath(3.5f, 12f, 20.5f, 17.2f, 2f)
+            circlePath(7.5f, 14.5f, 0.8f); circlePath(16.5f, 14.5f, 0.8f)
+            moveTo(6f, 17.2f); lineTo(6f, 19.5f); moveTo(18f, 17.2f); lineTo(18f, 19.5f)
+        }
+    }
+    val MenuBook: ImageVector by lazy {
+        strokeIcon("MenuBook") {
+            moveTo(12f, 6.5f); quadTo(8.5f, 5f, 4f, 6.2f); lineTo(4f, 18.2f); quadTo(8.5f, 17f, 12f, 18.8f)
+            moveTo(12f, 6.5f); quadTo(15.5f, 5f, 20f, 6.2f); lineTo(20f, 18.2f); quadTo(15.5f, 17f, 12f, 18.8f)
+            moveTo(12f, 6.5f); lineTo(12f, 18.8f)
+        }
+    }
+    val ChildCare: ImageVector by lazy {
+        strokeIcon("ChildCare") {
+            circlePath(12f, 12.5f, 6.8f)
+            moveTo(12f, 5.7f); quadTo(13.5f, 3.6f, 15.2f, 4.8f)
+            circlePath(9.6f, 11.8f, 0.7f); circlePath(14.4f, 11.8f, 0.7f)
+            moveTo(10f, 15.2f); quadTo(12f, 16.8f, 14f, 15.2f)
+        }
+    }
+    val PhotoCamera: ImageVector by lazy {
+        strokeIcon("PhotoCamera") {
+            roundRectPath(3.5f, 7f, 20.5f, 19f, 2.5f)
+            moveTo(8.5f, 7f); lineTo(10f, 4.8f); lineTo(14f, 4.8f); lineTo(15.5f, 7f)
+            circlePath(12f, 13f, 3.2f)
+        }
+    }
+    val Favorite: ImageVector by lazy {
+        strokeIcon("Favorite") {
+            moveTo(12f, 19.8f)
+            quadTo(4f, 14.2f, 4f, 9.2f)
+            quadTo(4f, 5.2f, 7.6f, 5.2f)
+            quadTo(10.3f, 5.2f, 12f, 7.8f)
+            quadTo(13.7f, 5.2f, 16.4f, 5.2f)
+            quadTo(20f, 5.2f, 20f, 9.2f)
+            quadTo(20f, 14.2f, 12f, 19.8f)
+            close()
+        }
+    }
+    val Star: ImageVector by lazy {
+        strokeIcon("Star") {
+            moveTo(12f, 4f); lineTo(14.4f, 9.1f); lineTo(20f, 9.8f)
+            lineTo(15.8f, 13.7f); lineTo(16.9f, 19.3f); lineTo(12f, 16.5f)
+            lineTo(7.1f, 19.3f); lineTo(8.2f, 13.7f); lineTo(4f, 9.8f)
+            lineTo(9.6f, 9.1f); close()
+        }
+    }
+    val WaterDrop: ImageVector by lazy {
+        strokeIcon("WaterDrop") {
+            moveTo(12f, 3.8f)
+            quadTo(18f, 11f, 18f, 14.6f)
+            arcTo(6f, 6f, 0f, true, true, 6f, 14.6f)
+            quadTo(6f, 11f, 12f, 3.8f)
+            close()
+        }
+    }
+    val Bolt: ImageVector by lazy {
+        strokeIcon("Bolt") {
+            moveTo(13.2f, 3.5f); lineTo(5.8f, 13.2f); lineTo(11.6f, 13.2f)
+            lineTo(10.8f, 20.5f); lineTo(18.2f, 10.8f); lineTo(12.4f, 10.8f); close()
+        }
+    }
+    val Palette: ImageVector by lazy {
+        strokeIcon("Palette") {
+            circlePath(12f, 12f, 8.2f)
+            circlePath(8.5f, 10.5f, 0.9f); circlePath(11.5f, 7.8f, 0.9f)
+            circlePath(15.2f, 9.5f, 0.9f); circlePath(15.5f, 14f, 1.3f)
+        }
+    }
+    val LocalShipping: ImageVector by lazy {
+        strokeIcon("LocalShipping") {
+            roundRectPath(3f, 6.5f, 14.5f, 16f, 1.5f)
+            moveTo(14.5f, 9.5f); lineTo(18.5f, 9.5f); lineTo(21f, 12.5f); lineTo(21f, 16f); lineTo(14.5f, 16f)
+            circlePath(7.5f, 17.5f, 1.8f); circlePath(17.5f, 17.5f, 1.8f)
+        }
+    }
+    val Storefront: ImageVector by lazy {
+        strokeIcon("Storefront") {
+            moveTo(4f, 9.5f); lineTo(5.8f, 4.8f); lineTo(18.2f, 4.8f); lineTo(20f, 9.5f)
+            moveTo(4f, 9.5f); lineTo(20f, 9.5f)
+            moveTo(5.5f, 9.5f); lineTo(5.5f, 19.5f); lineTo(18.5f, 19.5f); lineTo(18.5f, 9.5f)
+            moveTo(10f, 19.5f); lineTo(10f, 14f); lineTo(14f, 14f); lineTo(14f, 19.5f)
+        }
+    }
+
+    /**
+     * 36 curated icons available for built-in and custom user categories.
+     */
+    val categoryIconRegistry: List<Pair<String, ImageVector>> by lazy {
+        listOf(
+            "restaurant" to Restaurant,
+            "coffee" to Coffee,
+            "milktea" to MilkTea,
+            "cookie" to Cookie,
+            "fruit" to AppleFruit,
+            "bus" to DirectionsBus,
+            "car" to DirectionsCar,
+            "flight" to Flight,
+            "bag" to ShoppingBag,
+            "cart" to ShoppingCart,
+            "store" to Storefront,
+            "clothes" to Checkroom,
+            "beauty" to SparkleFace,
+            "smartphone" to Smartphone,
+            "bolt" to Bolt,
+            "water" to WaterDrop,
+            "game" to SportsEsports,
+            "movie" to Movie,
+            "music" to MusicNote,
+            "fitness" to FitnessCenter,
+            "pets" to Pets,
+            "hospital" to LocalHospital,
+            "school" to School,
+            "book" to MenuBook,
+            "baby" to ChildCare,
+            "camera" to PhotoCamera,
+            "palette" to Palette,
+            "shipping" to LocalShipping,
+            "gift" to CardGiftcard,
+            "heart" to Favorite,
+            "star" to Star,
+            "work" to Work,
+            "wallet" to AccountBalanceWallet,
+            "bank" to AccountBalance,
+            "savings" to Savings,
+            "trend" to TrendingUp,
+            "receipt" to ReceiptLong
+        )
+    }
+
+    fun categoryIconByKey(key: String): ImageVector =
+        categoryIconRegistry.firstOrNull { it.first == key }?.second ?: ReceiptLong
 }

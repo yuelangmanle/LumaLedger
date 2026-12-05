@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +11,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -53,24 +57,28 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.auto.BackTapSensitivity
 import com.example.auto.CustomGestureConfig
 import com.example.auto.GestureAction
+import com.example.auto.GestureAppShield
 import com.example.auto.GestureTrigger
 import com.example.auto.ScreenStrokeRecognizer
 import com.example.ui.components.LumaAmbientBackdrop
-import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaPrimaryButton
-import com.example.ui.components.LumaSegmentedControl
+import com.example.ui.components.LumaTextField
 import com.example.ui.theme.LocalLumaColors
+import kotlin.math.abs
 
 /**
- * Non-intrusive global two-finger vertical swipe detector.
- * Ignores single-finger scrolling completely; fires once when two fingers glide >= 140px vertically.
+ * Scroll-locked global two-finger vertical swipe detector.
+ *
+ * - Single-finger scrolling and HorizontalPager swipes pass through 100% untouched.
+ * - The instant 2+ fingers touch the screen, `twoFingerLock` engages and consumes ALL pointer
+ *   events in `PointerEventPass.Initial` until all fingers lift, guaranteeing the underlying
+ *   `LazyColumn` and `HorizontalPager` NEVER scroll or jitter during a two-finger gesture.
  */
 fun Modifier.lumaTwoFingerSwipeGesture(
     enabled: Boolean,
@@ -80,55 +88,72 @@ fun Modifier.lumaTwoFingerSwipeGesture(
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         var startAvgY: Float? = null
+        var startAvgX: Float? = null
+        var twoFingerLock = false
         var fired = false
+
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
             val pressed = event.changes.filter { it.pressed }
             if (pressed.isEmpty()) break
-            if (!fired && pressed.size == 2) {
-                val avgY = (pressed[0].position.y + pressed[1].position.y) / 2f
-                if (startAvgY == null) {
-                    startAvgY = avgY
-                } else {
-                    val deltaY = avgY - startAvgY
-                    if (deltaY > 145f) {
-                        fired = true
-                        onSwipeDown()
-                    } else if (deltaY < -145f) {
-                        fired = true
-                        onSwipeUp()
+
+            if (pressed.size >= 2) {
+                twoFingerLock = true
+            }
+
+            if (twoFingerLock) {
+                // Consume all changes so LazyColumn / HorizontalPager stay completely frozen
+                event.changes.forEach { it.consume() }
+
+                if (!fired && pressed.size == 2) {
+                    val avgY = (pressed[0].position.y + pressed[1].position.y) / 2f
+                    val avgX = (pressed[0].position.x + pressed[1].position.x) / 2f
+                    if (startAvgY == null || startAvgX == null) {
+                        startAvgY = avgY
+                        startAvgX = avgX
+                    } else {
+                        val deltaY = avgY - startAvgY
+                        val deltaX = avgX - startAvgX
+                        // Require clearly vertical two-finger glide
+                        if (abs(deltaY) > 130f && abs(deltaY) > abs(deltaX) * 1.25f) {
+                            fired = true
+                            if (deltaY > 0f) onSwipeDown() else onSwipeUp()
+                        }
                     }
                 }
-            } else if (pressed.size != 2) {
-                startAvgY = null
             }
         }
     }
 }
 
 /**
- * Interactive Single-Stroke Gesture Pad recognizing 'Z', 'V', and 'O' with champagne ink feedback.
+ * Interactive Single-Stroke Gesture Pad recognizing 6 gestures ('Z', 'V', 'O', 'C', 'M', 'S')
+ * with champagne ink trail and 2×3 1-tap accessibility shortcuts.
  */
 @Composable
 fun GestureStrokePadDialog(
     config: CustomGestureConfig,
+    subtitleOverride: String? = null,
     onStrokeRecognized: (GestureTrigger) -> Unit,
     onDismiss: () -> Unit
 ) {
     val luma = LocalLumaColors.current
     val strokePoints = remember { mutableStateListOf<Offset>() }
-    var feedbackHint by remember { mutableStateOf("在下方画板一笔画出 Z、V 或 O 触发对应动作") }
+    var feedbackHint by remember(subtitleOverride) {
+        mutableStateOf(subtitleOverride ?: "在下方画板一笔画出 Z / V / O / C / M / S 立即触发对应功能")
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        BackHandler(onBack = onDismiss)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.62f))
                 .clickable { onDismiss() }
-                .padding(horizontal = 20.dp, vertical = 32.dp),
+                .padding(horizontal = 20.dp, vertical = 28.dp),
             contentAlignment = Alignment.Center
         ) {
             LumaGlassCard(
@@ -145,7 +170,7 @@ fun GestureStrokePadDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(LumaIcons.Draw, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(20.dp))
-                        Text("屏幕手势画板", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
+                        Text("光羽手势画板", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
                     }
                     LumaFrostedCloseButton(onClick = onDismiss, contentDescription = "关闭画板")
                 }
@@ -161,7 +186,7 @@ fun GestureStrokePadDialog(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(250.dp)
+                        .height(240.dp)
                         .testTag("gesture_stroke_canvas")
                         .clip(RoundedCornerShape(20.dp))
                         .background(if (luma.isDark) Color(0xFF101013) else Color(0xFFF7F5F0))
@@ -187,7 +212,7 @@ fun GestureStrokePadDialog(
                                             onStrokeRecognized(recognized)
                                         }
                                     } else {
-                                        feedbackHint = "未识别到标准 Z / V / O 轨迹，请放慢一笔重画"
+                                        feedbackHint = "未识别到标准 Z / V / O / C / M / S 轨迹，请一笔重画或点击下方快捷键"
                                     }
                                     strokePoints.clear()
                                 }
@@ -201,11 +226,11 @@ fun GestureStrokePadDialog(
                                 imageVector = LumaIcons.Gesture,
                                 contentDescription = null,
                                 tint = luma.textTertiary.copy(alpha = 0.45f),
-                                modifier = Modifier.size(44.dp)
+                                modifier = Modifier.size(42.dp)
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "一笔绘制  Z  /  V  /  O",
+                                text = "一笔绘制  Z · V · O · C · M · S",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = luma.textTertiary
                             )
@@ -234,31 +259,52 @@ fun GestureStrokePadDialog(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                // Quick legend & 1-tap accessibility fallback
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(
-                        Triple("Z", GestureTrigger.STROKE_Z, config.strokeZAction),
-                        Triple("V", GestureTrigger.STROKE_V, config.strokeVAction),
-                        Triple("O", GestureTrigger.STROKE_O, config.strokeOAction)
-                    ).forEach { (glyph, trigger, action) ->
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(luma.hairline.copy(alpha = 0.55f))
-                                .clickable {
-                                    onDismiss()
-                                    onStrokeRecognized(trigger)
-                                }
-                                .padding(vertical = 10.dp, horizontal = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                // 2x3 Quick Legend & 1-Tap Accessibility Fallback
+                val strokeTriggers = listOf(
+                    GestureTrigger.STROKE_Z,
+                    GestureTrigger.STROKE_V,
+                    GestureTrigger.STROKE_O,
+                    GestureTrigger.STROKE_C,
+                    GestureTrigger.STROKE_M,
+                    GestureTrigger.STROKE_S
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    strokeTriggers.chunked(3).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(glyph, style = MaterialTheme.typography.titleMedium, color = luma.champagne, fontWeight = FontWeight.Bold)
-                            Spacer(Modifier.height(2.dp))
-                            Text(action.shortLabel, style = MaterialTheme.typography.labelSmall, color = luma.textSecondary, maxLines = 1)
+                            rowItems.forEach { trigger ->
+                                val action = config.actionFor(trigger)
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(luma.hairline.copy(alpha = 0.55f))
+                                        .clickable {
+                                            if (action != GestureAction.NONE) {
+                                                onDismiss()
+                                                onStrokeRecognized(trigger)
+                                            }
+                                        }
+                                        .padding(vertical = 9.dp, horizontal = 6.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = trigger.glyph,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = luma.champagne,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        text = action.shortLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.textSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -268,27 +314,29 @@ fun GestureStrokePadDialog(
 }
 
 /**
- * Full-screen Hardware Back-Tap Sensor & Custom Screen Gesture Studio.
+ * Full-screen Pure Touch & Global Scene Gesture Studio with Smart Game/Video Shield.
+ * Back-Tap sensor has been completely removed per user preference to guarantee zero false triggers.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun GestureStudioDialog(
     config: CustomGestureConfig,
-    hasHardwareSensor: Boolean,
     onDismiss: () -> Unit,
-    onSetBackTapEnabled: (Boolean) -> Unit,
     onSetScreenGesturesEnabled: (Boolean) -> Unit,
-    onSetBackTapSensitivity: (BackTapSensitivity) -> Unit,
     onSetBinding: (GestureTrigger, GestureAction) -> Unit,
-    onTestTrigger: (GestureTrigger) -> Unit,
+    onSetSmartBlockGamesAndVideo: (Boolean) -> Unit,
+    onToggleBlockedApp: (String) -> Unit,
+    onAddCustomBlockedApp: (String) -> Unit,
     onOpenStrokePad: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    val sensitivities = BackTapSensitivity.entries
+    var customBlockInput by remember { mutableStateOf("") }
 
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        BackHandler(onBack = onDismiss)
         LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 modifier = Modifier
@@ -300,14 +348,14 @@ fun GestureStudioDialog(
             ) {
                 item {
                     LumaModalHeader(
-                        eyebrow = "GESTURE & SENSOR STUDIO",
-                        title = "传感器与自定义手势中心",
-                        subtitle = "手机背部双击 / 三击传感器 · 屏幕双指与自定义画板手势",
+                        eyebrow = "GESTURE STUDIO",
+                        title = "全局手势与防打扰中心",
+                        subtitle = "纯触控双指手势 · 6 种一笔画（Z/V/O/C/M/S）· 全场景快捷磁贴与游戏视频屏蔽",
                         onDismiss = onDismiss
                     )
                 }
 
-                // 1. Hardware Back-Tap Sensor Engine Card
+                // 1. Touch & Stroke Master Switch + Quick Launch Pad
                 item {
                     LumaGlassCard {
                         Row(
@@ -327,90 +375,11 @@ fun GestureStudioDialog(
                                         .background(luma.champagne.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(LumaIcons.Sensors, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(22.dp))
+                                    Icon(LumaIcons.SwipeVertical, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(22.dp))
                                 }
                                 Column {
-                                    Text("手机背部轻敲传感器", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                                    Text(
-                                        text = if (hasHardwareSensor) "线性加速度计 + 陀螺仪防误触已就绪" else "当前模拟器/设备无物理加速度计，可使用下方测试台体验",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (hasHardwareSensor) luma.incomeGreen else luma.textSecondary
-                                    )
-                                }
-                            }
-                            Switch(
-                                checked = config.backTapEnabled,
-                                onCheckedChange = onSetBackTapEnabled,
-                                modifier = Modifier.testTag("switch_back_tap_enabled")
-                            )
-                        }
-
-                        if (config.backTapEnabled) {
-                            Spacer(Modifier.height(14.dp))
-                            Text("敲击灵敏度校准", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                            Spacer(Modifier.height(6.dp))
-                            LumaSegmentedControl(
-                                items = sensitivities.map { it.label },
-                                selectedIndex = sensitivities.indexOf(config.backTapSensitivity).coerceAtLeast(0),
-                                onSelect = { idx -> onSetBackTapSensitivity(sensitivities[idx]) }
-                            )
-                            Spacer(Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                LumaFrostedButton(
-                                    text = "模拟背部双击",
-                                    icon = LumaIcons.TouchApp,
-                                    onClick = {
-                                        onDismiss()
-                                        onTestTrigger(GestureTrigger.BACK_DOUBLE_TAP)
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("simulate_back_double_tap")
-                                )
-                                LumaFrostedButton(
-                                    text = "模拟背部三击",
-                                    icon = LumaIcons.TouchApp,
-                                    onClick = {
-                                        onDismiss()
-                                        onTestTrigger(GestureTrigger.BACK_TRIPLE_TAP)
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("simulate_back_triple_tap")
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 2. Custom Screen Gestures Card
-                item {
-                    LumaGlassCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(luma.sapphire.copy(alpha = 0.12f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(LumaIcons.SwipeVertical, contentDescription = null, tint = luma.sapphire, modifier = Modifier.size(22.dp))
-                                }
-                                Column {
-                                    Text("自定义屏幕手势与画板", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                                    Text("主界面双指上/下滑，或点首页画板图标一笔画 Z / V / O", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                                    Text("双指防误滑与 6 种一笔画手势", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                    Text("双指上下滑已自动锁定列表不联动，彻底告别割裂感", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
                                 }
                             }
                             Switch(
@@ -422,7 +391,7 @@ fun GestureStudioDialog(
                         if (config.screenGesturesEnabled) {
                             Spacer(Modifier.height(12.dp))
                             LumaPrimaryButton(
-                                text = "打开屏幕手势画板（一笔画 Z / V / O）",
+                                text = "立即体验手势画板（Z / V / O / C / M / S）",
                                 icon = LumaIcons.Draw,
                                 onClick = {
                                     onDismiss()
@@ -436,12 +405,136 @@ fun GestureStudioDialog(
                     }
                 }
 
-                // 3. Full Action Binding Matrix for All 7 Triggers
+                // 2. Global Cross-App Triggering & Smart Game/Video Shield Card
                 item {
                     LumaGlassCard {
-                        Text("自由动作映射表", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("手机全场景唤起 & 智能防打扰屏蔽", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "下拉系统控制中心添加「光羽手势记账」快捷磁贴，或在桌面添加「光羽小组件」，即可在微信、淘宝、浏览器等任意 App 上方一键悬浮画出 Z/V/O/C/M/S。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textSecondary
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
+                        Spacer(Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("智能屏蔽游戏与视频软件", style = MaterialTheme.typography.bodyLarge, color = luma.textPrimary)
+                                Text(
+                                    text = "自动识别王者荣耀、和平精英、原神、星穹铁道、抖音、快手、B站、爱奇艺等 22 款影音游戏，避免横屏/团战误触",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = config.smartBlockGamesAndVideo,
+                                onCheckedChange = onSetSmartBlockGamesAndVideo,
+                                modifier = Modifier.testTag("switch_smart_block_games_video")
+                            )
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        Text("用户自选屏蔽应用名单（点选加入/移出屏蔽清单）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                        Spacer(Modifier.height(8.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            GestureAppShield.PRESET_APPS.take(14).forEach { app ->
+                                val explicitlyBlocked = app.packageName in config.blockedAppPackages
+                                val autoShielded = config.smartBlockGamesAndVideo
+                                val active = explicitlyBlocked || autoShielded
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            when {
+                                                explicitlyBlocked -> luma.fabContainer
+                                                autoShielded -> luma.champagne.copy(alpha = 0.16f)
+                                                else -> luma.hairline.copy(alpha = 0.65f)
+                                            }
+                                        )
+                                        .clickable { onToggleBlockedApp(app.packageName) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = if (explicitlyBlocked) "✓ ${app.displayName}" else app.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when {
+                                            explicitlyBlocked -> luma.fabContent
+                                            active -> luma.champagne
+                                            else -> luma.textSecondary
+                                        },
+                                        fontWeight = if (explicitlyBlocked) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                            // Also render any user-added custom packages not in presets
+                            val presetPkgs = GestureAppShield.PRESET_APPS.map { it.packageName }.toSet()
+                            config.blockedAppPackages.filter { it !in presetPkgs }.forEach { customPkg ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(luma.fabContainer)
+                                        .clickable { onToggleBlockedApp(customPkg) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "✓ $customPkg ×",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.fabContent
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LumaTextField(
+                                value = customBlockInput,
+                                onValueChange = { customBlockInput = it },
+                                label = "添加自定义屏蔽应用名或包名",
+                                placeholder = "如：com.miHoYo.Nap 或 游戏名",
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                enabled = customBlockInput.isNotBlank(),
+                                onClick = {
+                                    onAddCustomBlockedApp(customBlockInput.trim())
+                                    customBlockInput = ""
+                                }
+                            ) {
+                                Text("+ 屏蔽")
+                            }
+                        }
+                    }
+                }
+
+                // 3. Full Action Binding Matrix for All 8 Pure Touch/Stroke Triggers
+                item {
+                    LumaGlassCard {
+                        Text("8 种手势自由动作映射表", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
                         Spacer(Modifier.height(4.dp))
-                        Text("点击任意触发方式即可自由重绑功能，彻底自定义您的记账流。", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                        Text("点击任意触发方式即可自由重绑功能，新增后台识别、直达统计与存钱等 10 项动作。", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
                         Spacer(Modifier.height(12.dp))
 
                         GestureTrigger.entries.forEachIndexed { idx, trigger ->
@@ -465,15 +558,25 @@ fun GestureStudioDialog(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(8.dp)
+                                            .size(30.dp)
                                             .clip(CircleShape)
-                                            .background(if (trigger.isSensor) luma.champagne else luma.sapphire)
-                                    )
+                                            .background(
+                                                (if (trigger.isStroke) luma.champagne else luma.sapphire).copy(alpha = 0.14f)
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = trigger.glyph,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (trigger.isStroke) luma.champagne else luma.sapphire,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                     Column {
                                         Text(trigger.title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
                                         Text(trigger.subtitle, style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)

@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,9 +74,14 @@ fun StatsScreen(
     onSettleReimburse: (TransactionEntity, Long) -> Unit
 ) {
     val luma = LocalLumaColors.current
-    var periodIdx by remember { mutableIntStateOf(0) } // 0 = 周期(月度), 1 = 全年
-    var flowTypeIdx by remember { mutableIntStateOf(0) } // 0 = 净支出, 1 = 收入
-    var selectedCatId by remember { mutableStateOf<String?>(null) }
+    var periodIdx by remember { mutableIntStateOf(0) }          // 0 = 周期(月度), 1 = 全年
+    var flowTypeIdx by remember { mutableIntStateOf(0) }        // 0 = 净支出, 1 = 收入
+    var compositionModeIdx by remember { mutableIntStateOf(0) } // 0 = 按分类, 1 = 按标签
+    var selectedSliceId by remember { mutableStateOf<String?>(null) }
+
+    // Active precision filters for Spending Composition (supports Tag, Category, or Category × Tag!)
+    var filterCategoryId by remember { mutableStateOf<String?>(null) }
+    var filterTag by remember { mutableStateOf<String?>(null) }
 
     var drillDownCatId by remember { mutableStateOf<String?>(null) }
     var drillDownTag by remember { mutableStateOf<String?>(null) }
@@ -106,13 +113,40 @@ fun StatsScreen(
         }
     }
 
-    val comparison = remember(basePeriodTxs, prevPeriodTxs, prevYearSamePeriodTxs, targetType) {
-        HabitAnalyticsEngine.computePeriodComparison(basePeriodTxs, prevPeriodTxs, prevYearSamePeriodTxs, targetType)
+    // Available categories & tags in the unfiltered period so the user can pick any filter smoothly
+    val allPeriodCategories = remember(basePeriodTxs, targetType) {
+        HabitAnalyticsEngine.computeCategoryBreakdown(basePeriodTxs, emptyList(), emptyList(), targetType)
+            .map { it.category }
+    }
+    val tagStats = remember(basePeriodTxs, targetType) {
+        HabitAnalyticsEngine.computeTagStats(basePeriodTxs, targetType)
     }
 
-    val categoryStats = remember(basePeriodTxs, prevPeriodTxs, prevYearSamePeriodTxs, targetType) {
-        HabitAnalyticsEngine.computeCategoryBreakdown(basePeriodTxs, prevPeriodTxs, prevYearSamePeriodTxs, targetType)
+    // Filtered transaction subsets (apply Tag and/or Category filters consistently across MoM & YoY!)
+    val hasActiveFilter = filterCategoryId != null || filterTag != null
+    val filteredPeriodTxs = remember(basePeriodTxs, filterCategoryId, filterTag) {
+        HabitAnalyticsEngine.filterByDimension(basePeriodTxs, filterCategoryId, filterTag)
     }
+    val filteredPrevPeriodTxs = remember(prevPeriodTxs, filterCategoryId, filterTag) {
+        HabitAnalyticsEngine.filterByDimension(prevPeriodTxs, filterCategoryId, filterTag)
+    }
+    val filteredPrevYearTxs = remember(prevYearSamePeriodTxs, filterCategoryId, filterTag) {
+        HabitAnalyticsEngine.filterByDimension(prevYearSamePeriodTxs, filterCategoryId, filterTag)
+    }
+
+    val comparison = remember(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType) {
+        HabitAnalyticsEngine.computePeriodComparison(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType)
+    }
+
+    val categoryStats = remember(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType) {
+        HabitAnalyticsEngine.computeCategoryBreakdown(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType)
+    }
+
+    val tagSliceStats = remember(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType) {
+        HabitAnalyticsEngine.computeTagBreakdownAsSlices(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType)
+    }
+
+    val activeCompositionStats = if (compositionModeIdx == 0) categoryStats else tagSliceStats
 
     val sixMonthTrend = remember(state.allTransactions, ledgerId, state.selectedYear, state.selectedMonth, state.prefs.paydayStartDay) {
         HabitAnalyticsEngine.computeSixMonthTrend(
@@ -124,8 +158,9 @@ fun StatsScreen(
         )
     }
 
-    val heatmapCells = remember(state.cycleTransactions, state.activeCycle, targetType) {
-        HabitAnalyticsEngine.computeCalendarHeatmap(state.cycleTransactions, state.activeCycle, targetType)
+    val heatmapCells = remember(state.cycleTransactions, state.activeCycle, targetType, filterCategoryId, filterTag) {
+        val scopedCycle = HabitAnalyticsEngine.filterByDimension(state.cycleTransactions, filterCategoryId, filterTag)
+        HabitAnalyticsEngine.computeCalendarHeatmap(scopedCycle, state.activeCycle, targetType)
     }
 
     val weekdayWeekend = remember(heatmapCells) {
@@ -138,13 +173,24 @@ fun StatsScreen(
         } else emptyList()
     }
 
-    val tagStats = remember(basePeriodTxs, targetType) {
-        HabitAnalyticsEngine.computeTagStats(basePeriodTxs, targetType)
-    }
-
     val pendingReimburseList = remember(state.allTransactions) {
         state.allTransactions.filter {
             it.reimburseStatus == "PENDING_REIMBURSE" || it.reimburseStatus == "PENDING_AA"
+        }
+    }
+
+    val activeFilterLabel = remember(filterCategoryId, filterTag) {
+        buildList {
+            filterCategoryId?.let { add(FinanceCatalog.findCategory(it).name) }
+            filterTag?.let { add(if (it == "__untagged__") "未打标签" else "#$it") }
+        }.joinToString(" × ")
+    }
+
+    fun handleSliceDrillDown(sliceId: String) {
+        if (sliceId.startsWith(HabitAnalyticsEngine.TAG_SLICE_PREFIX)) {
+            drillDownTag = sliceId.removePrefix(HabitAnalyticsEngine.TAG_SLICE_PREFIX)
+        } else {
+            drillDownCatId = sliceId
         }
     }
 
@@ -167,20 +213,136 @@ fun StatsScreen(
                     LumaSegmentedControl(
                         items = listOf("${state.selectedMonth}月周期", "${state.selectedYear}全年"),
                         selectedIndex = periodIdx,
-                        onSelect = { periodIdx = it; selectedCatId = null },
+                        onSelect = {
+                            periodIdx = it
+                            selectedSliceId = null
+                        },
                         modifier = Modifier.weight(1f)
                     )
                     LumaSegmentedControl(
                         items = listOf("净支出", "收入"),
                         selectedIndex = flowTypeIdx,
-                        onSelect = { flowTypeIdx = it; selectedCatId = null },
+                        onSelect = {
+                            flowTypeIdx = it
+                            selectedSliceId = null
+                            filterCategoryId = null
+                            filterTag = null
+                        },
                         modifier = Modifier.weight(1f)
                     )
                 }
             }
         }
 
-        // 1. Period Total + MoM / YoY Variance Card
+        // 1. Precision Composition Filter Bar (Filter by Category and/or #Tag, e.g. 餐饮 × #午餐)
+        if (allPeriodCategories.isNotEmpty() || tagStats.isNotEmpty()) {
+            item {
+                LumaGlassCard(contentPadding = 14.dp) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (hasActiveFilter) "已筛选：$activeFilterLabel" else "按分类或 #标签 精准筛选花销组分",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (hasActiveFilter) luma.champagne else luma.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (hasActiveFilter) {
+                            Text(
+                                text = "清除筛选",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.expenseCoral,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .testTag("stats_clear_filters")
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(luma.expenseCoral.copy(alpha = 0.12f))
+                                    .clickable {
+                                        filterCategoryId = null
+                                        filterTag = null
+                                        selectedSliceId = null
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    if (allPeriodCategories.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            item(key = "filter_cat_all") {
+                                val sel = filterCategoryId == null
+                                FilterPillChip(
+                                    label = "全部分类",
+                                    selected = sel,
+                                    accentColor = luma.fabContainer,
+                                    selectedTextColor = luma.fabContent,
+                                    onClick = {
+                                        filterCategoryId = null
+                                        selectedSliceId = null
+                                    }
+                                )
+                            }
+                            items(allPeriodCategories, key = { "filter_cat_${it.id}" }) { cat ->
+                                val sel = filterCategoryId == cat.id
+                                FilterPillChip(
+                                    label = cat.name,
+                                    selected = sel,
+                                    accentColor = cat.color,
+                                    selectedTextColor = Color.White,
+                                    onClick = {
+                                        filterCategoryId = if (sel) null else cat.id
+                                        selectedSliceId = null
+                                        // Smart UX: picking a specific category while in category mode automatically switches to Tag breakdown so you see its #午餐/#外卖 composition!
+                                        if (!sel && tagStats.isNotEmpty()) {
+                                            compositionModeIdx = 1
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("stats_filter_cat_${cat.id}")
+                                )
+                            }
+                        }
+                    }
+
+                    if (tagStats.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            item(key = "filter_tag_all") {
+                                val sel = filterTag == null
+                                FilterPillChip(
+                                    label = "全部标签",
+                                    selected = sel,
+                                    accentColor = luma.champagne,
+                                    selectedTextColor = Color.White,
+                                    onClick = {
+                                        filterTag = null
+                                        selectedSliceId = null
+                                    }
+                                )
+                            }
+                            items(tagStats, key = { "filter_tag_${it.tag}" }) { item ->
+                                val sel = filterTag == item.tag
+                                FilterPillChip(
+                                    label = "#${item.tag}",
+                                    selected = sel,
+                                    accentColor = luma.champagne,
+                                    selectedTextColor = Color.White,
+                                    onClick = {
+                                        filterTag = if (sel) null else item.tag
+                                        selectedSliceId = null
+                                    },
+                                    modifier = Modifier.testTag("stats_filter_tag_${item.tag}")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Period Total + MoM / YoY Variance Card (dynamically reflects active Category / #Tag filter!)
         item {
             LumaGlassCard {
                 Row(
@@ -188,9 +350,14 @@ fun StatsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (flowTypeIdx == 0) "本时段净支出（已扣退款）" else "本时段总收入",
+                            text = when {
+                                hasActiveFilter && flowTypeIdx == 0 -> "$activeFilterLabel · 净支出"
+                                hasActiveFilter -> "$activeFilterLabel · 总收入"
+                                flowTypeIdx == 0 -> "本时段净支出（已扣退款）"
+                                else -> "本时段总收入"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             color = luma.textSecondary
                         )
@@ -220,8 +387,8 @@ fun StatsScreen(
             }
         }
 
-        // 2. Spending Spike Anomaly Alert Banner
-        if (anomalies.isNotEmpty()) {
+        // 3. Spending Spike Anomaly Alert Banner
+        if (anomalies.isNotEmpty() && !hasActiveFilter) {
             item {
                 LumaAnomalyAlertCard(
                     anomalies = anomalies,
@@ -231,7 +398,7 @@ fun StatsScreen(
             }
         }
 
-        // 3. Recharts-Style Interactive Donut Chart Card (Tap / Drag + Floating Glass Tooltip + Drill Down)
+        // 4. Recharts-Style Interactive Donut Chart Card (Switchable: 按分类占比 | 按标签占比)
         item {
             LumaGlassCard {
                 Row(
@@ -239,31 +406,49 @@ fun StatsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (flowTypeIdx == 0) "分类消费习惯分布" else "分类收入结构分布",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = luma.textPrimary
-                    )
-                    Text(
-                        text = "可直接在环上滑动触摸",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.champagne
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                compositionModeIdx == 1 && flowTypeIdx == 0 -> "标签花销组分分布"
+                                compositionModeIdx == 1 -> "标签收入来源分布"
+                                flowTypeIdx == 0 -> "分类消费习惯分布"
+                                else -> "分类收入结构分布"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = luma.textPrimary
+                        )
+                        Text(
+                            text = if (compositionModeIdx == 1) "按 #吃饭 / #午餐 / #外卖 等多维标签拆分" else "可直接在环上滑动触摸查看占比",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
+                    }
+                    LumaSegmentedControl(
+                        items = listOf("按分类", "按标签"),
+                        selectedIndex = compositionModeIdx,
+                        onSelect = {
+                            compositionModeIdx = it
+                            selectedSliceId = null
+                        },
+                        modifier = Modifier
+                            .width(142.dp)
+                            .testTag("stats_composition_mode_toggle")
                     )
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 LumaInteractiveDonutChart(
-                    stats = categoryStats,
-                    selectedCategoryId = selectedCatId,
-                    onSelectCategory = { selectedCatId = it },
-                    onDrillDownCategory = { stat -> drillDownCatId = stat.category.id },
-                    centerTitle = if (flowTypeIdx == 0) "总净支出" else "总收入",
+                    stats = activeCompositionStats,
+                    selectedCategoryId = selectedSliceId,
+                    onSelectCategory = { selectedSliceId = it },
+                    onDrillDownCategory = { stat -> handleSliceDrillDown(stat.category.id) },
+                    centerTitle = if (hasActiveFilter) activeFilterLabel else if (flowTypeIdx == 0) "总净支出" else "总收入",
                     centerAmount = formatMoney(comparison.currentTotal, state.prefs.privacyMask),
                     privacyMask = state.prefs.privacyMask
                 )
             }
         }
 
-        // 4. Interactive 6-Month Cashflow Bar + Net Savings Trend Curve
+        // 5. Click-to-Drill-Down Ranking Card (follows 按分类 / 按标签 mode + active filters!)
         item {
             LumaGlassCard {
                 Row(
@@ -271,63 +456,28 @@ fun StatsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text("近 6 个周期收支与净储蓄趋势", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                        Text("绿柱收入 · 珊瑚净支出 · 金线净储蓄", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                LumaInteractive6MonthTrendChart(
-                    points = sixMonthTrend,
-                    privacyMask = state.prefs.privacyMask
-                )
-            }
-        }
-
-        // 5. Spending Calendar Heatmap & Workday vs Weekend Habit Analysis
-        item {
-            LumaGlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("${state.selectedMonth}月周期消费日历热力图", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                    Text("点日期看单日花费", style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
+                    Text(
+                        text = if (compositionModeIdx == 1) "标签花销排行（点行下钻查账单）" else "分类排行（点击下钻查明细）",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = luma.textPrimary
+                    )
+                    Text(
+                        text = "共 ${filteredPeriodTxs.count { it.type == targetType }} 笔",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.textSecondary
+                    )
                 }
                 Spacer(Modifier.height(12.dp))
-                LumaSpendingCalendarHeatmap(
-                    cells = heatmapCells,
-                    privacyMask = state.prefs.privacyMask
-                )
-            }
-        }
-
-        item {
-            LumaWeekdayWeekendCard(
-                summary = weekdayWeekend,
-                privacyMask = state.prefs.privacyMask
-            )
-        }
-
-        // 6. Click-to-Drill-Down Category Ranking Card
-        item {
-            LumaGlassCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("分类排行（点击下钻查明细）", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                    Text("共 ${categoryStats.sumOf { it.txCount }} 笔", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
-                }
-                Spacer(Modifier.height(12.dp))
-                if (categoryStats.isEmpty()) {
-                    Text("当前时段暂无数据，记一笔即可生成交互式习惯分析。", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
+                if (activeCompositionStats.isEmpty()) {
+                    Text(
+                        text = if (hasActiveFilter) "当前筛选条件「$activeFilterLabel」暂无匹配账单。" else "当前时段暂无数据，记一笔即可生成交互式习惯分析。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = luma.textSecondary
+                    )
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        categoryStats.forEach { stat ->
-                            val highlighted = selectedCatId == stat.category.id
+                        activeCompositionStats.forEach { stat ->
+                            val highlighted = selectedSliceId == stat.category.id
                             val pctFrac = (stat.sharePct / 100f).coerceIn(0f, 1f)
                             Column(
                                 modifier = Modifier
@@ -336,8 +486,8 @@ fun StatsScreen(
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (highlighted) stat.category.color.copy(alpha = 0.12f) else Color.Transparent)
                                     .clickable {
-                                        selectedCatId = stat.category.id
-                                        drillDownCatId = stat.category.id
+                                        selectedSliceId = stat.category.id
+                                        handleSliceDrillDown(stat.category.id)
                                     }
                                     .padding(vertical = 7.dp, horizontal = 6.dp)
                             ) {
@@ -402,7 +552,58 @@ fun StatsScreen(
             }
         }
 
-        // 7. Cross-Category #Tag Analytics Leaderboard
+        // 6. Interactive 6-Month Cashflow Bar + Net Savings Trend Curve
+        item {
+            LumaGlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("近 6 个周期收支与净储蓄趋势", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                        Text("绿柱收入 · 珊瑚净支出 · 金线净储蓄", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LumaInteractive6MonthTrendChart(
+                    points = sixMonthTrend,
+                    privacyMask = state.prefs.privacyMask
+                )
+            }
+        }
+
+        // 7. Spending Calendar Heatmap & Workday vs Weekend Habit Analysis
+        item {
+            LumaGlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (hasActiveFilter) "$activeFilterLabel · 消费日历热力图" else "${state.selectedMonth}月周期消费日历热力图",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = luma.textPrimary
+                    )
+                    Text("点日期看单日花费", style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
+                }
+                Spacer(Modifier.height(12.dp))
+                LumaSpendingCalendarHeatmap(
+                    cells = heatmapCells,
+                    privacyMask = state.prefs.privacyMask
+                )
+            }
+        }
+
+        item {
+            LumaWeekdayWeekendCard(
+                summary = weekdayWeekend,
+                privacyMask = state.prefs.privacyMask
+            )
+        }
+
+        // 8. Cross-Category #Tag Analytics Leaderboard
         if (tagStats.isNotEmpty()) {
             item {
                 LumaGlassCard {
@@ -424,13 +625,14 @@ fun StatsScreen(
                     ) {
                         tagStats.forEach { tagItem ->
                             val topCat = FinanceCatalog.findCategory(tagItem.topCategoryId)
+                            val isActive = filterTag == tagItem.tag
                             Row(
                                 modifier = Modifier
                                     .lumaLiquidGlass(
                                         shape = RoundedCornerShape(14.dp),
                                         elevation = 2.dp,
-                                        tintAlpha = if (luma.isDark) 0.56f else 0.78f,
-                                        borderWidth = 0.7.dp
+                                        tintAlpha = if (isActive) 0.90f else if (luma.isDark) 0.56f else 0.78f,
+                                        borderWidth = if (isActive) 1.2.dp else 0.7.dp
                                     )
                                     .clickable { drillDownTag = tagItem.tag }
                                     .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -456,7 +658,7 @@ fun StatsScreen(
             }
         }
 
-        // 8. Pending Reimbursements & AA Splits Settlement Panel
+        // 9. Pending Reimbursements & AA Splits Settlement Panel
         if (pendingReimburseList.isNotEmpty()) {
             item {
                 LumaGlassCard {
@@ -511,16 +713,17 @@ fun StatsScreen(
         }
     }
 
-    // Category Drill-Down Modal Sheet
+    // Category Drill-Down Modal Sheet (respects active Tag filter!)
     drillDownCatId?.let { catId ->
         val cat = FinanceCatalog.findCategory(catId)
-        val catTxs = remember(basePeriodTxs, catId, targetType) {
-            basePeriodTxs.filter { it.categoryId == catId && it.type == targetType }
+        val catTxs = remember(filteredPeriodTxs, catId, targetType) {
+            filteredPeriodTxs.filter { it.categoryId == catId && it.type == targetType }
                 .sortedByDescending { it.timestamp }
         }
         val netSum = catTxs.sumOf { if (it.type == "EXPENSE") it.netExpenseCny else it.amountCny }
+        val titleSuffix = filterTag?.let { " · #$it" }.orEmpty()
         CategoryOrTagDrillDownSheet(
-            title = "${cat.name}明细",
+            title = "${cat.name}$titleSuffix 明细",
             subtitle = "共 ${catTxs.size} 笔 · 合计 ${formatMoney(netSum, state.prefs.privacyMask)}",
             accentColor = cat.color,
             transactions = catTxs,
@@ -534,16 +737,19 @@ fun StatsScreen(
         )
     }
 
-    // Tag Drill-Down Modal Sheet
+    // Tag Drill-Down Modal Sheet (respects active Category filter & handles untagged!)
     drillDownTag?.let { tag ->
-        val tagTxs = remember(basePeriodTxs, tag, targetType) {
-            basePeriodTxs.filter { it.type == targetType && tag in it.parsedTags }
-                .sortedByDescending { it.timestamp }
+        val tagTxs = remember(filteredPeriodTxs, tag, targetType) {
+            filteredPeriodTxs.filter { tx ->
+                tx.type == targetType && if (tag == "__untagged__") tx.parsedTags.isEmpty() else tag in tx.parsedTags
+            }.sortedByDescending { it.timestamp }
         }
         val netSum = tagTxs.sumOf { if (it.type == "EXPENSE") it.netExpenseCny else it.amountCny }
+        val catPrefix = filterCategoryId?.let { "${FinanceCatalog.findCategory(it).name} · " }.orEmpty()
+        val tagLabel = if (tag == "__untagged__") "未打标签" else "#$tag"
         CategoryOrTagDrillDownSheet(
-            title = "#$tag 关联账单",
-            subtitle = "跨分类共 ${tagTxs.size} 笔 · 合计 ${formatMoney(netSum, state.prefs.privacyMask)}",
+            title = "$catPrefix$tagLabel 关联账单",
+            subtitle = "共 ${tagTxs.size} 笔 · 合计 ${formatMoney(netSum, state.prefs.privacyMask)}",
             accentColor = luma.champagne,
             transactions = tagTxs,
             accounts = state.accounts,
@@ -566,6 +772,37 @@ fun StatsScreen(
                 onRefundOffset(expenseTx, amt, accId, noteStr)
             },
             onDismiss = { refundTargetTx = null }
+        )
+    }
+}
+
+@Composable
+private fun FilterPillChip(
+    label: String,
+    selected: Boolean,
+    accentColor: Color,
+    selectedTextColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val luma = LocalLumaColors.current
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (selected) accentColor else luma.glassSurface)
+            .border(
+                width = if (selected) 0.dp else 0.7.dp,
+                color = if (selected) Color.Transparent else luma.glassBorderSubtle,
+                shape = RoundedCornerShape(11.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (selected) selectedTextColor else luma.textPrimary,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
         )
     }
 }

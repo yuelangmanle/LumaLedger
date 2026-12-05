@@ -12,6 +12,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AdvisorStreamEvent
 import com.example.ai.AiChatMessage
+import com.example.ai.AiConcurrencyStats
 import com.example.ai.AiParseResult
 import com.example.ai.AiRepository
 import com.example.ai.AiScenario
@@ -25,16 +26,17 @@ import com.example.ai.ModelMirrorSource
 import com.example.ai.ModelStoreUiState
 import com.example.ai.OnDeviceModelCatalogItem
 import com.example.ai.ParsedTransactionDraft
-import com.example.auto.BackTapSensitivity
 import com.example.auto.GestureAction
 import com.example.auto.GestureTrigger
 import com.example.auto.NotificationHelper
+import com.example.widget.LumaSummaryWidgetProvider
 import com.example.firebase.CloudLiveStatus
 import com.example.firebase.CloudSyncRepository
 import com.example.BuildConfig
 import com.example.data.AccountEntity
 import com.example.data.AppDatabase
 import com.example.data.BudgetEntity
+import com.example.data.CustomCategorySpec
 import com.example.data.FinanceCatalog
 import com.example.data.FinanceRepository
 import com.example.data.LedgerEntity
@@ -148,8 +150,39 @@ data class FinanceDashboardState(
             ?: defaultApiProfiles().first()
     }
 
+    fun activeRouteLabel(scenario: AiScenario): String {
+        val id = prefs.routing.profileIdFor(scenario)
+        if (id == ApiProfile.MLKIT_OFFLINE_OCR_ID) {
+            return "ML Kit 极速离线 OCR"
+        }
+        val specificLocalId = ApiProfile.extractLocalModelId(id)
+        if (specificLocalId != null) {
+            val catalogName = LocalModelStoreManager.CATALOG.firstOrNull { it.id == specificLocalId }?.name
+            return "端侧 · ${catalogName ?: specificLocalId}"
+        }
+        val cloudModelRoute = ApiProfile.extractCloudModelRoute(id)
+        if (cloudModelRoute != null) {
+            val (providerId, modelId) = cloudModelRoute
+            val provider = prefs.apiProfiles.firstOrNull { it.id == providerId }
+            return if (provider != null) "${provider.name} · $modelId" else modelId
+        }
+        if (id == ApiProfile.LOCAL_LLM_ID) {
+            return if (prefs.localModelName.isNotBlank()) "端侧 · ${prefs.localModelName}" else "端侧本地模型"
+        }
+        val profile = activeProfileFor(scenario)
+        return if (!profile.isBuiltIn && profile.modelName.isNotBlank()) {
+            "${profile.name} · ${profile.modelName}"
+        } else {
+            profile.name
+        }
+    }
+
     companion object {
-        val DEFAULT_KNOWN_TAGS = listOf("出差", "报销", "装修", "通勤", "周末", "固定开支", "聚餐")
+        val DEFAULT_KNOWN_TAGS = listOf(
+            "吃饭", "早餐", "午餐", "晚餐", "夜宵", "外卖", "聚餐", "奶茶", "咖啡",
+            "通勤", "打车", "网购", "超市", "出差", "报销", "AA", "周末", "固定开支",
+            "约会", "旅行", "医疗", "学习", "宠物", "会员", "健身", "人情", "买菜"
+        )
     }
 }
 
@@ -180,7 +213,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val financeRepo = FinanceRepository(db, secureStore)
     private val localEngineManager = LiteRtLmEngineManager(application.applicationContext)
     private val localModelStore = LocalModelStoreManager(application.applicationContext)
-    private val aiRepo: AiRepository = LumaAiRepository(secureStore, localEngineManager)
+    private val aiRepo: AiRepository = LumaAiRepository(secureStore, localEngineManager, localModelStore)
     private val cloudSyncRepo: CloudSyncRepository by lazy { CloudSyncRepository(application.applicationContext) }
 
     private val _cloudLiveStatus = MutableStateFlow<CloudLiveStatus>(CloudLiveStatus.LocalOnly)
@@ -191,6 +224,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _updateCheckState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
     val updateCheckState: StateFlow<UpdateCheckUiState> = _updateCheckState.asStateFlow()
+
+    private val _pendingApilotImport = MutableStateFlow<com.example.ai.PendingApilotImport?>(null)
+    val pendingApilotImport: StateFlow<com.example.ai.PendingApilotImport?> = _pendingApilotImport.asStateFlow()
 
     private var cloudObserveJob: Job? = null
 
@@ -224,8 +260,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     val aiState: StateFlow<AiUiState> = _aiState.asStateFlow()
 
     val localModelState: StateFlow<LocalModelRuntimeState> = aiRepo.localModelState
+    val aiConcurrencyStats: StateFlow<AiConcurrencyStats> = aiRepo.concurrencyStats
     val modelStoreState: StateFlow<ModelStoreUiState> = localModelStore.state
     val modelStoreCatalog: List<OnDeviceModelCatalogItem> = localModelStore.catalog
+
+    private val _backgroundParseRunningCount = MutableStateFlow(0)
+    val backgroundParseRunningCount: StateFlow<Int> = _backgroundParseRunningCount.asStateFlow()
 
     private var advisorJob: Job? = null
 
@@ -281,8 +321,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val monthlyIncome = MoneyMath.roundCents(incomeSum)
         val catSpentMap = catSpentAcc.mapValues { MoneyMath.roundCents(it.value) }
 
+        // Keep dynamic custom categories synchronized with FinanceCatalog
+        FinanceCatalog.setCustomCategories(extra.prefs.customCategories)
+
         var pendingReimburse = 0.0
-        val knownTagsSet = LinkedHashSet<String>(32)
+        val knownTagsSet = LinkedHashSet<String>(48)
+        knownTagsSet.addAll(extra.prefs.customTags)
         core.txs.forEach { tx ->
             if (tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA") {
                 pendingReimburse += if (tx.splitAmount > 0.0) tx.splitAmount else tx.amountCny
@@ -364,6 +408,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     showToast("已自动执行 $executed 笔到期周期固定账单")
                 }
                 val prefs = secureStore.getPreferencesOnce()
+                FinanceCatalog.setCustomCategories(prefs.customCategories)
                 _selectedYearMonth.value = BillingCycleEngine.currentCycleAnchor(
                     System.currentTimeMillis(),
                     prefs.paydayStartDay
@@ -459,12 +504,37 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 openQuickEntry(QuickEntryTab.AI_BATCH)
                 showToast("${trigger.title} · 已打开一段话批量整理")
             }
+            GestureAction.BACKGROUND_CLIPBOARD_PARSE -> {
+                val trimmed = clipboardText?.trim().orEmpty()
+                if (trimmed.isNotBlank()) {
+                    enqueueBackgroundParseText(trimmed)
+                } else {
+                    openQuickEntry(QuickEntryTab.AI_BATCH)
+                    showToast("${trigger.title} · 剪贴板为空，已打开智能记账")
+                }
+            }
             GestureAction.RECEIPT_OCR -> {
                 openQuickEntry(QuickEntryTab.AI_SINGLE)
                 showToast("${trigger.title} · 请选择小票或截图识图")
             }
             GestureAction.TOGGLE_PRIVACY -> {
                 togglePrivacyMask()
+            }
+            GestureAction.OPEN_STATS -> {
+                selectTab(MainTab.STATS)
+                showToast("${trigger.title} · 已直达消费习惯统计")
+            }
+            GestureAction.OPEN_SAVINGS -> {
+                selectTab(MainTab.SAVINGS)
+                showToast("${trigger.title} · 已直达储蓄与资产")
+            }
+            GestureAction.OPEN_AUTO_REVIEW -> {
+                selectTab(MainTab.LEDGER)
+                val cnt = dashboard.value.pendingAutoRecords.size
+                showToast(
+                    if (cnt > 0) "${trigger.title} · 顶部有 $cnt 笔待审核记录，可一键通过"
+                    else "${trigger.title} · 当前暂无待审核记录"
+                )
             }
             GestureAction.OPEN_AI_ADVISOR -> {
                 selectTab(MainTab.AI_ADVISOR)
@@ -500,7 +570,20 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (originalIfEditing != null) {
                 financeRepo.updateTransaction(originalIfEditing, tx)
-                showToast("已更新账单并同步账户余额")
+                // Continuous self-learning: teach personal memory when user corrects type, category, or tags
+                if (tx.type != "TRANSFER" && tx.note.isNotBlank() &&
+                    (originalIfEditing.type != tx.type || originalIfEditing.categoryId != tx.categoryId || originalIfEditing.tagsCsv != tx.tagsCsv)
+                ) {
+                    secureStore.recordLearnedCorrection(
+                        sourceText = tx.note,
+                        correctedType = tx.type,
+                        correctedCategoryId = tx.categoryId,
+                        correctedTags = tx.parsedTags
+                    )
+                    showToast("已更新账单并记住此分类与标签偏好，下次自动更准")
+                } else {
+                    showToast("已更新账单并同步账户余额")
+                }
             } else {
                 val (inserted, streakPair) = financeRepo.addTransaction(tx)
                 val (streak, _) = streakPair
@@ -512,10 +595,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             closeQuickEntry()
+            LumaSummaryWidgetProvider.requestRefresh(getApplication())
         }
     }
 
-    fun saveParsedDraftsBatch(drafts: List<ParsedTransactionDraft>, entrySource: String) {
+    fun saveParsedDraftsBatch(
+        drafts: List<ParsedTransactionDraft>,
+        entrySource: String,
+        accountIdOverride: Long? = null
+    ) {
         val selected = drafts.filter { it.selected && it.amount > 0.0 }
         if (selected.isEmpty()) {
             showToast("请至少勾选一笔有效明细", isWarning = true)
@@ -525,15 +613,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             val state = dashboard.value
             val ledgerId = state.selectedLedger?.id ?: 1L
             val accounts = state.accounts
-            val defaultAccountId = accounts.firstOrNull()?.id ?: 1L
+            val defaultAccountId = accounts.firstOrNull()?.id ?: TransactionEntity.NO_ACCOUNT_ID
             val txs = selected.map { draft ->
                 val cur = FinanceCatalog.findCurrency(draft.currencyCode)
-                val matchedAcc = accounts.firstOrNull { acc ->
-                    draft.accountHint.isNotBlank() && acc.name.contains(draft.accountHint, ignoreCase = true)
-                }?.id ?: defaultAccountId
+                val resolvedAccountId = when {
+                    accountIdOverride != null -> accountIdOverride
+                    else -> accounts.firstOrNull { acc ->
+                        draft.accountHint.isNotBlank() && acc.name.contains(draft.accountHint, ignoreCase = true)
+                    }?.id ?: defaultAccountId
+                }
                 TransactionEntity(
                     ledgerId = ledgerId,
-                    accountId = matchedAcc,
+                    accountId = resolvedAccountId,
                     type = draft.type,
                     amountCny = draft.amount * cur.defaultRateToCny,
                     originalAmount = draft.amount,
@@ -544,12 +635,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     timestamp = System.currentTimeMillis(),
                     entrySource = entrySource,
                     reimburseStatus = draft.reimburseStatus,
-                    splitAmount = draft.splitAmount * cur.defaultRateToCny
+                    splitAmount = draft.splitAmount * cur.defaultRateToCny,
+                    tagsCsv = normalizeTagsCsv(draft.tags.joinToString(","))
                 )
             }
             val (streak, _) = financeRepo.addTransactionsBatch(txs)
             showToast("已批量入账 ${txs.size} 笔 · 连续打卡 ${streak} 天")
             closeQuickEntry()
+            LumaSummaryWidgetProvider.requestRefresh(getApplication())
         }
     }
 
@@ -557,6 +650,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             financeRepo.deleteTransaction(tx)
             showToast(if (silent) "已撤回该笔记录并回滚账户余额" else "已删除账单并回滚账户余额")
+            LumaSummaryWidgetProvider.requestRefresh(getApplication())
         }
     }
 
@@ -743,11 +837,22 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             val res = financeRepo.confirmPendingAutoRecordReturningTx(recordId, ledgerIdOverride = dashboard.value.selectedLedger?.id)
             if (res != null) {
                 val txId = res.first.first
+                LumaSummaryWidgetProvider.requestRefresh(getApplication())
                 showToast(
-                    message = "自动账单已一键入账并同步账户余额",
+                    message = "自动/AI 账单已一键入账并同步账户余额",
                     actionLabel = "误记撤回",
                     onAction = { undoAutoBookedTransaction(txId) }
                 )
+            }
+        }
+    }
+
+    fun confirmAllPendingAutoRecords() {
+        viewModelScope.launch {
+            val count = financeRepo.confirmAllPendingAutoRecords(ledgerIdOverride = dashboard.value.selectedLedger?.id)
+            if (count > 0) {
+                LumaSummaryWidgetProvider.requestRefresh(getApplication())
+                showToast("已一键通过全部 $count 笔待审核账单")
             }
         }
     }
@@ -756,6 +861,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val ok = financeRepo.undoAutoBookedTransaction(txId)
             if (ok) {
+                LumaSummaryWidgetProvider.requestRefresh(getApplication())
                 showToast("已撤回该笔自动记账并恢复账户余额")
             }
         }
@@ -764,7 +870,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun dismissPendingAutoRecord(recordId: Long) {
         viewModelScope.launch {
             financeRepo.dismissPendingAutoRecord(recordId)
-            showToast("已忽略该条待确认通知")
+            showToast("已忽略该条待审核记录")
         }
     }
 
@@ -927,17 +1033,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         secureStore.setBiometricLock(enabled)
         showToast(if (enabled) "已开启指纹/面容应用安全锁" else "已关闭应用安全锁")
     }
-    fun setBackTapEnabled(enabled: Boolean) = viewModelScope.launch {
-        secureStore.setBackTapEnabled(enabled)
-        showToast(if (enabled) "已开启手机背部轻敲传感器识别" else "已关闭背部轻敲触发")
-    }
     fun setScreenGesturesEnabled(enabled: Boolean) = viewModelScope.launch {
         secureStore.setScreenGesturesEnabled(enabled)
-        showToast(if (enabled) "已开启屏幕双指与自定义画板手势" else "已关闭屏幕自定义手势")
+        showToast(if (enabled) "已开启双指防误滑与 6 种一笔画手势" else "已关闭屏幕自定义手势")
     }
-    fun setBackTapSensitivity(sensitivity: BackTapSensitivity) = viewModelScope.launch {
-        secureStore.setBackTapSensitivity(sensitivity)
-        showToast("背部敲击灵敏度已调整为「${sensitivity.label}」")
+    fun setSmartBlockGamesAndVideo(enabled: Boolean) = viewModelScope.launch {
+        secureStore.setSmartBlockGamesAndVideo(enabled)
+        showToast(if (enabled) "已开启游戏与视频软件智能防打扰屏蔽" else "已关闭智能游戏/视频屏蔽")
+    }
+    fun toggleBlockedAppPackage(pkg: String) = viewModelScope.launch {
+        secureStore.toggleBlockedAppPackage(pkg)
+    }
+    fun addCustomBlockedApp(pkg: String) = viewModelScope.launch {
+        if (pkg.isBlank()) return@launch
+        secureStore.addBlockedAppPackage(pkg)
+        showToast("已将「$pkg」加入防打扰屏蔽名单")
     }
     fun setGestureBinding(trigger: GestureTrigger, action: GestureAction) = viewModelScope.launch {
         secureStore.setGestureBinding(trigger, action)
@@ -1051,52 +1161,238 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- AI Engine & API Profile Manager ---
-    fun setScenarioRouting(scenario: AiScenario, profileId: String) = viewModelScope.launch {
-        secureStore.setScenarioRouting(scenario, profileId)
-        val profileName = dashboard.value.prefs.apiProfiles.firstOrNull { it.id == profileId }?.name ?: "已更新"
-        showToast("已将「${scenario.displayName}」路由至 $profileName")
+    // --- AI Engine, Custom Categories, Tags & Self-Learning Memory ---
+    fun setRuleFirstEnabled(enabled: Boolean) = viewModelScope.launch {
+        secureStore.setRuleFirstEnabled(enabled)
+        showToast(if (enabled) "已开启规则优先 · 常见语句与小票毫秒秒出" else "已关闭规则优先 · 所有输入将直连所选 AI 引擎")
     }
 
-    fun saveCustomApiProfile(
+    fun createCustomCategory(name: String, type: String, iconKey: String, colorHex: Long) {
+        val clean = name.trim()
+        if (clean.isBlank()) return
+        viewModelScope.launch {
+            val spec = CustomCategorySpec(
+                id = "custom_${UUID.randomUUID().toString().take(8)}",
+                name = clean,
+                type = if (type == "INCOME") "INCOME" else "EXPENSE",
+                iconKey = iconKey,
+                colorHex = colorHex
+            )
+            secureStore.saveCustomCategory(spec)
+            showToast("已新增自定义分类「$clean」")
+        }
+    }
+
+    fun deleteCustomCategory(categoryId: String) = viewModelScope.launch {
+        secureStore.deleteCustomCategory(categoryId)
+        showToast("已删除自定义分类")
+    }
+
+    fun addCustomTags(tags: List<String>) = viewModelScope.launch {
+        secureStore.addCustomTags(tags)
+    }
+
+    fun deleteLearnedRule(patternKey: String) = viewModelScope.launch {
+        secureStore.deleteLearnedRule(patternKey)
+        showToast("已移除纠错记忆「$patternKey」")
+    }
+
+    fun clearAllLearnedRules() = viewModelScope.launch {
+        secureStore.clearAllLearnedRules()
+        showToast("已清空全部自学习纠错记忆")
+    }
+
+    fun setScenarioRouting(scenario: AiScenario, profileId: String) = viewModelScope.launch {
+        secureStore.setScenarioRouting(scenario, profileId)
+        val cloudModelRoute = ApiProfile.extractCloudModelRoute(profileId)
+        val displayLabel = when {
+            profileId == ApiProfile.MLKIT_OFFLINE_OCR_ID -> "ML Kit 极速离线 OCR"
+            ApiProfile.extractLocalModelId(profileId) != null -> {
+                val modelId = ApiProfile.extractLocalModelId(profileId)!!
+                val name = LocalModelStoreManager.CATALOG.firstOrNull { it.id == modelId }?.name ?: modelId
+                "端侧 · $name"
+            }
+            cloudModelRoute != null -> {
+                val (providerId, modelId) = cloudModelRoute
+                val providerName = dashboard.value.prefs.apiProfiles.firstOrNull { it.id == providerId }?.name ?: "云端服务商"
+                "$providerName · $modelId"
+            }
+            else -> dashboard.value.prefs.apiProfiles.firstOrNull { it.id == profileId }?.name ?: "已更新"
+        }
+        showToast("已将「${scenario.displayName}」路由至 $displayLabel")
+    }
+
+    fun saveCustomProvider(
         id: String?,
         name: String,
         baseUrl: String,
-        modelName: String,
+        defaultModel: String,
+        models: List<String>,
+        visionModels: Set<String>,
+        providerType: String,
         rawApiKey: String,
-        enableThinking: Boolean,
-        supportsVision: Boolean,
         applyToAllScenarios: Boolean = false
     ) {
-        if (name.isBlank() || baseUrl.isBlank() || modelName.isBlank()) {
-            showToast("请完整填写方案名称、Base URL 和模型 ID", isWarning = true)
+        val cleanName = name.trim()
+        val cleanUrl = baseUrl.trim()
+        val normalizedModels = buildList {
+            if (defaultModel.isNotBlank()) add(defaultModel.trim())
+            models.forEach { m ->
+                val clean = m.trim()
+                if (clean.isNotBlank() && clean !in this) add(clean)
+            }
+        }
+        if (cleanName.isBlank() || cleanUrl.isBlank() || normalizedModels.isEmpty()) {
+            showToast("请完整填写服务商名称、Base URL 和至少一个模型 ID", isWarning = true)
+            return
+        }
+        if (!com.example.ai.OpenAiCompatibleClient.isSafeHttpBaseUrl(cleanUrl)) {
+            showToast("Base URL 必须以 http:// 或 https:// 开头", isWarning = true)
             return
         }
         viewModelScope.launch {
             val finalId = id ?: "custom_${UUID.randomUUID().toString().take(8)}"
+            val primaryModel = normalizedModels.first()
+            val resolvedVision = visionModels.filter { it in normalizedModels }.toMutableSet().apply {
+                normalizedModels.forEach { m -> if (ApiProfile.inferModelSupportsVision(m)) add(m) }
+            }
+            val existingSource = dashboard.value.prefs.apiProfiles.firstOrNull { it.id == finalId }?.sourceTag
+                ?: ApiProfile.SOURCE_LOCAL
             val profile = ApiProfile(
                 id = finalId,
-                name = name.trim(),
+                name = cleanName,
                 engineType = com.example.ai.AiEngineType.CUSTOM_CLOUD_API,
-                baseUrl = baseUrl.trim(),
-                modelName = modelName.trim(),
-                enableThinking = enableThinking,
-                supportsVision = supportsVision,
+                baseUrl = cleanUrl,
+                modelName = primaryModel,
+                models = normalizedModels,
+                visionModels = resolvedVision,
+                providerType = providerType.ifBlank { com.example.ai.ApilotInteropCodec.inferProviderType(cleanUrl, cleanName) },
+                sourceTag = existingSource,
+                supportsVision = resolvedVision.isNotEmpty(),
                 isBuiltIn = false
             )
             secureStore.saveCustomProfile(profile, rawApiKey.takeIf { it.isNotBlank() })
             if (applyToAllScenarios) {
-                secureStore.setAllScenariosRouting(finalId, includeVision = supportsVision)
-                showToast("已保存「${profile.name}」并设为默认 AI 引擎")
+                val primaryRoute = ApiProfile.cloudModelRouteId(finalId, primaryModel)
+                secureStore.setScenarioRouting(AiScenario.ADVISOR, primaryRoute)
+                secureStore.setScenarioRouting(AiScenario.BATCH_PARSE, primaryRoute)
+                secureStore.setScenarioRouting(AiScenario.AUTO_NOTIFY, primaryRoute)
+                val firstVisionModel = normalizedModels.firstOrNull { it in resolvedVision }
+                if (firstVisionModel != null) {
+                    secureStore.setScenarioRouting(
+                        AiScenario.RECEIPT_OCR,
+                        ApiProfile.cloudModelRouteId(finalId, firstVisionModel)
+                    )
+                }
+                showToast("已保存「${profile.name}」（${normalizedModels.size} 个模型）并设为默认 AI 引擎")
             } else {
-                showToast("已保存云端 API 方案「${profile.name}」（密钥已本地加密）")
+                showToast("已保存云端服务商「${profile.name}」（共挂载 ${normalizedModels.size} 个模型，密钥已加密）")
             }
         }
     }
 
+    fun setProfileDefaultModel(profileId: String, modelId: String) = viewModelScope.launch {
+        secureStore.setProfileDefaultModel(profileId, modelId)
+        showToast("已切换默认模型为 $modelId")
+    }
+
+    suspend fun fetchProviderModels(
+        baseUrl: String,
+        rawApiKey: String,
+        existingProfileId: String? = null
+    ): Result<List<String>> = aiRepo.fetchProviderModels(baseUrl, rawApiKey, existingProfileId)
+
+    fun encodeApilotExportJson(selectedIds: List<String>, includeApiKeys: Boolean): String {
+        val idSet = selectedIds.toSet()
+        val chosen = dashboard.value.prefs.apiProfiles.filter { it.id in idSet }
+        if (chosen.isEmpty()) return ""
+        return com.example.ai.ApilotInteropCodec.encodeToV2Json(
+            profiles = chosen,
+            decryptKey = { enc -> secureStore.decryptSecret(enc) },
+            includeApiKeys = includeApiKeys,
+            sourcePackage = getApplication<Application>().packageName
+        )
+    }
+
+    fun stageApilotImportFromIntent(
+        intent: android.content.Intent?,
+        sourceLabel: String,
+        defaultSourceTag: String
+    ) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                com.example.ai.ApilotAndroidBridge.extractProfilesFromIntent(
+                    context = getApplication(),
+                    intent = intent,
+                    defaultSourceTag = defaultSourceTag
+                )
+            }
+            res.onSuccess { list ->
+                _pendingApilotImport.value = com.example.ai.PendingApilotImport(
+                    sourceLabel = sourceLabel,
+                    profiles = list
+                )
+            }.onFailure { err ->
+                showToast(err.message ?: "无法解析 Apilot 返回数据", isWarning = true)
+            }
+        }
+    }
+
+    fun stageApilotImportFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                com.example.ai.ApilotAndroidBridge.readBoundedUtf8FromUri(getApplication(), uri)
+                    .fold(
+                        onSuccess = { json -> com.example.ai.ApilotInteropCodec.decodeIncomingJson(json, ApiProfile.SOURCE_APILOT_JSON) },
+                        onFailure = { Result.failure(it) }
+                    )
+            }
+            res.onSuccess { list ->
+                _pendingApilotImport.value = com.example.ai.PendingApilotImport(
+                    sourceLabel = "Apilot JSON 文件",
+                    profiles = list
+                )
+            }.onFailure { err ->
+                showToast(err.message ?: "读取 Apilot 配置文件失败", isWarning = true)
+            }
+        }
+    }
+
+    fun stageApilotImportFromJson(rawJson: String, sourceLabel: String = "剪贴板 / JSON 粘贴") {
+        val res = com.example.ai.ApilotInteropCodec.decodeIncomingJson(rawJson, ApiProfile.SOURCE_APILOT_JSON)
+        res.onSuccess { list ->
+            _pendingApilotImport.value = com.example.ai.PendingApilotImport(
+                sourceLabel = sourceLabel,
+                profiles = list
+            )
+        }.onFailure { err ->
+            showToast(err.message ?: "JSON 解析失败", isWarning = true)
+        }
+    }
+
+    fun confirmPendingApilotImport(
+        reviewed: List<com.example.ai.ApilotTransferProfile>,
+        mergeByBaseUrl: Boolean
+    ) {
+        viewModelScope.launch {
+            val (added, updated) = secureStore.importApilotProfiles(reviewed, mergeByBaseUrl)
+            _pendingApilotImport.value = null
+            when {
+                added > 0 && updated > 0 -> showToast("已导入 $added 个新服务商，并合并更新 $updated 个服务商的模型列表")
+                added > 0 -> showToast("已从 Apilot 成功导入 $added 个云端服务商（密钥已本地加密）")
+                updated > 0 -> showToast("已合并更新 $updated 个现有服务商的模型与配置")
+                else -> showToast("未选择需要导入的服务商", isWarning = true)
+            }
+        }
+    }
+
+    fun dismissPendingApilotImport() {
+        _pendingApilotImport.value = null
+    }
+
     fun deleteCustomApiProfile(profileId: String) = viewModelScope.launch {
         secureStore.deleteCustomProfile(profileId)
-        showToast("已删除该 API 方案")
+        showToast("已删除该云端服务商")
     }
 
     fun testApiProfile(profile: ApiProfile) {
@@ -1336,12 +1632,20 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _aiState.update { it.copy(messages = emptyList(), isAdvisorStreaming = false, advisorError = null) }
     }
 
-    fun parseNaturalLanguage(text: String) {
+    fun parseNaturalLanguage(text: String, forceAi: Boolean = false) {
         if (text.isBlank()) return
         viewModelScope.launch {
             _aiState.update { it.copy(isParsing = true, parseError = null) }
             try {
-                val res = aiRepo.parseNaturalLanguageBatch(text, dashboard.value.prefs)
+                val res = aiRepo.parseNaturalLanguageBatch(text, dashboard.value.prefs, forceAi = forceAi)
+                if (!_quickEntryVisible.value && res.drafts.isNotEmpty()) {
+                    val savedCount = saveDraftsToReviewQueue(res.drafts, "AI 后台识别（${res.engineLabel.take(12)}）")
+                    _aiState.update { it.copy(isParsing = false, parseResult = null, parseError = null) }
+                    if (savedCount > 0) {
+                        showToast("后台识别已完成：$savedCount 笔账单已进入顶部待审队列，可一键通过")
+                    }
+                    return@launch
+                }
                 if (res.drafts.isEmpty()) {
                     _aiState.update {
                         it.copy(isParsing = false, parseResult = res, parseError = "未识别到明确金额，试试写明数字如「午饭38元，地铁4块」")
@@ -1359,13 +1663,61 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun parseReceiptUri(uri: Uri, captionHint: String = "") {
+    fun parseReceiptUri(uri: Uri, captionHint: String = "", forceAi: Boolean = false) {
+        parseReceiptUris(listOf(uri), captionHint, forceAi)
+    }
+
+    fun parseReceiptUris(uris: List<Uri>, captionHint: String = "", forceAi: Boolean = false) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
             _aiState.update { it.copy(isParsing = true, parseError = null) }
             try {
-                val bitmap = withContext(Dispatchers.IO) { decodeBitmapFromUri(uri) }
-                val res = aiRepo.parseReceiptImage(bitmap, captionHint, dashboard.value.prefs)
-                _aiState.update { it.copy(isParsing = false, parseResult = res, parseError = null) }
+                val startMs = System.currentTimeMillis()
+                val allDrafts = mutableListOf<ParsedTransactionDraft>()
+                var lastEngineLabel = ""
+                var lastBanner: String? = null
+                var anyRuleFirst = false
+                val rawSources = mutableListOf<String>()
+
+                for (uri in uris) {
+                    val bitmap = withContext(Dispatchers.IO) { decodeBitmapFromUri(uri) }
+                    val res = try {
+                        aiRepo.parseReceiptImage(bitmap, captionHint, dashboard.value.prefs, forceAi = forceAi)
+                    } finally {
+                        runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+                    }
+                    allDrafts.addAll(res.drafts)
+                    if (res.engineLabel.isNotBlank()) lastEngineLabel = res.engineLabel
+                    if (!res.infoBanner.isNullOrBlank()) lastBanner = res.infoBanner
+                    if (res.usedRuleFirst) anyRuleFirst = true
+                    if (res.rawSourceText.isNotBlank()) rawSources.add(res.rawSourceText)
+                }
+
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                val merged = AiParseResult(
+                    drafts = allDrafts,
+                    engineLabel = if (uris.size > 1) "$lastEngineLabel · 共${uris.size}张" else lastEngineLabel,
+                    infoBanner = lastBanner,
+                    usedRuleFirst = anyRuleFirst,
+                    elapsedMs = elapsed,
+                    rawSourceText = rawSources.joinToString("\n")
+                )
+
+                if (!_quickEntryVisible.value && merged.drafts.isNotEmpty()) {
+                    val savedCount = saveDraftsToReviewQueue(merged.drafts, "后台批量识图")
+                    _aiState.update { it.copy(isParsing = false, parseResult = null, parseError = null) }
+                    if (savedCount > 0) {
+                        showToast("后台小票识图已完成：$savedCount 笔已加入顶部待审队列")
+                    }
+                    return@launch
+                }
+                if (merged.drafts.isEmpty()) {
+                    _aiState.update {
+                        it.copy(isParsing = false, parseResult = merged, parseError = "未在所选图片中识别出明确实付金额，可点「改用 AI 重析」或更换清晰截图")
+                    }
+                } else {
+                    _aiState.update { it.copy(isParsing = false, parseResult = merged, parseError = null) }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1376,7 +1728,97 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updateParsedDraft(updated: ParsedTransactionDraft) {
+    /**
+     * Non-blocking concurrent background queue: does NOT close the sheet or block the user,
+     * allowing rapid submission of 2nd, 3rd, Nth text or receipt batches back-to-back!
+     */
+    fun enqueueBackgroundParseText(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        val nextRunning = _backgroundParseRunningCount.value + 1
+        showToast("已加入后台队列（当前 $nextRunning 项并行处理中，可继续追加）")
+        viewModelScope.launch {
+            _backgroundParseRunningCount.update { it + 1 }
+            try {
+                val res = aiRepo.parseNaturalLanguageBatch(clean, dashboard.value.prefs, forceAi = false)
+                val savedCount = saveDraftsToReviewQueue(res.drafts, "AI 后台识别")
+                if (savedCount > 0) {
+                    showToast("后台识别完成：$savedCount 笔账单已入首页待审区，可一键通过")
+                } else {
+                    showToast("后台识别未发现明确金额，可重新输入", isWarning = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast("后台识别失败：${e.localizedMessage ?: "并发队列繁忙"}", isWarning = true)
+            } finally {
+                _backgroundParseRunningCount.update { (it - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
+    fun enqueueBackgroundParseReceipts(uris: List<Uri>, captionHint: String = "") {
+        if (uris.isEmpty()) return
+        val count = uris.size
+        val nextRunning = _backgroundParseRunningCount.value + 1
+        showToast("已将 $count 张小票加入后台队列（当前 $nextRunning 项并行中，可继续追加）")
+        viewModelScope.launch {
+            _backgroundParseRunningCount.update { it + 1 }
+            try {
+                val allDrafts = mutableListOf<ParsedTransactionDraft>()
+                for (uri in uris) {
+                    val bitmap = withContext(Dispatchers.IO) { decodeBitmapFromUri(uri) }
+                    val res = try {
+                        aiRepo.parseReceiptImage(bitmap, captionHint, dashboard.value.prefs, forceAi = false)
+                    } finally {
+                        runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+                    }
+                    allDrafts.addAll(res.drafts)
+                }
+                val savedCount = saveDraftsToReviewQueue(allDrafts, "AI 后台识图")
+                if (savedCount > 0) {
+                    showToast("后台识图完成：$savedCount 笔明细已入首页待审区")
+                } else {
+                    showToast("小票后台识图未检测到有效金额", isWarning = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showToast("后台识图失败：${e.localizedMessage ?: "请检查视觉模型"}", isWarning = true)
+            } finally {
+                _backgroundParseRunningCount.update { (it - 1).coerceAtLeast(0) }
+            }
+        }
+    }
+
+    private suspend fun saveDraftsToReviewQueue(
+        drafts: List<ParsedTransactionDraft>,
+        sourceLabel: String
+    ): Int {
+        var count = 0
+        drafts.filter { it.amount > 0.0 }.forEach { draft ->
+            val cur = FinanceCatalog.findCurrency(draft.currencyCode)
+            val entity = PendingAutoRecordEntity(
+                sourceApp = sourceLabel,
+                accountHint = draft.accountHint.ifBlank { "不记账户" },
+                merchant = draft.note.ifBlank { FinanceCatalog.findCategory(draft.categoryId).name },
+                amount = MoneyMath.roundCents(draft.amount * cur.defaultRateToCny),
+                type = if (draft.type == "INCOME") "INCOME" else "EXPENSE",
+                categoryId = draft.categoryId,
+                rawText = draft.note,
+                createdAt = System.currentTimeMillis()
+            )
+            val insertedId = financeRepo.enqueuePendingAutoRecord(entity)
+            if (count == 0) {
+                NotificationHelper.showConfirmationNotification(getApplication(), entity.copy(id = insertedId))
+            }
+            count++
+        }
+        return count
+    }
+
+    fun updateParsedDraft(updated: ParsedTransactionDraft, userCorrected: Boolean = false) {
+        val currentResult = _aiState.value.parseResult
         _aiState.update { ui ->
             val current = ui.parseResult ?: return@update ui
             ui.copy(
@@ -1384,6 +1826,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     drafts = current.drafts.map { if (it.id == updated.id) updated else it }
                 )
             )
+        }
+        if (userCorrected) {
+            val learnSource = updated.note.ifBlank { currentResult?.rawSourceText.orEmpty() }
+            if (learnSource.isNotBlank()) {
+                viewModelScope.launch {
+                    secureStore.recordLearnedCorrection(
+                        sourceText = learnSource,
+                        correctedType = updated.type,
+                        correctedCategoryId = updated.categoryId,
+                        correctedAccountHint = updated.accountHint,
+                        correctedTags = updated.tags
+                    )
+                    showToast("已记住你的分类与标签偏好，下次识别自动更准")
+                }
+            }
         }
     }
 

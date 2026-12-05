@@ -1,25 +1,25 @@
 package com.example.auto
 
-import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.os.Handler
-import android.os.Looper
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.sqrt
 
-enum class GestureTrigger(val title: String, val subtitle: String, val isSensor: Boolean) {
-    BACK_DOUBLE_TAP("背部双击", "轻敲手机背面两下触发（加速度计 + 陀螺仪防误触）", true),
-    BACK_TRIPLE_TAP("背部三击", "轻敲手机背面三下触发，与双击互不冲突", true),
-    TWO_FINGER_SWIPE_DOWN("双指下滑", "在任意主界面双指同时向下滑动", false),
-    TWO_FINGER_SWIPE_UP("双指上滑", "在任意主界面双指同时向上滑动", false),
-    STROKE_Z("手势画「Z」", "在手势画板一笔画出 Z 字", false),
-    STROKE_V("手势画「V」", "在手势画板一笔画出 V 字", false),
-    STROKE_O("手势画「O」", "在手势画板一笔画出圆圈 O", false)
+/**
+ * Pure touch & stroke gesture triggers (hardware back-tap intentionally removed to eliminate false triggers).
+ */
+enum class GestureTrigger(val title: String, val subtitle: String, val glyph: String) {
+    TWO_FINGER_SWIPE_DOWN("双指下滑", "主界面双指同时向下滑动（已锁定列表不冲突）", "↓↓"),
+    TWO_FINGER_SWIPE_UP("双指上滑", "主界面双指同时向上滑动（已锁定列表不冲突）", "↑↑"),
+    STROKE_Z("手势画「Z」", "在手势画板一笔画出 Z 字", "Z"),
+    STROKE_V("手势画「V」", "在手势画板一笔画出 V 字", "V"),
+    STROKE_O("手势画「O」", "在手势画板一笔画出圆圈 O", "O"),
+    STROKE_C("手势画「C」", "在手势画板一笔画出弧线 C", "C"),
+    STROKE_M("手势画「M」", "在手势画板一笔画出双峰 M", "M"),
+    STROKE_S("手势画「S」", "在手势画板一笔画出曲线 S", "S");
+
+    val isStroke: Boolean
+        get() = this != TWO_FINGER_SWIPE_DOWN && this != TWO_FINGER_SWIPE_UP
 }
 
 enum class GestureAction(val label: String, val shortLabel: String) {
@@ -27,8 +27,12 @@ enum class GestureAction(val label: String, val shortLabel: String) {
     QUICK_MANUAL("极速手写记账", "极速记账"),
     AI_SINGLE_CLIPBOARD("剪贴板 / 一句话速记", "智能速记"),
     AI_BATCH("一段话批量整理", "批量整理"),
+    BACKGROUND_CLIPBOARD_PARSE("后台识别剪贴板（入待审队列）", "后台识别"),
     RECEIPT_OCR("小票 / 截图识图", "小票识图"),
     TOGGLE_PRIVACY("切换金额隐私隐藏", "隐藏金额"),
+    OPEN_STATS("直达消费习惯统计", "消费统计"),
+    OPEN_SAVINGS("直达储蓄与资产账户", "存钱资产"),
+    OPEN_AUTO_REVIEW("查看待审核自动/AI 队列", "待审队列"),
     OPEN_AI_ADVISOR("呼出 AI 财务顾问", "AI 顾问");
 
     companion object {
@@ -37,193 +41,101 @@ enum class GestureAction(val label: String, val shortLabel: String) {
     }
 }
 
-enum class BackTapSensitivity(val label: String, val peakThreshold: Float, val gyroLimit: Float) {
-    LOW("低（防误触）", 4.6f, 1.4f),
-    MEDIUM("标准（推荐）", 3.2f, 2.0f),
-    HIGH("灵敏", 2.1f, 2.6f);
-
-    companion object {
-        fun fromKey(raw: String?): BackTapSensitivity =
-            entries.firstOrNull { it.name == raw } ?: MEDIUM
-    }
-}
-
+@Immutable
 data class CustomGestureConfig(
-    val backTapEnabled: Boolean = true,
     val screenGesturesEnabled: Boolean = true,
-    val backTapSensitivity: BackTapSensitivity = BackTapSensitivity.MEDIUM,
-    val backDoubleTapAction: GestureAction = GestureAction.QUICK_MANUAL,
-    val backTripleTapAction: GestureAction = GestureAction.AI_SINGLE_CLIPBOARD,
     val twoFingerDownAction: GestureAction = GestureAction.AI_BATCH,
     val twoFingerUpAction: GestureAction = GestureAction.TOGGLE_PRIVACY,
     val strokeZAction: GestureAction = GestureAction.AI_BATCH,
     val strokeVAction: GestureAction = GestureAction.QUICK_MANUAL,
-    val strokeOAction: GestureAction = GestureAction.TOGGLE_PRIVACY
+    val strokeOAction: GestureAction = GestureAction.TOGGLE_PRIVACY,
+    val strokeCAction: GestureAction = GestureAction.BACKGROUND_CLIPBOARD_PARSE,
+    val strokeMAction: GestureAction = GestureAction.OPEN_STATS,
+    val strokeSAction: GestureAction = GestureAction.OPEN_SAVINGS,
+    val smartBlockGamesAndVideo: Boolean = true,
+    val blockedAppPackages: Set<String> = emptySet()
 ) {
     fun actionFor(trigger: GestureTrigger): GestureAction = when (trigger) {
-        GestureTrigger.BACK_DOUBLE_TAP -> backDoubleTapAction
-        GestureTrigger.BACK_TRIPLE_TAP -> backTripleTapAction
         GestureTrigger.TWO_FINGER_SWIPE_DOWN -> twoFingerDownAction
         GestureTrigger.TWO_FINGER_SWIPE_UP -> twoFingerUpAction
         GestureTrigger.STROKE_Z -> strokeZAction
         GestureTrigger.STROKE_V -> strokeVAction
         GestureTrigger.STROKE_O -> strokeOAction
+        GestureTrigger.STROKE_C -> strokeCAction
+        GestureTrigger.STROKE_M -> strokeMAction
+        GestureTrigger.STROKE_S -> strokeSAction
     }
 }
 
+@Immutable
+data class ShieldedAppPreset(
+    val packageName: String,
+    val displayName: String,
+    val category: String // "GAME" or "VIDEO"
+)
+
 /**
- * Hardware Back-Tap Sensor Engine (Double-Tap & Triple-Tap):
- * - Uses TYPE_LINEAR_ACCELERATION (or high-pass filtered TYPE_ACCELEROMETER) focusing on Z-axis impulse.
- * - Cross-checks TYPE_GYROSCOPE angular rate to reject walking, shaking, or flipping motions.
- * - Uses a 340ms disambiguation timer to distinguish Double-Tap vs Triple-Tap cleanly.
+ * Smart Game & Video Anti-Interruption Shield.
+ * Zero `QUERY_ALL_PACKAGES` permission needed — maintains a curated catalog of major games & video apps
+ * plus user-defined custom blocked packages/app names.
  */
-class BackTapSensorDetector(
-    context: Context,
-    private val onDoubleTap: () -> Unit,
-    private val onTripleTap: () -> Unit
-) : SensorEventListener {
+object GestureAppShield {
 
-    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-    private val linearAccel = sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
-    private val rawAccel = if (linearAccel == null) sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER) else null
-    private val gyroscope = sensorManager?.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
-    private val mainHandler = Handler(Looper.getMainLooper())
+    val PRESET_APPS: List<ShieldedAppPreset> = listOf(
+        // Popular Mobile Games
+        ShieldedAppPreset("com.tencent.tmgp.sgame", "王者荣耀", "GAME"),
+        ShieldedAppPreset("com.tencent.tmgp.pubgmhd", "和平精英", "GAME"),
+        ShieldedAppPreset("com.miHoYo.Yuanshen", "原神", "GAME"),
+        ShieldedAppPreset("com.miHoYo.hkrpg", "崩坏：星穹铁道", "GAME"),
+        ShieldedAppPreset("com.miHoYo.Nap", "绝区零", "GAME"),
+        ShieldedAppPreset("com.tencent.lolm", "英雄联盟手游", "GAME"),
+        ShieldedAppPreset("com.tencent.jkchess", "金铲铲之战", "GAME"),
+        ShieldedAppPreset("com.netease.party", "蛋仔派对", "GAME"),
+        ShieldedAppPreset("com.kurogame.mingchao", "鸣潮", "GAME"),
+        ShieldedAppPreset("com.tencent.tmgp.cf", "穿越火线手游", "GAME"),
+        ShieldedAppPreset("com.hypergryph.arknights", "明日方舟", "GAME"),
+        ShieldedAppPreset("com.tencent.tmgp.cod", "使命召唤手游", "GAME"),
+        // Popular Video & Streaming Apps
+        ShieldedAppPreset("com.ss.android.ugc.aweme", "抖音", "VIDEO"),
+        ShieldedAppPreset("com.smile.gifmaker", "快手", "VIDEO"),
+        ShieldedAppPreset("tv.danmaku.bili", "哔哩哔哩", "VIDEO"),
+        ShieldedAppPreset("com.qiyi.video", "爱奇艺", "VIDEO"),
+        ShieldedAppPreset("com.tencent.qqlive", "腾讯视频", "VIDEO"),
+        ShieldedAppPreset("com.youku.phone", "优酷视频", "VIDEO"),
+        ShieldedAppPreset("com.hunantv.imgo.activity", "芒果TV", "VIDEO"),
+        ShieldedAppPreset("com.google.android.youtube", "YouTube", "VIDEO"),
+        ShieldedAppPreset("com.netflix.mediaclient", "Netflix", "VIDEO"),
+        ShieldedAppPreset("com.xingin.xhs", "小红书", "VIDEO")
+    )
 
-    @Volatile
-    var sensitivity: BackTapSensitivity = BackTapSensitivity.MEDIUM
+    private val SMART_GAME_VIDEO_KEYWORDS = listOf(
+        "tmgp", "mihoyo", "game", "pubg", "lolm", "arknights", "genshin",
+        "video", "qqlive", "qiyi", "youku", "bili", "aweme", "gifmaker", "youtube", "netflix", "hunantv"
+    )
 
-    @Volatile
-    var tripleTapEnabled: Boolean = true
-
-    val hasHardwareSensor: Boolean
-        get() = linearAccel != null || rawAccel != null
-
-    private var isStarted = false
-    private var gravityInitialized = false
-    private val gravity = FloatArray(3)
-    private var lastGyroMag = 0f
-    private var lastTapMs = 0L
-    private var tapCount = 0
-    private var lastFiredMs = 0L
-    private var pendingDoubleTapRunnable: Runnable? = null
-
-    fun start() {
-        val manager = sensorManager ?: return
-        if (isStarted) return
-        val accelSensor = linearAccel ?: rawAccel ?: return
-        gravityInitialized = false
-        tapCount = 0
-        runCatching {
-            manager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME)
-            gyroscope?.let { manager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME) }
-            isStarted = true
+    fun isPackageBlocked(packageName: String?, config: CustomGestureConfig): Boolean {
+        val pkg = packageName?.trim().orEmpty()
+        if (pkg.isBlank()) return false
+        if (config.blockedAppPackages.any { it.equals(pkg, ignoreCase = true) }) {
+            return true
         }
+        if (!config.smartBlockGamesAndVideo) return false
+        if (PRESET_APPS.any { it.packageName.equals(pkg, ignoreCase = true) }) {
+            return true
+        }
+        val lower = pkg.lowercase()
+        return SMART_GAME_VIDEO_KEYWORDS.any { lower.contains(it) }
     }
 
-    fun stop() {
-        if (!isStarted) return
-        runCatching { sensorManager?.unregisterListener(this) }
-        pendingDoubleTapRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingDoubleTapRunnable = null
-        tapCount = 0
-        gravityInitialized = false
-        isStarted = false
+    fun displayNameForPackage(packageName: String): String {
+        return PRESET_APPS.firstOrNull { it.packageName.equals(packageName, ignoreCase = true) }?.displayName
+            ?: packageName
     }
-
-    override fun onSensorChanged(event: SensorEvent?) {
-        val e = event ?: return
-        val values = e.values ?: return
-        if (values.size < 3) return
-        when (e.sensor.type) {
-            Sensor.TYPE_GYROSCOPE -> {
-                val gx = values[0]
-                val gy = values[1]
-                val gz = values[2]
-                lastGyroMag = sqrt(gx * gx + gy * gy + gz * gz)
-            }
-            Sensor.TYPE_LINEAR_ACCELERATION -> {
-                processLinearImpulse(values[0], values[1], values[2])
-            }
-            Sensor.TYPE_ACCELEROMETER -> {
-                if (!gravityInitialized) {
-                    gravity[0] = values[0]
-                    gravity[1] = values[1]
-                    gravity[2] = values[2]
-                    gravityInitialized = true
-                    return
-                }
-                // High-pass filter to isolate sudden tap impulse from gravity
-                val alpha = 0.82f
-                gravity[0] = alpha * gravity[0] + (1f - alpha) * values[0]
-                gravity[1] = alpha * gravity[1] + (1f - alpha) * values[1]
-                gravity[2] = alpha * gravity[2] + (1f - alpha) * values[2]
-                val lx = values[0] - gravity[0]
-                val ly = values[1] - gravity[1]
-                val lz = values[2] - gravity[2]
-                processLinearImpulse(lx, ly, lz)
-            }
-        }
-    }
-
-    private fun processLinearImpulse(lx: Float, ly: Float, lz: Float) {
-        val now = System.currentTimeMillis()
-        // Reject cooldown right after a fired event
-        if (now - lastFiredMs < 950L) return
-        // Reject heavy rotation / shaking via gyroscope gate
-        if (lastGyroMag > sensitivity.gyroLimit) return
-
-        val zImpulse = abs(lz)
-        val lateral = hypot(lx.toDouble(), ly.toDouble()).toFloat()
-        // Back tap produces a crisp dominant Z-axis knock (Z significantly stronger than X/Y shake)
-        if (zImpulse < sensitivity.peakThreshold || zImpulse < lateral * 1.15f) return
-
-        val dt = now - lastTapMs
-        if (dt < 130L) {
-            // Debounce ringing oscillations from a single knock
-            return
-        }
-
-        if (dt > 540L) {
-            tapCount = 1
-        } else {
-            tapCount += 1
-        }
-        lastTapMs = now
-
-        when (tapCount) {
-            2 -> {
-                pendingDoubleTapRunnable?.let { mainHandler.removeCallbacks(it) }
-                if (!tripleTapEnabled) {
-                    tapCount = 0
-                    lastFiredMs = now
-                    mainHandler.post { onDoubleTap() }
-                } else {
-                    val runnable = Runnable {
-                        if (tapCount == 2) {
-                            tapCount = 0
-                            lastFiredMs = System.currentTimeMillis()
-                            onDoubleTap()
-                        }
-                    }
-                    pendingDoubleTapRunnable = runnable
-                    mainHandler.postDelayed(runnable, 340L)
-                }
-            }
-            3 -> {
-                pendingDoubleTapRunnable?.let { mainHandler.removeCallbacks(it) }
-                pendingDoubleTapRunnable = null
-                tapCount = 0
-                lastFiredMs = now
-                mainHandler.post { onTripleTap() }
-            }
-        }
-    }
-
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 }
 
 /**
- * Geometric stroke classifier for custom screen-drawn gestures ('Z', 'V', 'O').
+ * Geometric single-stroke classifier for 6 custom screen-drawn gestures:
+ * 'O', 'M', 'V', 'C', 'Z', 'S'.
  * Zero ML dependency, instantaneous deterministic recognition.
  */
 object ScreenStrokeRecognizer {
@@ -236,40 +148,104 @@ object ScreenStrokeRecognizer {
         val maxY = points.maxOf { it.y }
         val width = (maxX - minX).coerceAtLeast(1f)
         val height = (maxY - minY).coerceAtLeast(1f)
-        if (hypot(width.toDouble(), height.toDouble()) < 90.0) return null
+        val diag = hypot(width.toDouble(), height.toDouble())
+        if (diag < 85.0) return null
 
         val start = points.first()
         val end = points.last()
         val startToEnd = hypot((end.x - start.x).toDouble(), (end.y - start.y).toDouble())
-        val diag = hypot(width.toDouble(), height.toDouble())
+        val totalPathLen = points.zipWithNext { a, b ->
+            hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble())
+        }.sum()
 
-        // 1. Check closed loop 'O': start and end are close relative to bounding box diagonal
-        val totalPathLen = points.zipWithNext { a, b -> hypot((b.x - a.x).toDouble(), (b.y - a.y).toDouble()) }.sum()
-        if (startToEnd < diag * 0.42 && totalPathLen > diag * 2.1) {
+        // 1. Closed loop 'O'
+        if (startToEnd < diag * 0.40 && totalPathLen > diag * 2.05) {
             return GestureTrigger.STROKE_O
         }
 
-        // 2. Check 'V': goes down-right to a lowest vertex in middle, then goes up-right
+        val n = points.size
+
+        // 2. Double-peak 'M': bottom-left -> peak1 -> middle valley -> peak2 -> bottom-right
+        if (
+            (start.y - minY) > height * 0.45f &&
+            (end.y - minY) > height * 0.45f &&
+            (end.x - start.x) > width * 0.38f
+        ) {
+            val firstRange = (n / 10)..(n * 45 / 100)
+            val secondRange = (n * 55 / 100)..(n * 92 / 100)
+            val peak1Idx = firstRange.minByOrNull { points[it].y } ?: -1
+            val peak2Idx = secondRange.minByOrNull { points[it].y } ?: -1
+            if (peak1Idx in firstRange && peak2Idx in secondRange && peak2Idx > peak1Idx + 1) {
+                val valleyIdx = (peak1Idx..peak2Idx).maxByOrNull { points[it].y } ?: -1
+                if (valleyIdx in (peak1Idx + 1) until peak2Idx) {
+                    val peak1Y = points[peak1Idx].y
+                    val peak2Y = points[peak2Idx].y
+                    val valleyY = points[valleyIdx].y
+                    val peaksHigh = (peak1Y - minY) < height * 0.35f && (peak2Y - minY) < height * 0.35f
+                    val valleyDeep = (valleyY - maxOf(peak1Y, peak2Y)) > height * 0.25f
+                    if (peaksHigh && valleyDeep) {
+                        return GestureTrigger.STROKE_M
+                    }
+                }
+            }
+        }
+
+        // 3. 'V': top-left -> lowest middle vertex -> top-right
         val bottomIdx = points.indices.maxByOrNull { points[it].y } ?: 0
-        if (bottomIdx in (points.size / 5)..(points.size * 4 / 5)) {
+        if (bottomIdx in (n / 5)..(n * 4 / 5)) {
             val bottom = points[bottomIdx]
-            val dropsLeft = (bottom.y - start.y) > height * 0.55f
-            val risesRight = (bottom.y - end.y) > height * 0.55f
-            val movesRight = (end.x - start.x) > width * 0.28f
+            val dropsLeft = (bottom.y - start.y) > height * 0.50f
+            val risesRight = (bottom.y - end.y) > height * 0.50f
+            val movesRight = (end.x - start.x) > width * 0.25f
             if (dropsLeft && risesRight && movesRight) {
                 return GestureTrigger.STROKE_V
             }
         }
 
-        // 3. Check 'Z': 3 directional segments -> Right, Down-Left, Right
-        val third = points.size / 3
+        // 4. 'C': open left-curving arc from top-right -> mid-left -> bottom-right
+        val leftIdx = points.indices.minByOrNull { points[it].x } ?: 0
+        if (leftIdx in (n / 5)..(n * 4 / 5) && startToEnd > diag * 0.40) {
+            val leftPt = points[leftIdx]
+            val startsRight = (start.x - leftPt.x) > width * 0.42f
+            val endsRight = (end.x - leftPt.x) > width * 0.42f
+            val descends = (end.y - start.y) > height * 0.45f
+            val middleLeftY = (leftPt.y - minY) in (height * 0.15f)..(height * 0.85f)
+            // Make sure it does not swing back far right in the middle (which would be 'S')
+            val midRightX = (leftIdx..((n * 85 / 100).coerceAtLeast(leftIdx))).maxOf { points[it].x }
+            val monotonicReturn = (midRightX - end.x) < width * 0.22f
+            if (startsRight && endsRight && descends && middleLeftY && monotonicReturn) {
+                return GestureTrigger.STROKE_C
+            }
+        }
+
+        // 5. 'Z': 3 directional segments -> Right, Down-Left, Right
+        val third = n / 3
         val p1 = points[third.coerceIn(1, points.lastIndex)]
         val p2 = points[(third * 2).coerceIn(1, points.lastIndex)]
-        val seg1Right = (p1.x - start.x) > width * 0.35f
-        val seg2DownLeft = (p2.x - p1.x) < -width * 0.25f && (p2.y - p1.y) > height * 0.35f
-        val seg3Right = (end.x - p2.x) > width * 0.35f
+        val seg1Right = (p1.x - start.x) > width * 0.30f
+        val seg2DownLeft = (p2.x - p1.x) < -width * 0.25f && (p2.y - p1.y) > height * 0.32f
+        val seg3Right = (end.x - p2.x) > width * 0.30f
         if (seg1Right && seg2DownLeft && seg3Right) {
             return GestureTrigger.STROKE_Z
+        }
+
+        // 6. 'S': top-right -> upper-left curve -> lower-right curve -> bottom-left
+        if ((end.y - start.y) > height * 0.45f) {
+            val upperEnd = (n * 55 / 100).coerceIn(2, points.lastIndex)
+            val lowerStart = (n * 42 / 100).coerceIn(1, points.lastIndex - 1)
+            val upperLeftIdx = (1..upperEnd).minByOrNull { points[it].x } ?: 1
+            val lowerRightIdx = (lowerStart until points.lastIndex).maxByOrNull { points[it].x } ?: lowerStart
+            if (lowerRightIdx > upperLeftIdx) {
+                val upperLeft = points[upperLeftIdx]
+                val lowerRight = points[lowerRightIdx]
+                val curveLeftFirst = (start.x - upperLeft.x) > width * 0.24f
+                val swingRightMid = (lowerRight.x - upperLeft.x) > width * 0.36f &&
+                    (lowerRight.y - upperLeft.y) > height * 0.16f
+                val curveBackLeft = (lowerRight.x - end.x) > width * 0.24f
+                if (curveLeftFirst && swingRightMid && curveBackLeft) {
+                    return GestureTrigger.STROKE_S
+                }
+            }
         }
 
         return null

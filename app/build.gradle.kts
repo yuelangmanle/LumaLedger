@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.lumaledger.vxqkmz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 4
-    versionName = "2.2.0"
+    versionCode = 7
+    versionName = "2.5.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -124,6 +124,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.litertlm.android)
+  implementation(libs.mlkit.text.recognition.chinese)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)

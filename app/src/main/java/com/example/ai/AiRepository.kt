@@ -33,11 +33,13 @@ import java.util.UUID
 
 interface AiRepository {
     val localModelState: StateFlow<LocalModelRuntimeState>
+    val concurrencyStats: StateFlow<AiConcurrencyStats>
 
     fun loadLocalModel(path: String, displayName: String, useGpu: Boolean, expectVision: Boolean = false)
     fun unloadLocalModel()
 
     suspend fun testApiProfile(profile: ApiProfile): Result<Long>
+    suspend fun fetchProviderModels(baseUrl: String, rawApiKey: String, existingProfileId: String? = null): Result<List<String>>
 
     fun streamFinancialAdvice(
         userPrompt: String,
@@ -47,13 +49,15 @@ interface AiRepository {
 
     suspend fun parseNaturalLanguageBatch(
         text: String,
-        prefs: UserPreferencesState
+        prefs: UserPreferencesState,
+        forceAi: Boolean = false
     ): AiParseResult
 
     suspend fun parseReceiptImage(
         bitmap: Bitmap,
         captionHint: String,
-        prefs: UserPreferencesState
+        prefs: UserPreferencesState,
+        forceAi: Boolean = false
     ): AiParseResult
 }
 
@@ -83,37 +87,36 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 )
 
 /**
- * Unified AI Engine Router:
- * - BUILTIN_GEMINI: Real Firebase AI Logic (`Firebase.ai`), works without sign-in via App Check.
- *   Uses `gemini-3.5-flash-lite` (ThinkingLevel.MINIMAL) for ultra-fast 1-2s receipt/sentence parsing,
- *   and `gemini-4-hydrogen` (ThinkingLevel.LOW) for deep multi-turn financial advice with automatic failover.
- * - CUSTOM_CLOUD_API: User-configured OpenAI-compatible cloud providers with Keystore-encrypted keys.
- * - LOCAL_LITERT_LM: On-device LiteRT-LM model (`.litertlm`) with 0ms local Chinese NLP fallback.
+ * Unified v2.4.0 Hybrid AI Engine Router:
+ * 1. Rule-First + Personal Self-Learning Memory (~2ms instant extraction when unambiguous).
+ * 2. Built-in Google ML Kit On-Device Chinese OCR (~100ms, <15MB RAM, 100% offline receipt extraction).
+ * 3. Granular Per-Scenario Routing: specific Cloud API profiles, Built-in Gemini, or individual downloaded
+ *    LiteRT-LM models (`local_model::<id>`) with automatic on-demand model switching.
+ * 4. Post-AI Directional & Personal Memory Guard preventing small local LLMs from misclassifying
+ *    Chinese income expressions (e.g. "爸爸转了200块给我" -> INCOME).
  */
 class LumaAiRepository(
     private val secureStore: LocalSecureStore,
     private val localEngine: LiteRtLmEngineManager,
+    private val modelStore: LocalModelStoreManager? = null,
+    private val concurrencyController: AiConcurrencyController = AiConcurrencyController(),
     private val customCloudClient: OpenAiCompatibleClient = OpenAiCompatibleClient()
 ) : AiRepository {
 
     override val localModelState: StateFlow<LocalModelRuntimeState> = localEngine.state
+    override val concurrencyStats: StateFlow<AiConcurrencyStats> = concurrencyController.stats
 
     private val transactionItemSchema: Schema by lazy {
         Schema.obj(
             properties = mapOf(
-                "type" to Schema.enumeration(listOf("EXPENSE", "INCOME"), description = "交易类型：支出或收入"),
+                "type" to Schema.enumeration(listOf("EXPENSE", "INCOME"), description = "交易类型：EXPENSE(支出)或INCOME(收入)"),
                 "amount" to Schema.double(description = "交易金额（正数）"),
                 "currencyCode" to Schema.enumeration(
                     listOf("CNY", "USD", "JPY", "EUR", "HKD", "GBP"),
                     description = "币种代码"
                 ),
-                "categoryId" to Schema.enumeration(
-                    listOf(
-                        "food", "drink", "transport", "shopping", "housing", "entertainment",
-                        "travel", "medical", "study", "social", "other_exp",
-                        "salary", "bonus", "invest", "reimburse_in", "gift_in", "other_inc"
-                    ),
-                    description = "标准分类 ID"
+                "categoryId" to Schema.string(
+                    description = "分类ID，例如 food/drink/snacks/fruit/transport/daily/shopping/clothes/beauty/digital/housing/utilities/entertainment/sport/pet/medical/study/travel/social/other_exp/salary/bonus/part_time/allowance/gift_in/reimburse_in/invest/secondhand/other_inc 或自定义ID"
                 ),
                 "accountHint" to Schema.string(description = "支付渠道，如微信、支付宝、招商储蓄卡、信用卡、现金"),
                 "note" to Schema.string(description = "简洁商户名或用途说明"),
@@ -121,9 +124,13 @@ class LumaAiRepository(
                     listOf("NONE", "PENDING_REIMBURSE", "PENDING_AA"),
                     description = "报销或AA状态"
                 ),
-                "splitAmount" to Schema.double(description = "待报销或AA待收金额，无则为0")
+                "splitAmount" to Schema.double(description = "待报销或AA待收金额，无则为0"),
+                "tags" to Schema.array(
+                    items = Schema.string(description = "简洁中文标签，例如：吃饭、早餐、午餐、晚餐、外卖、奶茶、咖啡、通勤、打车、网购、出差、报销、聚餐"),
+                    description = "自动归类的场景标签列表（1-4个，如中午吃黄焖鸡 -> [\"吃饭\",\"午餐\"]）"
+                )
             ),
-            optionalProperties = listOf("accountHint", "reimburseStatus", "splitAmount")
+            optionalProperties = listOf("accountHint", "reimburseStatus", "splitAmount", "tags")
         )
     }
 
@@ -162,14 +169,12 @@ class LumaAiRepository(
             }
         )
 
-    // Lazy initialization prevents Firebase.ai evaluation before configureAppCheck() runs
     private val primaryAdvisorModel by lazy {
         createAdvisorModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
     }
     private val fallbackAdvisorModel by lazy {
         createAdvisorModel(FAST_MODEL_NAME, ThinkingLevel.MINIMAL)
     }
-    // Ultra-fast MINIMAL thinking parser eliminates the 15-25s wait on single-sentence & receipt extraction
     private val fastParserModel by lazy {
         createStructuredParserModel(FAST_MODEL_NAME, ThinkingLevel.MINIMAL)
     }
@@ -183,12 +188,12 @@ class LumaAiRepository(
     private fun buildChinaFriendlyGeminiError(e: Throwable? = null): IllegalStateException {
         if (!isFirebaseInitialized()) {
             return IllegalStateException(
-                "当前安装包未内置 Firebase 凭证，内置 Gemini 暂不可用。建议前往「我的 → AI 引擎中心」一键配置 DeepSeek / 通义千问 / 智谱 / Kimi 等国内直连模型，或导入 .litertlm 端侧离线模型。"
+                "当前安装包未内置 Firebase 凭证，内置 Gemini 暂不可用。建议前往「我的 → AI 引擎中心」一键配置 DeepSeek / 通义千问 / 智谱 / Kimi 等国内直连模型，或在「离线商店」下载端侧模型。"
             )
         }
         val detail = e?.message.orEmpty()
         return IllegalStateException(
-            "无法连接内置 Gemini（在中国大陆需境外网络，或服务暂时超时）。建议点击下方「AI 引擎中心」一键切换 DeepSeek / 通义千问 / 智谱 / Kimi 国内直连模型，或导入离线模型。" +
+            "无法连接内置 Gemini（在中国大陆需境外网络，或服务暂时超时）。建议点击下方「AI 引擎中心」一键切换 DeepSeek / 通义千问 / 智谱 / Kimi 国内直连模型，或切换本地极速模式。" +
                 if (detail.isNotBlank()) "\n(${detail.take(120)})" else ""
         )
     }
@@ -243,11 +248,13 @@ class LumaAiRepository(
                     return Result.failure(buildChinaFriendlyGeminiError())
                 }
                 try {
-                    val start = System.currentTimeMillis()
-                    withTimeout(15_000L) {
-                        fallbackAdvisorModel.generateContent("请仅回复：OK")
+                    concurrencyController.runCloudTask("gemini_ping") {
+                        val start = System.currentTimeMillis()
+                        withTimeout(15_000L) {
+                            fallbackAdvisorModel.generateContent("请仅回复：OK")
+                        }
+                        Result.success((System.currentTimeMillis() - start).coerceAtLeast(1L))
                     }
-                    Result.success((System.currentTimeMillis() - start).coerceAtLeast(1L))
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -261,17 +268,105 @@ class LumaAiRepository(
             }
             AiEngineType.CUSTOM_CLOUD_API -> {
                 val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
-                val res = customCloudClient.testConnectivity(profile.baseUrl, profile.modelName, apiKey)
-                res.onSuccess { latency -> secureStore.updateProfileLatency(profile.id, latency) }
-                res
+                concurrencyController.runCloudTask("custom_ping") {
+                    val res = customCloudClient.testConnectivity(profile.baseUrl, profile.modelName, apiKey)
+                    res.onSuccess { latency -> secureStore.updateProfileLatency(profile.id, latency) }
+                    res
+                }
             }
         }
     }
 
-    private fun resolveProfile(scenario: AiScenario, prefs: UserPreferencesState): ApiProfile {
+    override suspend fun fetchProviderModels(
+        baseUrl: String,
+        rawApiKey: String,
+        existingProfileId: String?
+    ): Result<List<String>> {
+        val effectiveKey = if (rawApiKey.isNotBlank()) {
+            rawApiKey.trim()
+        } else if (!existingProfileId.isNullOrBlank()) {
+            val stored = secureStore.getPreferencesOnce().apiProfiles.firstOrNull { it.id == existingProfileId }
+            if (stored != null) secureStore.decryptSecret(stored.encryptedApiKey) else ""
+        } else {
+            ""
+        }
+        return concurrencyController.runCloudTask("fetch_models") {
+            customCloudClient.fetchAvailableModels(baseUrl, effectiveKey)
+        }
+    }
+
+    private sealed interface ResolvedRoute {
+        data object MlKitOfflineOcr : ResolvedRoute
+        data class CloudProfile(val profile: ApiProfile) : ResolvedRoute
+        data class LocalModel(val specificModelId: String?) : ResolvedRoute
+    }
+
+    private fun resolveRoute(scenario: AiScenario, prefs: UserPreferencesState): ResolvedRoute {
         val targetId = prefs.routing.profileIdFor(scenario)
-        return prefs.apiProfiles.firstOrNull { it.id == targetId }
+        if (targetId == ApiProfile.MLKIT_OFFLINE_OCR_ID) {
+            return ResolvedRoute.MlKitOfflineOcr
+        }
+        val specificLocalId = ApiProfile.extractLocalModelId(targetId)
+        if (specificLocalId != null) {
+            return ResolvedRoute.LocalModel(specificModelId = specificLocalId)
+        }
+        if (targetId == ApiProfile.LOCAL_LLM_ID) {
+            return ResolvedRoute.LocalModel(specificModelId = null)
+        }
+        val cloudModelRoute = ApiProfile.extractCloudModelRoute(targetId)
+        if (cloudModelRoute != null) {
+            val (providerId, chosenModelId) = cloudModelRoute
+            val matchedProvider = prefs.apiProfiles.firstOrNull { it.id == providerId }
+            if (matchedProvider != null && matchedProvider.engineType == AiEngineType.CUSTOM_CLOUD_API) {
+                return ResolvedRoute.CloudProfile(
+                    matchedProvider.copy(
+                        modelName = chosenModelId,
+                        supportsVision = matchedProvider.modelSupportsVision(chosenModelId)
+                    )
+                )
+            }
+        }
+        val profile = prefs.apiProfiles.firstOrNull { it.id == targetId }
             ?: prefs.apiProfiles.first()
+        return if (profile.engineType == AiEngineType.LOCAL_LITERT_LM) {
+            ResolvedRoute.LocalModel(specificModelId = null)
+        } else {
+            ResolvedRoute.CloudProfile(profile)
+        }
+    }
+
+    /**
+     * Ensures the requested specific downloaded local model is loaded if a granular route
+     * (`local_model::<id>`) was chosen by the user.
+     */
+    private suspend fun ensureTargetLocalModelReady(
+        specificModelId: String?,
+        prefs: UserPreferencesState
+    ): Boolean {
+        if (specificModelId != null && modelStore != null) {
+            val record = modelStore.state.value.downloadedRecords[specificModelId]
+            val catalogItem = LocalModelStoreManager.CATALOG.firstOrNull { it.id == specificModelId }
+            if (record != null) {
+                val runnablePath = modelStore.resolveLoadableFilePath(record)
+                if (!runnablePath.isNullOrBlank()) {
+                    return localEngine.ensureSpecificModelLoaded(
+                        modelPath = runnablePath,
+                        displayName = catalogItem?.name ?: record.displayName,
+                        useGpu = prefs.localModelUseGpu,
+                        expectVision = catalogItem?.supportsVision ?: false
+                    )
+                }
+            }
+        }
+        return localEngine.isModelReady()
+    }
+
+    private fun buildCategoryIdGuide(): String {
+        val builtIn = "food(餐饮)/drink(咖啡奶茶)/snacks(零食)/fruit(水果)/transport(交通)/daily(日用)/shopping(购物)/clothes(服饰)/beauty(美妆)/digital(数码)/housing(居家)/utilities(水电通讯)/entertainment(娱乐)/sport(运动)/pet(宠物)/medical(医疗)/study(学习)/travel(旅行)/social(人情)/other_exp(其他) | 收入: salary(工资)/bonus(奖金)/part_time(兼职)/allowance(生活费)/gift_in(红包转账)/reimburse_in(报销退款)/invest(理财)/secondhand(闲置)/other_inc(其他收入)"
+        val custom = FinanceCatalog.allCategories.filter { it.isCustom }
+            .take(12)
+            .joinToString("/") { "${it.id}(${it.name})" }
+        return if (custom.isBlank()) builtIn else "$builtIn | 自定义: $custom"
     }
 
     override fun streamFinancialAdvice(
@@ -279,7 +374,7 @@ class LumaAiRepository(
         ledgerSummaryContext: String,
         prefs: UserPreferencesState
     ): Flow<AdvisorStreamEvent> = flow {
-        val profile = resolveProfile(AiScenario.ADVISOR, prefs)
+        val route = resolveRoute(AiScenario.ADVISOR, prefs)
         val systemPrompt = """
             你是「光羽记账」的私人财富顾问。语气克制、专业、清晰，不使用浮夸口号。
             请结合下方用户真实的账本数据，给出条理清晰、可落地的中文财务分析与优化建议。
@@ -287,31 +382,20 @@ class LumaAiRepository(
             $ledgerSummaryContext
         """.trimIndent()
 
-        when (profile.engineType) {
-            AiEngineType.CUSTOM_CLOUD_API -> {
-                val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
-                val label = "云端方案 · ${profile.name} (${profile.modelName})"
-                customCloudClient.streamChat(
-                    baseUrl = profile.baseUrl,
-                    modelName = profile.modelName,
-                    apiKey = apiKey,
-                    systemPrompt = systemPrompt,
-                    userPrompt = userPrompt
-                ).collect { delta ->
-                    emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
-                }
-                emit(AdvisorStreamEvent.Done(label, isPlaceholderSample = false))
-            }
-
-            AiEngineType.LOCAL_LITERT_LM -> {
-                if (localEngine.isModelReady()) {
+        when (route) {
+            is ResolvedRoute.LocalModel, ResolvedRoute.MlKitOfflineOcr -> {
+                val specificId = (route as? ResolvedRoute.LocalModel)?.specificModelId
+                val ready = ensureTargetLocalModelReady(specificId, prefs)
+                if (ready) {
                     val label = "端侧本地模型 · ${localEngine.state.value.modelDisplayName}"
-                    localEngine.generateStream("$systemPrompt\n\n用户问题：$userPrompt").collect { delta ->
+                    concurrencyController.guardLocalFlow("local_advisor") {
+                        localEngine.generateStream("$systemPrompt\n\n用户问题：$userPrompt")
+                    }.collect { delta ->
                         emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
                     }
                     emit(AdvisorStreamEvent.Done(label, isPlaceholderSample = false))
                 } else {
-                    val label = "本机离线统计分析（未导入 .litertlm）"
+                    val label = "本机离线统计分析（未加载本地模型）"
                     val offlineReport = buildOfflineMetricsSummary(userPrompt, ledgerSummaryContext)
                     offlineReport.chunked(22).forEach { chunk ->
                         emit(AdvisorStreamEvent.Chunk(chunk, label, isPlaceholderSample = false))
@@ -321,90 +405,145 @@ class LumaAiRepository(
                 }
             }
 
-            AiEngineType.BUILTIN_GEMINI -> {
-                if (!isFirebaseInitialized()) {
-                    throw buildChinaFriendlyGeminiError()
-                }
-                val fullPrompt = "$systemPrompt\n\n用户问题：$userPrompt"
-                val usedModel = try {
-                    runWithFallback(
-                        primary = primaryAdvisorModel,
-                        primaryName = PRIMARY_MODEL_NAME,
-                        fallback = fallbackAdvisorModel,
-                        fallbackName = FAST_MODEL_NAME,
-                        primaryTimeoutMs = PRIMARY_TIMEOUT_MS
-                    ) { model, modelName ->
-                        val label = "Gemini · $modelName"
-                        var receivedAny = false
-                        model.generateContentStream(fullPrompt).collect { chunk ->
-                            val delta = chunk.text
-                            if (!delta.isNullOrEmpty()) {
-                                receivedAny = true
-                                emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
-                            }
+            is ResolvedRoute.CloudProfile -> {
+                val profile = route.profile
+                when (profile.engineType) {
+                    AiEngineType.CUSTOM_CLOUD_API -> {
+                        val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
+                        val label = "云端方案 · ${profile.name} (${profile.modelName})"
+                        concurrencyController.guardCloudFlow("custom_advisor") {
+                            customCloudClient.streamChat(
+                                baseUrl = profile.baseUrl,
+                                modelName = profile.modelName,
+                                apiKey = apiKey,
+                                systemPrompt = systemPrompt,
+                                userPrompt = userPrompt
+                            )
+                        }.collect { delta ->
+                            emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
                         }
-                        if (!receivedAny) {
-                            throw IllegalStateException("Gemini 返回了空响应，请稍后重试。")
-                        }
-                        label
+                        emit(AdvisorStreamEvent.Done(label, isPlaceholderSample = false))
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    throw buildChinaFriendlyGeminiError(e)
+
+                    AiEngineType.BUILTIN_GEMINI -> {
+                        if (!isFirebaseInitialized()) {
+                            throw buildChinaFriendlyGeminiError()
+                        }
+                        val fullPrompt = "$systemPrompt\n\n用户问题：$userPrompt"
+                        val usedModel = try {
+                            concurrencyController.runCloudTask("gemini_advisor") {
+                                runWithFallback(
+                                    primary = primaryAdvisorModel,
+                                    primaryName = PRIMARY_MODEL_NAME,
+                                    fallback = fallbackAdvisorModel,
+                                    fallbackName = FAST_MODEL_NAME,
+                                    primaryTimeoutMs = PRIMARY_TIMEOUT_MS
+                                ) { model, modelName ->
+                                    val label = "Gemini · $modelName"
+                                    var receivedAny = false
+                                    model.generateContentStream(fullPrompt).collect { chunk ->
+                                        val delta = chunk.text
+                                        if (!delta.isNullOrEmpty()) {
+                                            receivedAny = true
+                                            emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
+                                        }
+                                    }
+                                    if (!receivedAny) {
+                                        throw IllegalStateException("Gemini 返回了空响应，请稍后重试。")
+                                    }
+                                    label
+                                }
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            throw buildChinaFriendlyGeminiError(e)
+                        }
+                        emit(AdvisorStreamEvent.Done(usedModel, isPlaceholderSample = false))
+                    }
+
+                    AiEngineType.LOCAL_LITERT_LM -> {
+                        val offlineReport = buildOfflineMetricsSummary(userPrompt, ledgerSummaryContext)
+                        emit(AdvisorStreamEvent.Chunk(offlineReport, "本机离线统计分析", isPlaceholderSample = false))
+                        emit(AdvisorStreamEvent.Done("本机离线统计分析", isPlaceholderSample = false))
+                    }
                 }
-                emit(AdvisorStreamEvent.Done(usedModel, isPlaceholderSample = false))
             }
         }
     }
 
     override suspend fun parseNaturalLanguageBatch(
         text: String,
-        prefs: UserPreferencesState
+        prefs: UserPreferencesState,
+        forceAi: Boolean
     ): AiParseResult {
-        val profile = resolveProfile(AiScenario.BATCH_PARSE, prefs)
-        val systemPrompt = """
-            你是中文财务记账整理器。将用户输入的一段自然语言拆解为全部支出和收入明细。
-            每个明细提取：type(EXPENSE/INCOME)、amount(数字)、currencyCode(CNY/USD/JPY/EUR/HKD/GBP)、
-            categoryId、accountHint(支付账户)、note(简明用途)、reimburseStatus、splitAmount。
-        """.trimIndent()
+        val startMs = System.currentTimeMillis()
+        val learnedRules = prefs.learnedRules
 
-        return when (profile.engineType) {
-            AiEngineType.CUSTOM_CLOUD_API -> {
-                val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
-                val raw = customCloudClient.completeJson(
-                    baseUrl = profile.baseUrl,
-                    modelName = profile.modelName,
-                    apiKey = apiKey,
-                    systemPrompt = "$systemPrompt 只返回合法 JSON 数组。",
-                    userPrompt = text
-                )
-                val parsed = parseJsonDraftArray(raw).ifEmpty { LocalNlpParser.parseBatchParagraph(text) }
-                AiParseResult(
-                    drafts = parsed,
-                    engineLabel = "云端方案 · ${profile.name}",
-                    requiresFirebaseNotice = false
+        // Stage 1: Rule-First + Personal Memory Fast Path (~1-3ms, zero AI latency when confident)
+        if (prefs.ruleFirstEnabled && !forceAi) {
+            val (ruleDrafts, confidence) = LocalNlpParser.parseBatchWithConfidence(text, learnedRules)
+            if (ruleDrafts.isNotEmpty() && confidence >= 0.85f) {
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                return AiParseResult(
+                    drafts = ruleDrafts,
+                    engineLabel = "极速规则引擎 · ${elapsed}ms",
+                    requiresFirebaseNotice = false,
+                    usedRuleFirst = true,
+                    elapsedMs = elapsed,
+                    rawSourceText = text
                 )
             }
+        }
 
-            AiEngineType.LOCAL_LITERT_LM -> {
-                if (localEngine.isModelReady()) {
-                    val compactLocalPrompt = """
-                        /no_think
-                        将以下中文记账文本提取为 JSON 数组。
-                        字段：type("EXPENSE"或"INCOME"), amount(正数), currencyCode("CNY"), categoryId(food/drink/transport/shopping/housing/entertainment/travel/medical/study/social/other_exp/salary/bonus/invest/reimburse_in/gift_in/other_inc), accountHint(如微信/支付宝/储蓄卡/信用卡), note(简短说明), reimburseStatus("NONE"/"PENDING_REIMBURSE"/"PENDING_AA"), splitAmount(数字)。
-                        示例输入：微信买瑞幸咖啡18元，打车32元可报销
-                        示例输出：[{"type":"EXPENSE","amount":18,"currencyCode":"CNY","categoryId":"drink","accountHint":"微信","note":"瑞幸咖啡","reimburseStatus":"NONE","splitAmount":0},{"type":"EXPENSE","amount":32,"currencyCode":"CNY","categoryId":"transport","accountHint":"","note":"打车","reimburseStatus":"PENDING_REIMBURSE","splitAmount":32}]
-                        实际输入：$text
-                        只输出 JSON 数组：
-                    """.trimIndent()
+        // Stage 2: Escalate to user-routed Cloud / Gemini / Specific Local LiteRT-LM model
+        val route = resolveRoute(AiScenario.BATCH_PARSE, prefs)
+        val fewShotHints = UserLearningEngine.buildFewShotPromptHints(text, learnedRules)
+        val catGuide = buildCategoryIdGuide()
+        val systemPrompt = buildString {
+            appendLine("你是中文财务记账整理器。将用户输入拆解为全部支出(EXPENSE)和收入(INCOME)明细。")
+            appendLine("特别注意方向：'X转了N给我/给我转N/收到/发工资/报销/退款/给生活费' 一定是 INCOME；'我转给X/花了/买了/吃了' 一定是 EXPENSE。")
+            appendLine("可用 categoryId：$catGuide")
+            appendLine("字段：type, amount, currencyCode, categoryId, accountHint, note, reimburseStatus, splitAmount, tags(中文标签数组，如中午吃黄焖鸡给[\"吃饭\",\"午餐\"])。")
+            if (fewShotHints.isNotBlank()) {
+                appendLine(fewShotHints)
+            }
+        }.trim()
+
+        val rawResult: AiParseResult = when (route) {
+            is ResolvedRoute.LocalModel, ResolvedRoute.MlKitOfflineOcr -> {
+                val specificId = (route as? ResolvedRoute.LocalModel)?.specificModelId
+                val ready = ensureTargetLocalModelReady(specificId, prefs)
+                if (ready) {
+                    val tuning = localEngine.currentTuningProfile()
+                    val compactLocalPrompt = if (tuning.ultraCompactPrompt) {
+                        buildString {
+                            appendLine("账单转JSON数组(别人转我=INCOME,花买吃=EXPENSE):")
+                            appendLine("例:中午黄焖鸡10->[{\"type\":\"EXPENSE\",\"amount\":10,\"categoryId\":\"food\",\"note\":\"黄焖鸡\",\"tags\":[\"吃饭\",\"午餐\"]}]")
+                            if (fewShotHints.isNotBlank()) appendLine(fewShotHints)
+                            appendLine("输入:$text")
+                            append("JSON:")
+                        }
+                    } else {
+                        buildString {
+                            appendLine("提取账单JSON数组。注意:'别人转给我/给我转/收到/发工资/报销/退款'=INCOME;'花/买/吃/我转给别人'=EXPENSE。")
+                            appendLine("categoryId:$catGuide")
+                            appendLine("例1:中午吃黄焖鸡10元微信->[{\"type\":\"EXPENSE\",\"amount\":10,\"currencyCode\":\"CNY\",\"categoryId\":\"food\",\"accountHint\":\"微信\",\"note\":\"黄焖鸡\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"吃饭\",\"午餐\"]}]")
+                            appendLine("例2:爸爸转了200块给我->[{\"type\":\"INCOME\",\"amount\":200,\"currencyCode\":\"CNY\",\"categoryId\":\"allowance\",\"accountHint\":\"\",\"note\":\"爸爸转账\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"家人转账\"]}]")
+                            if (fewShotHints.isNotBlank()) appendLine(fewShotHints)
+                            appendLine("文本:$text")
+                            append("JSON:")
+                        }
+                    }
                     val parsed = try {
-                        val raw = localEngine.generateSingleTurn(compactLocalPrompt)
+                        val raw = concurrencyController.runLocalTask("local_batch_parse") {
+                            localEngine.generateSingleTurn(compactLocalPrompt)
+                        }
                         parseJsonDraftArray(raw)
                     } catch (e: Exception) {
                         Log.w(TAG, "Local LLM batch parse fell back to rules", e)
                         emptyList()
-                    }.ifEmpty { LocalNlpParser.parseBatchParagraph(text) }
+                    }.ifEmpty { LocalNlpParser.parseBatchParagraph(text, learnedRules) }
                     AiParseResult(
                         drafts = parsed,
                         engineLabel = "端侧模型 · ${localEngine.state.value.modelDisplayName}",
@@ -412,108 +551,194 @@ class LumaAiRepository(
                     )
                 } else {
                     AiParseResult(
-                        drafts = LocalNlpParser.parseBatchParagraph(text),
-                        engineLabel = "本机零延迟中文整理引擎",
+                        drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules),
+                        engineLabel = "本机极速中文规则引擎",
                         requiresFirebaseNotice = false
                     )
                 }
             }
 
-            AiEngineType.BUILTIN_GEMINI -> {
-                if (!isFirebaseInitialized()) {
-                    return AiParseResult(
-                        drafts = LocalNlpParser.parseBatchParagraph(text),
-                        engineLabel = "本机离线中文引擎（自动回退）",
-                        requiresFirebaseNotice = false,
-                        infoBanner = "当前安装包未配置内置 Gemini，已自动使用本机零延迟中文引擎解析。可在「AI 引擎中心」一键切换 DeepSeek / 通义千问等国内直连模型。"
-                    )
-                }
-                try {
-                    val (rawJson, usedModel) = runWithFallback(
-                        primary = fastParserModel,
-                        primaryName = FAST_MODEL_NAME,
-                        fallback = fallbackParserModel,
-                        fallbackName = PRIMARY_MODEL_NAME,
-                        primaryTimeoutMs = FAST_PARSE_TIMEOUT_MS
-                    ) { model, modelName ->
-                        val response = model.generateContent("$systemPrompt\n\n用户文本：\n$text")
-                        response.text.orEmpty() to modelName
+            is ResolvedRoute.CloudProfile -> {
+                val profile = route.profile
+                when (profile.engineType) {
+                    AiEngineType.CUSTOM_CLOUD_API -> {
+                        val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
+                        val raw = concurrencyController.runCloudTask("custom_batch_parse") {
+                            customCloudClient.completeJson(
+                                baseUrl = profile.baseUrl,
+                                modelName = profile.modelName,
+                                apiKey = apiKey,
+                                systemPrompt = "$systemPrompt 只返回合法 JSON 数组。",
+                                userPrompt = text
+                            )
+                        }
+                        val parsed = parseJsonDraftArray(raw).ifEmpty {
+                            LocalNlpParser.parseBatchParagraph(text, learnedRules)
+                        }
+                        AiParseResult(
+                            drafts = parsed,
+                            engineLabel = "云端方案 · ${profile.name}",
+                            requiresFirebaseNotice = false
+                        )
                     }
-                    if (rawJson.isBlank()) {
-                        throw IllegalStateException("Gemini 未返回可解析的明细内容。")
+
+                    AiEngineType.BUILTIN_GEMINI -> {
+                        if (!isFirebaseInitialized()) {
+                            AiParseResult(
+                                drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules),
+                                engineLabel = "本机极速中文引擎（自动回退）",
+                                requiresFirebaseNotice = false,
+                                infoBanner = "当前安装包未配置内置 Gemini，已自动使用本机零延迟中文引擎解析。"
+                            )
+                        } else {
+                            try {
+                                val (rawJson, usedModel) = concurrencyController.runCloudTask("gemini_batch_parse") {
+                                    runWithFallback(
+                                        primary = fastParserModel,
+                                        primaryName = FAST_MODEL_NAME,
+                                        fallback = fallbackParserModel,
+                                        fallbackName = PRIMARY_MODEL_NAME,
+                                        primaryTimeoutMs = FAST_PARSE_TIMEOUT_MS
+                                    ) { model, modelName ->
+                                        val response = model.generateContent("$systemPrompt\n\n用户文本：\n$text")
+                                        response.text.orEmpty() to modelName
+                                    }
+                                }
+                                if (rawJson.isBlank()) {
+                                    throw IllegalStateException("Gemini 未返回可解析的明细内容。")
+                                }
+                                val parsed = parseStructuredItemsObject(rawJson).ifEmpty {
+                                    LocalNlpParser.parseBatchParagraph(text, learnedRules)
+                                }
+                                AiParseResult(
+                                    drafts = parsed,
+                                    engineLabel = "Gemini 结构化整理 · $usedModel",
+                                    requiresFirebaseNotice = false
+                                )
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Built-in Gemini batch parse failed; falling back to local Chinese NLP", e)
+                                AiParseResult(
+                                    drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules),
+                                    engineLabel = "本机离线中文引擎（网络回退）",
+                                    requiresFirebaseNotice = false,
+                                    infoBanner = "内置 Gemini 连接失败（国内需境外网络），已自动切回本机零延迟引擎完成拆解。"
+                                )
+                            }
+                        }
                     }
-                    val parsed = parseStructuredItemsObject(rawJson).ifEmpty {
-                        LocalNlpParser.parseBatchParagraph(text)
+
+                    AiEngineType.LOCAL_LITERT_LM -> {
+                        AiParseResult(
+                            drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules),
+                            engineLabel = "本机极速中文规则引擎",
+                            requiresFirebaseNotice = false
+                        )
                     }
-                    AiParseResult(
-                        drafts = parsed,
-                        engineLabel = "Gemini 结构化整理 · $usedModel",
-                        requiresFirebaseNotice = false
-                    )
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Built-in Gemini batch parse failed; falling back to local Chinese NLP", e)
-                    AiParseResult(
-                        drafts = LocalNlpParser.parseBatchParagraph(text),
-                        engineLabel = "本机离线中文引擎（网络回退）",
-                        requiresFirebaseNotice = false,
-                        infoBanner = "内置 Gemini 连接失败（国内需境外网络），已自动切回本机零延迟引擎完成拆解。建议前往「AI 引擎中心」一键配置 DeepSeek / 通义千问国内直连。"
-                    )
                 }
             }
         }
+
+        // Stage 3: Post-AI Directional & Personal Memory Guard (prevents small LLMs from flipping income/expense)
+        val guardedDrafts = UserLearningEngine.applyGuardAndPersonalMemory(
+            drafts = rawResult.drafts,
+            sourceText = text,
+            learnedRules = learnedRules
+        )
+        val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        return rawResult.copy(
+            drafts = guardedDrafts,
+            elapsedMs = elapsed,
+            rawSourceText = text
+        )
     }
 
     override suspend fun parseReceiptImage(
         bitmap: Bitmap,
         captionHint: String,
-        prefs: UserPreferencesState
+        prefs: UserPreferencesState,
+        forceAi: Boolean
     ): AiParseResult {
-        val profile = resolveProfile(AiScenario.RECEIPT_OCR, prefs)
-        val promptText = """
-            请仔细识别这张消费小票或支付截图中的全部收支明细。
-            提取每笔金额、币种、分类、支付渠道、简洁商户说明，以及是否存在报销/AA特征。
-            补充说明：$captionHint
-        """.trimIndent()
+        val startMs = System.currentTimeMillis()
+        val learnedRules = prefs.learnedRules
+        val route = resolveRoute(AiScenario.RECEIPT_OCR, prefs)
 
-        return when (profile.engineType) {
-            AiEngineType.CUSTOM_CLOUD_API -> {
-                val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
-                val raw = customCloudClient.completeJson(
-                    baseUrl = profile.baseUrl,
-                    modelName = profile.modelName,
-                    apiKey = apiKey,
-                    systemPrompt = "你是消费小票识别器，只返回 JSON 数组。",
-                    userPrompt = promptText,
-                    bitmap = bitmap
-                )
+        // Stage 1: Built-in Google ML Kit Chinese On-Device OCR (~100ms, <15MB RAM, 100% offline!)
+        // Runs first when routed to ML Kit OR when ruleFirstEnabled && !forceAi, and also supplies OCR text as grounding hint for VLMs.
+        val ocrResult = runCatching {
+            OnDeviceReceiptOcrEngine.recognizeAndExtract(bitmap, captionHint, learnedRules)
+        }.getOrNull()
+
+        val shouldReturnOcrImmediately = ocrResult != null &&
+            ocrResult.drafts.isNotEmpty() &&
+            (route == ResolvedRoute.MlKitOfflineOcr || (prefs.ruleFirstEnabled && !forceAi && ocrResult.confidence >= 0.80f))
+
+        if (shouldReturnOcrImmediately && ocrResult != null) {
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            return AiParseResult(
+                drafts = UserLearningEngine.applyGuardAndPersonalMemory(
+                    drafts = ocrResult.drafts,
+                    sourceText = "${ocrResult.rawText} $captionHint",
+                    learnedRules = learnedRules
+                ),
+                engineLabel = "极速离线 OCR (ML Kit) · ${elapsed}ms",
+                requiresFirebaseNotice = false,
+                usedRuleFirst = true,
+                elapsedMs = elapsed,
+                rawSourceText = "${ocrResult.rawText}\n$captionHint".trim()
+            )
+        }
+
+        val ocrGrounding = ocrResult?.rawText?.take(500).orEmpty()
+        val fewShotHints = UserLearningEngine.buildFewShotPromptHints("$ocrGrounding $captionHint", learnedRules)
+        val catGuide = buildCategoryIdGuide()
+        val promptText = buildString {
+            appendLine("请仔细识别这张消费小票或支付截图中的全部收支明细。")
+            appendLine("优先提取「实付金额/合计/总计/支付金额」，不要把原价、运费、商品编号或单价当作实付金额。")
+            appendLine("可用 categoryId：$catGuide")
+            if (captionHint.isNotBlank()) appendLine("用户补充说明：$captionHint")
+            if (ocrGrounding.isNotBlank()) appendLine("本地 OCR 预提取文字供参考：\n$ocrGrounding")
+            if (fewShotHints.isNotBlank()) appendLine(fewShotHints)
+        }.trim()
+
+        val rawResult: AiParseResult = when (route) {
+            ResolvedRoute.MlKitOfflineOcr -> {
+                val fallback = ocrResult?.drafts.orEmpty().ifEmpty {
+                    if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules) else emptyList()
+                }
                 AiParseResult(
-                    drafts = parseJsonDraftArray(raw),
-                    engineLabel = "云端视觉 · ${profile.name}",
-                    requiresFirebaseNotice = false
+                    drafts = fallback,
+                    engineLabel = "极速离线 OCR (ML Kit)",
+                    requiresFirebaseNotice = false,
+                    infoBanner = if (fallback.isEmpty()) {
+                        "离线 OCR 未检测到明确实付金额，可点击「改用 AI 深度重析」或更换更清晰的小票截图。"
+                    } else null
                 )
             }
 
-            AiEngineType.LOCAL_LITERT_LM -> {
-                if (localEngine.isVisionReady()) {
-                    val compactVisionPrompt = """
-                        识别这张消费小票或支付截图中的全部收支明细，只返回合法 JSON 数组。
-                        字段：type("EXPENSE"或"INCOME"), amount(数字), currencyCode("CNY"), categoryId(food/drink/transport/shopping/housing/entertainment/travel/medical/study/social/other_exp/salary/bonus/invest/reimburse_in/gift_in/other_inc), accountHint(微信/支付宝/银行卡/现金), note(商户或商品简述), reimburseStatus("NONE"/"PENDING_REIMBURSE"/"PENDING_AA"), splitAmount(数字)。
-                        补充说明：${captionHint.ifBlank { "无" }}
-                        只输出 JSON 数组：
-                    """.trimIndent()
+            is ResolvedRoute.LocalModel -> {
+                val ready = ensureTargetLocalModelReady(route.specificModelId, prefs)
+                if (ready && localEngine.isVisionReady()) {
+                    val compactVisionPrompt = buildString {
+                        appendLine("识别小票/支付截图全部明细，优先取实付金额，仅输出JSON数组。")
+                        appendLine("categoryId:$catGuide")
+                        if (ocrGrounding.isNotBlank()) appendLine("OCR文字:${ocrGrounding.take(260)}")
+                        appendLine("备注:${captionHint.ifBlank { "无" }}")
+                        append("JSON:")
+                    }
                     val parsed = try {
-                        val raw = localEngine.generateMultimodalSingleTurn(bitmap, compactVisionPrompt)
+                        val raw = concurrencyController.runLocalTask("local_receipt_ocr") {
+                            localEngine.generateMultimodalSingleTurn(bitmap, compactVisionPrompt)
+                        }
                         parseJsonDraftArray(raw)
                     } catch (e: Exception) {
                         Log.w(TAG, "On-device vision receipt parse failed", e)
                         emptyList()
                     }
-                    val fallback = if (parsed.isEmpty() && captionHint.isNotBlank()) {
-                        LocalNlpParser.parseBatchParagraph(captionHint)
-                    } else parsed
-
+                    val fallback = parsed
+                        .ifEmpty { ocrResult?.drafts.orEmpty() }
+                        .ifEmpty { if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules) else emptyList() }
                     AiParseResult(
                         drafts = fallback,
                         engineLabel = "端侧离线视觉 · ${localEngine.state.value.modelDisplayName}",
@@ -523,64 +748,127 @@ class LumaAiRepository(
                         } else null
                     )
                 } else {
-                    val hintDrafts = if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint) else emptyList()
+                    val fallback = ocrResult?.drafts.orEmpty().ifEmpty {
+                        if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules) else emptyList()
+                    }
                     AiParseResult(
-                        drafts = hintDrafts.ifEmpty {
-                            listOf(
-                                ParsedTransactionDraft(
-                                    id = UUID.randomUUID().toString(),
-                                    type = "EXPENSE",
-                                    amount = 0.0,
-                                    categoryId = "shopping",
-                                    note = "小票截图（请补充金额）"
-                                )
-                            )
-                        },
-                        engineLabel = "端侧文本模式（未启用视觉模型）",
+                        drafts = fallback,
+                        engineLabel = if (fallback.isNotEmpty()) "极速离线 OCR (自动兜底)" else "端侧文本模式（未启用视觉模型）",
                         requiresFirebaseNotice = false,
-                        infoBanner = "当前加载的是纯文本端侧模型。如需 100% 离线拍小票，请在「离线商店」下载并启用多模态模型（推荐 Gemma 4 E2B）；或在「场景路由」将识图指定给千问 VL / Gemini。"
+                        infoBanner = if (fallback.isEmpty()) {
+                            "当前加载的是纯文本端侧模型，且 OCR 未检出金额。可在「离线商店」下载 FastVLM-0.5B / Qwen2-VL-2B / Gemma 4 E2B 多模态模型。"
+                        } else null
                     )
                 }
             }
 
-            AiEngineType.BUILTIN_GEMINI -> {
-                if (!isFirebaseInitialized()) {
-                    throw buildChinaFriendlyGeminiError()
-                }
-                val scaled = downscaleForCloudVision(bitmap, maxDim = 1024)
-                val multimodalPrompt = content {
-                    image(scaled)
-                    text(promptText)
-                }
-                val (rawJson, usedModel) = try {
-                    runWithFallback(
-                        primary = fastParserModel,
-                        primaryName = FAST_MODEL_NAME,
-                        fallback = fallbackParserModel,
-                        fallbackName = PRIMARY_MODEL_NAME,
-                        primaryTimeoutMs = 14_000L
-                    ) { model, modelName ->
-                        val response = model.generateContent(multimodalPrompt)
-                        response.text.orEmpty() to modelName
+            is ResolvedRoute.CloudProfile -> {
+                val profile = route.profile
+                when (profile.engineType) {
+                    AiEngineType.CUSTOM_CLOUD_API -> {
+                        val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
+                        val raw = concurrencyController.runCloudTask("custom_receipt_ocr") {
+                            customCloudClient.completeJson(
+                                baseUrl = profile.baseUrl,
+                                modelName = profile.modelName,
+                                apiKey = apiKey,
+                                systemPrompt = "你是消费小票识别器，只返回 JSON 数组。",
+                                userPrompt = promptText,
+                                bitmap = bitmap
+                            )
+                        }
+                        val parsed = parseJsonDraftArray(raw).ifEmpty { ocrResult?.drafts.orEmpty() }
+                        AiParseResult(
+                            drafts = parsed,
+                            engineLabel = "云端视觉 · ${profile.name}",
+                            requiresFirebaseNotice = false
+                        )
                     }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    throw buildChinaFriendlyGeminiError(e)
-                } finally {
-                    if (scaled !== bitmap) runCatching { scaled.recycle() }
+
+                    AiEngineType.BUILTIN_GEMINI -> {
+                        if (!isFirebaseInitialized()) {
+                            if (!ocrResult?.drafts.isNullOrEmpty()) {
+                                AiParseResult(
+                                    drafts = ocrResult!!.drafts,
+                                    engineLabel = "极速离线 OCR（自动回退）",
+                                    requiresFirebaseNotice = false
+                                )
+                            } else {
+                                throw buildChinaFriendlyGeminiError()
+                            }
+                        } else {
+                            val scaled = downscaleForCloudVision(bitmap, maxDim = 1024)
+                            val multimodalPrompt = content {
+                                image(scaled)
+                                text(promptText)
+                            }
+                            val (rawJson, usedModel) = try {
+                                concurrencyController.runCloudTask("gemini_receipt_ocr") {
+                                    runWithFallback(
+                                        primary = fastParserModel,
+                                        primaryName = FAST_MODEL_NAME,
+                                        fallback = fallbackParserModel,
+                                        fallbackName = PRIMARY_MODEL_NAME,
+                                        primaryTimeoutMs = 14_000L
+                                    ) { model, modelName ->
+                                        val response = model.generateContent(multimodalPrompt)
+                                        response.text.orEmpty() to modelName
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                if (!ocrResult?.drafts.isNullOrEmpty()) {
+                                    return AiParseResult(
+                                        drafts = UserLearningEngine.applyGuardAndPersonalMemory(
+                                            ocrResult!!.drafts,
+                                            "${ocrResult.rawText} $captionHint",
+                                            learnedRules
+                                        ),
+                                        engineLabel = "极速离线 OCR（网络回退）",
+                                        requiresFirebaseNotice = false,
+                                        elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+                                        rawSourceText = "${ocrResult.rawText}\n$captionHint".trim()
+                                    )
+                                }
+                                throw buildChinaFriendlyGeminiError(e)
+                            } finally {
+                                if (scaled !== bitmap) runCatching { scaled.recycle() }
+                            }
+                            if (rawJson.isBlank()) {
+                                throw IllegalStateException("Gemini 视觉识图返回为空，请更换清晰图片重试。")
+                            }
+                            val parsed = parseStructuredItemsObject(rawJson).ifEmpty { ocrResult?.drafts.orEmpty() }
+                            AiParseResult(
+                                drafts = parsed,
+                                engineLabel = "Gemini 极速视觉 · $usedModel",
+                                requiresFirebaseNotice = false
+                            )
+                        }
+                    }
+
+                    AiEngineType.LOCAL_LITERT_LM -> {
+                        AiParseResult(
+                            drafts = ocrResult?.drafts.orEmpty(),
+                            engineLabel = "极速离线 OCR (ML Kit)",
+                            requiresFirebaseNotice = false
+                        )
+                    }
                 }
-                if (rawJson.isBlank()) {
-                    throw IllegalStateException("Gemini 视觉识图返回为空，请更换清晰图片重试。")
-                }
-                val parsed = parseStructuredItemsObject(rawJson)
-                AiParseResult(
-                    drafts = parsed,
-                    engineLabel = "Gemini 极速视觉 · $usedModel",
-                    requiresFirebaseNotice = false
-                )
             }
         }
+
+        val combinedSource = "${ocrGrounding}\n$captionHint".trim()
+        val guarded = UserLearningEngine.applyGuardAndPersonalMemory(
+            drafts = rawResult.drafts,
+            sourceText = combinedSource,
+            learnedRules = learnedRules
+        )
+        return rawResult.copy(
+            drafts = guarded,
+            elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
+            rawSourceText = combinedSource
+        )
     }
 
     private fun downscaleForCloudVision(bitmap: Bitmap, maxDim: Int): Bitmap {
@@ -595,9 +883,6 @@ class LumaAiRepository(
         )
     }
 
-    /**
-     * Direct JSON parsing for Firebase AI Logic structured schema responses (no regex/fence stripping needed).
-     */
     private fun parseStructuredItemsObject(rawJson: String): List<ParsedTransactionDraft> {
         val root = JSONObject(rawJson)
         val arr = root.optJSONArray("items") ?: return emptyList()
@@ -633,8 +918,17 @@ class LumaAiRepository(
             if (amt <= 0.0) continue
             val type = if (obj.optString("type").equals("INCOME", true)) "INCOME" else "EXPENSE"
             val rawCat = obj.optString("categoryId", "")
-            val validCat = FinanceCatalog.allCategories.firstOrNull { it.id == rawCat }?.id
+            val validCat = FinanceCatalog.findCategoryOrNull(rawCat)?.id
                 ?: FinanceCatalog.guessCategory(obj.optString("note", ""), type).id
+            val tagsArr = obj.optJSONArray("tags")
+            val parsedTags = buildList {
+                if (tagsArr != null) {
+                    for (t in 0 until tagsArr.length()) {
+                        val cleanTag = tagsArr.optString(t, "").trim().removePrefix("#").take(14)
+                        if (cleanTag.isNotBlank() && cleanTag !in this) add(cleanTag)
+                    }
+                }
+            }
             result.add(
                 ParsedTransactionDraft(
                     id = UUID.randomUUID().toString(),
@@ -646,6 +940,7 @@ class LumaAiRepository(
                     note = obj.optString("note", FinanceCatalog.findCategory(validCat).name),
                     reimburseStatus = obj.optString("reimburseStatus", "NONE"),
                     splitAmount = obj.optDouble("splitAmount", 0.0),
+                    tags = parsedTags,
                     selected = true
                 )
             )
@@ -662,7 +957,7 @@ class LumaAiRepository(
         当前账本汇总：
         $contextSummary
 
-        提示：可在「我的 → AI 引擎中心」一键配置 DeepSeek / 通义千问 / 智谱 / Kimi 国内直连模型，或导入 .litertlm 端侧模型实现完全离线深度对话。
+        提示：可在「我的 → AI 引擎中心」一键配置 DeepSeek / 通义千问 / 智谱 / Kimi 国内直连模型，或在「离线商店」下载端侧模型实现完全离线深度对话。
         """.trimIndent()
 
     companion object {

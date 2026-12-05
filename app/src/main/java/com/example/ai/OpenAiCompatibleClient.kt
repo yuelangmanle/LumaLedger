@@ -32,7 +32,7 @@ class OpenAiCompatibleClient {
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
-    private fun resolveChatEndpoint(baseUrl: String): String {
+    internal fun resolveChatEndpoint(baseUrl: String): String {
         val trimmed = baseUrl.trim().trimEnd('/')
         return when {
             trimmed.endsWith("/chat/completions") -> trimmed
@@ -42,15 +42,130 @@ class OpenAiCompatibleClient {
         }
     }
 
-    companion object {
-        private val VERSIONED_BASE_REGEX = Regex(".*/v\\d+$")
+    internal fun resolveModelsEndpoint(baseUrl: String): String {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        return when {
+            trimmed.endsWith("/chat/completions") -> trimmed.removeSuffix("/chat/completions") + "/models"
+            trimmed.endsWith("/models") -> trimmed
+            trimmed.endsWith("/openai") -> "$trimmed/models"
+            VERSIONED_BASE_REGEX.matches(trimmed) -> "$trimmed/models"
+            else -> "$trimmed/v1/models"
+        }
     }
+
+    companion object {
+        private val VERSIONED_BASE_REGEX = Regex(".*/v\\d+(?:beta)?(?:/openai)?$", RegexOption.IGNORE_CASE)
+
+        fun isSafeHttpBaseUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty() || trimmed.length > 512) return false
+            val lower = trimmed.lowercase()
+            if (!lower.startsWith("https://") && !lower.startsWith("http://")) return false
+            if (trimmed.any { it.isWhitespace() || it.code < 0x20 }) return false
+            return true
+        }
+
+        fun resolveModelsEndpointUrl(baseUrl: String): String {
+            val trimmed = baseUrl.trim().trimEnd('/')
+            return when {
+                trimmed.endsWith("/chat/completions") -> trimmed.removeSuffix("/chat/completions") + "/models"
+                trimmed.endsWith("/models") -> trimmed
+                trimmed.endsWith("/openai") -> "$trimmed/models"
+                VERSIONED_BASE_REGEX.matches(trimmed) -> "$trimmed/models"
+                else -> "$trimmed/v1/models"
+            }
+        }
+
+        /**
+         * Parses OpenAI `{ "data": [ { "id": "..." } ] }`, `{ "models": [...] }`, or plain string array responses.
+         */
+        fun parseModelsListJson(rawBody: String): List<String> {
+            val trimmed = rawBody.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val results = LinkedHashSet<String>()
+            runCatching {
+                if (trimmed.startsWith("[")) {
+                    val arr = JSONArray(trimmed)
+                    for (i in 0 until arr.length()) {
+                        val item = arr.opt(i)
+                        val id = when (item) {
+                            is String -> item.trim()
+                            is JSONObject -> item.optString("id").ifBlank { item.optString("name") }.trim()
+                            else -> ""
+                        }
+                        if (id.isNotBlank()) results.add(id.removePrefix("models/"))
+                    }
+                } else {
+                    val root = JSONObject(trimmed)
+                    val arr = root.optJSONArray("data") ?: root.optJSONArray("models")
+                    if (arr != null) {
+                        for (i in 0 until arr.length()) {
+                            val item = arr.opt(i)
+                            val id = when (item) {
+                                is String -> item.trim()
+                                is JSONObject -> item.optString("id")
+                                    .ifBlank { item.optString("name") }
+                                    .ifBlank { item.optString("model") }
+                                    .trim()
+                                else -> ""
+                            }
+                            if (id.isNotBlank()) results.add(id.removePrefix("models/"))
+                        }
+                    }
+                }
+            }
+            // Prioritize chat/vision LLMs over embedding/tts/moderation utility models
+            val lowPriorityTokens = listOf("embedding", "embed", "rerank", "tts", "whisper", "dall-e", "moderation", "bge-", "speech")
+            return results.toList().sortedWith(
+                compareBy<String> { id ->
+                    val lower = id.lowercase()
+                    if (lowPriorityTokens.any { lower.contains(it) }) 1 else 0
+                }.thenBy { it.lowercase() }
+            )
+        }
+    }
+
+    /**
+     * Queries `GET {baseUrl}/models` to dynamically discover all models available under a single URL + API Key.
+     */
+    suspend fun fetchAvailableModels(baseUrl: String, apiKey: String): Result<List<String>> =
+        withContext(Dispatchers.IO) {
+            try {
+                if (!isSafeHttpBaseUrl(baseUrl)) {
+                    return@withContext Result.failure(IllegalArgumentException("Base URL 必须以 http:// 或 https:// 开头"))
+                }
+                val endpoint = resolveModelsEndpoint(baseUrl)
+                val reqBuilder = Request.Builder()
+                    .url(endpoint)
+                    .get()
+                    .header("Accept", "application/json")
+                if (apiKey.isNotBlank()) {
+                    reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
+                }
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(
+                            RuntimeException("拉取模型列表失败 (HTTP ${resp.code})：${body.take(160)}")
+                        )
+                    }
+                    val models = parseModelsListJson(body)
+                    if (models.isEmpty()) {
+                        Result.failure(RuntimeException("接口连接成功，但未返回可用模型 ID，请手动输入模型名"))
+                    } else {
+                        Result.success(models)
+                    }
+                }
+            } catch (e: Exception) {
+                Result.failure(RuntimeException("拉取模型失败：${e.localizedMessage ?: "网络不可达"}"))
+            }
+        }
 
     suspend fun testConnectivity(baseUrl: String, modelName: String, apiKey: String): Result<Long> =
         withContext(Dispatchers.IO) {
             try {
-                if (baseUrl.isBlank() || modelName.isBlank()) {
-                    return@withContext Result.failure(IllegalArgumentException("请填写完整的 Base URL 和模型名称"))
+                if (!isSafeHttpBaseUrl(baseUrl) || modelName.isBlank()) {
+                    return@withContext Result.failure(IllegalArgumentException("请填写合法的 Base URL（http/https）和模型名称"))
                 }
                 val start = System.currentTimeMillis()
                 val bodyJson = JSONObject().apply {

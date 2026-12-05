@@ -1,8 +1,0 @@
-2026-12-05T09:28:40.2400000Z Job is waiting for a hosted runner to come online.
-2026-12-05T09:28:40.2390000Z Job is about to start running on the hosted runner: GitHub Actions 1000002191
-2026-12-05T09:28:40.2380000Z Requested labels: ubuntu-latest
-2026-12-05T09:28:40.2380000Z Job defined at: yuelangmanle/LumaLedger/.github/workflows/release-apk.yml@refs/heads/main
-2026-12-05T09:28:40.2380000Z Waiting for a runner to pick up this job...
-2026-12-05T09:28:40.2370000Z Evaluating release-apk.if
-2026-12-05T09:28:40.2370000Z Evaluating: success()
-2026-12-05T09:28:40.2370000Z Result: true

@@ -778,7 +778,7 @@ fun CategoryOrTagDrillDownSheet(
                 ) {
                     items(transactions, key = { "drill_${it.id}" }) { tx ->
                         val cat = FinanceCatalog.findCategory(tx.categoryId)
-                        val accName = accountsMap[tx.accountId]?.name ?: "默认账户"
+                        val accName = if (tx.accountId <= 0L) "不记账户" else (accountsMap[tx.accountId]?.name ?: "其他账户")
                         LumaGlassCard(contentPadding = 14.dp) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

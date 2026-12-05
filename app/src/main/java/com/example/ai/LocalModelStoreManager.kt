@@ -910,11 +910,128 @@ class LocalModelStoreManager(private val appContext: Context) {
         private const val MB = 1024L * 1024L
 
         /**
-         * Curated 2026 Smartphone LiteRT-LM Model Catalog (verified real `litert-community` / `google` repos).
-         * Includes Google Gemma 4, Alibaba Qwen 3.5 / 3, OpenBMB 面壁智能 MiniCPM-V & MiniCPM-OCR,
-         * Liquid AI LFM2.5 (Text + Vision), Microsoft Phi-4 Mini, and DeepSeek-R1.
+         * Curated 2026 Smartphone LiteRT-LM Model Catalog (verified real `litert-community` repos).
+         * Includes Liquid AI LFM3 & LFM2.5, iFlytek 讯飞星火 Spark-X2.5, Google Gemma 4,
+         * OpenBMB 面壁智能 MiniCPM-V & MiniCPM-OCR, Alibaba Qwen 3.5 / 3, Microsoft Phi-4 Mini, and DeepSeek-R1.
          */
         val CATALOG: List<OnDeviceModelCatalogItem> = listOf(
+            OnDeviceModelCatalogItem(
+                id = "fastvlm_0_5b",
+                name = "FastVLM 0.5B 极速识图",
+                tag = "极速 OCR · 超低内存",
+                description = "Apple FastViTHD 混合视觉架构（LiteRT 量化版），0.5B 超小体量即可秒级离线识别小票与订单截图，内存极省。",
+                repoId = "litert-community/FastVLM-0.5B",
+                primaryFileName = "FastVLM-0.5B.litertlm",
+                approxSizeLabel = "约 420 MB",
+                minRamLabel = "4GB+ 内存即可",
+                minValidSizeBytes = 140L * MB,
+                supportsVision = true,
+                recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "smolvlm_256m",
+                name = "SmolVLM 256M 微型 OCR",
+                tag = "极致轻量 · 老机秒开",
+                description = "HuggingFace 超微型 256M 多模态视觉模型，仅约 220MB，专攻轻量端侧小票提取，发热量与内存占用全馆最低。",
+                repoId = "litert-community/SmolVLM-256M-Instruct",
+                primaryFileName = "SmolVLM-256M-Instruct.litertlm",
+                approxSizeLabel = "约 220 MB",
+                minRamLabel = "3GB+ 内存即可",
+                minValidSizeBytes = 100L * MB,
+                supportsVision = true,
+                recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "smolvlm2_500m",
+                name = "SmolVLM2 500M 视觉",
+                tag = "轻量 OCR · 均衡快速",
+                description = "SmolVLM 第二代 500M 端侧视觉模型（SigLIP 编码器），在低内存占用下显著提升小票数字与账单表格准确度。",
+                repoId = "litert-community/SmolVLM2-500M",
+                primaryFileName = "SmolVLM2-500M.litertlm",
+                approxSizeLabel = "约 380 MB",
+                minRamLabel = "4GB+ 内存即可",
+                minValidSizeBytes = 130L * MB,
+                supportsVision = true,
+                recommended = false
+            ),
+            OnDeviceModelCatalogItem(
+                id = "qwen2_vl_2b",
+                name = "通义千问 Qwen2-VL 2B",
+                tag = "千问多模态 · 中文识票强",
+                description = "阿里千问小尺寸多模态视觉模型（int4 端侧版），中文商品名称、外卖/电商截图与复杂收据 OCR 精准度极高。",
+                repoId = "litert-community/Qwen2-VL-2B",
+                primaryFileName = "Qwen2-VL-2B.litertlm",
+                approxSizeLabel = "约 1.45 GB",
+                minRamLabel = "建议 6GB+ 内存",
+                minValidSizeBytes = 500L * MB,
+                supportsVision = true,
+                recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "smolvlm2_2_2b",
+                name = "SmolVLM2 2.2B 视觉大杯",
+                tag = "多模态识图 · 高精度",
+                description = "SmolVLM2 2.2B 高精度版，擅长多商品长小票与复杂排版账单截图的离线视觉理解。",
+                repoId = "litert-community/SmolVLM2-2.2B",
+                primaryFileName = "SmolVLM2-2.2B.litertlm",
+                approxSizeLabel = "约 1.4 GB",
+                minRamLabel = "建议 6GB+ 内存",
+                minValidSizeBytes = 480L * MB,
+                supportsVision = true,
+                recommended = false
+            ),
+            OnDeviceModelCatalogItem(
+                id = "lfm3_vl_2b",
+                name = "Liquid LFM3-VL 2B",
+                tag = "2026 新一代 · 多模态识图",
+                description = "Liquid AI 2026 旗舰三混合架构视觉模型（卷积+滑窗+全局注意力），离线小票 OCR 与图表账单理解极快且省电。",
+                repoId = "litert-community/LFM3-VL-2B-LiteRT",
+                primaryFileName = "LFM3-VL-2B_int4_ctx4096.litertlm",
+                approxSizeLabel = "约 1.5 GB",
+                minRamLabel = "建议 6–8GB+ 内存",
+                minValidSizeBytes = 550L * MB,
+                supportsVision = true,
+                recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "lfm3_1_7b",
+                name = "Liquid LFM3 1.7B",
+                tag = "2026 新一代 · 极速文本",
+                description = "Liquid AI 最新 LFM3 三混合架构，专攻结构化 JSON 抽取与本地智能体，4-bit 量化仅占约 1.4GB，推理极快。",
+                repoId = "litert-community/LFM3-1.7B-LiteRT",
+                primaryFileName = "LFM3-1.7B_mixed_int4_ekv4096.litertlm",
+                approxSizeLabel = "约 1.44 GB",
+                minRamLabel = "建议 6GB+ 内存",
+                minValidSizeBytes = 520L * MB,
+                supportsVision = false,
+                recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "spark_x25_1_7b",
+                name = "讯飞星火 Spark-X2.5 1.7B",
+                tag = "国产讯飞 · 百万上下文",
+                description = "科大讯飞 2026 开源端侧通用模型（Hybrid Attention），中文口语记账、工具调用与超长账单整理表现突出。",
+                repoId = "litert-community/Spark-X2.5-1.7B",
+                primaryFileName = "Spark-X2.5-1.7B_int4.litertlm",
+                approxSizeLabel = "约 1.26 GB",
+                minRamLabel = "建议 6GB+ 内存",
+                minValidSizeBytes = 460L * MB,
+                supportsVision = false,
+                recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "spark_x25_4b",
+                name = "讯飞星火 Spark-X2.5 4B",
+                tag = "国产讯飞 · 旗舰大杯",
+                description = "科大讯飞 4B 级端侧全能模型（int4 量化），中文深度财务复盘、预算推演与多笔复杂流水拆解能力强悍。",
+                repoId = "litert-community/Spark-X2.5-4B",
+                primaryFileName = "Spark-X2.5-4B_int4.litertlm",
+                approxSizeLabel = "约 2.48 GB",
+                minRamLabel = "建议 8GB+ 内存",
+                minValidSizeBytes = 900L * MB,
+                supportsVision = false,
+                recommended = false
+            ),
             OnDeviceModelCatalogItem(
                 id = "gemma4_e2b",
                 name = "Gemma 4 E2B IT",

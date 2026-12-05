@@ -1,7 +1,11 @@
 package com.example
 
 import androidx.compose.ui.geometry.Offset
+import com.example.ai.AiConcurrencyController
+import com.example.ai.AiConcurrencyLimitException
 import com.example.ai.LocalNlpParser
+import com.example.auto.CustomGestureConfig
+import com.example.auto.GestureAppShield
 import com.example.auto.GestureTrigger
 import com.example.auto.ScreenStrokeRecognizer
 import com.example.data.BudgetEntity
@@ -18,6 +22,11 @@ import com.example.domain.LedgerTypeFilter
 import com.example.domain.MultiFilterEngine
 import com.example.update.AppUpdateChecker
 import com.example.update.SemVer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -25,6 +34,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -396,7 +406,7 @@ class CoreLogicUnitTest {
         assertTrue(catalog.any { it.id == "lfm25_1_2b" && !it.supportsVision })
         assertTrue(catalog.any { it.id == "lfm25_vl_3b" && it.supportsVision })
         assertTrue(catalog.any { it.id == "qwen35_4b" && !it.supportsVision })
-        assertTrue(catalog.all { it.repoId.contains("/") && it.primaryFileName.endsWith(".litertlm") && it.minValidSizeBytes >= 100L * 1024L * 1024L })
+        assertTrue(catalog.all { it.repoId.contains("/") && it.primaryFileName.endsWith(".litertlm") && it.minValidSizeBytes >= 60L * 1024L * 1024L })
 
         assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Gemma 4 E2B IT", "gemma4_e2b.litertlm"))
         assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("面壁 MiniCPM-V 4.7 1B", "MiniCPM-V-4.7-1B.litertlm"))
@@ -468,4 +478,446 @@ class CoreLogicUnitTest {
         assertEquals(64.0, state.spentForCategoryInMonth("transport"), 0.001)
         assertEquals(0.0, state.spentForCategoryInMonth("travel"), 0.001)
     }
+
+    // --- 11. v2.3.0 AI Concurrency Controller Tests ---
+    @Test
+    fun aiConcurrencyController_enforcesBoundedPoolsAndRejectsQueueOverflow() = runBlocking {
+        val controller = AiConcurrencyController(
+            maxLocalConcurrent = 1,
+            maxLocalQueue = 1,
+            maxCloudConcurrent = 2,
+            maxCloudQueue = 2
+        )
+
+        // Verify local lane strictly serializes concurrent tasks (peak == 1)
+        val localRunning = AtomicInteger(0)
+        val localPeak = AtomicInteger(0)
+        val localJobs = (1..2).map { idx ->
+            async {
+                controller.runLocalTask("local_$idx") {
+                    val now = localRunning.incrementAndGet()
+                    localPeak.accumulateAndGet(now, ::maxOf)
+                    delay(40)
+                    localRunning.decrementAndGet()
+                    idx * 10
+                }
+            }
+        }
+        assertEquals(listOf(10, 20), localJobs.awaitAll())
+        assertEquals(1, localPeak.get())
+        assertEquals(2, controller.stats.value.completedTasks)
+
+        // Verify queue overflow throws AiConcurrencyLimitException
+        val gate = CompletableDeferred<Unit>()
+        val holder1 = async {
+            controller.runLocalTask("hold_1") {
+                gate.await()
+            }
+        }
+        val holder2 = async {
+            controller.runLocalTask("hold_2") {
+                gate.await()
+            }
+        }
+        delay(40)
+        var rejected = false
+        try {
+            controller.runLocalTask("overflow_3") { "never" }
+        } catch (_: AiConcurrencyLimitException) {
+            rejected = true
+        }
+        gate.complete(Unit)
+        holder1.await()
+        holder2.await()
+        assertTrue(rejected)
+        assertTrue(controller.stats.value.rejectedTasks >= 1)
+
+        // Verify cloud lane caps concurrency at maxCloudConcurrent = 2
+        val cloudRunning = AtomicInteger(0)
+        val cloudPeak = AtomicInteger(0)
+        val cloudJobs = (1..4).map { idx ->
+            async {
+                controller.runCloudTask("cloud_$idx") {
+                    val now = cloudRunning.incrementAndGet()
+                    cloudPeak.accumulateAndGet(now, ::maxOf)
+                    delay(35)
+                    cloudRunning.decrementAndGet()
+                    idx
+                }
+            }
+        }
+        assertEquals(listOf(1, 2, 3, 4), cloudJobs.awaitAll())
+        assertTrue(cloudPeak.get() <= 2)
+    }
+
+    // --- 12. v2.3.0 Extended 6-Stroke Classifier & Game/Video Shield Tests ---
+    @Test
+    fun screenStrokeRecognizer_classifiesExtendedCMSStrokes() {
+        // 'C': top-right -> mid-left -> bottom-right arc
+        val cStroke = (0..24).map { i ->
+            val t = i / 24.0
+            val angle = 0.35 * PI + t * (1.3 * PI) // top-right -> left -> bottom-right
+            Offset(180f + (cos(angle) * 90f).toFloat(), 150f - (sin(angle) * 100f).toFloat())
+        }
+        assertEquals(GestureTrigger.STROKE_C, ScreenStrokeRecognizer.classify(cStroke))
+
+        // 'M': bottom-left -> peak1 -> valley -> peak2 -> bottom-right
+        val mStroke = buildList {
+            for (i in 0..6) add(Offset(20f + i * 6f, 220f - i * 32f))
+            for (i in 1..6) add(Offset(56f + i * 10f, 28f + i * 24f))
+            for (i in 1..6) add(Offset(116f + i * 10f, 172f - i * 24f))
+            for (i in 1..6) add(Offset(176f + i * 6f, 28f + i * 32f))
+        }
+        assertEquals(GestureTrigger.STROKE_M, ScreenStrokeRecognizer.classify(mStroke))
+
+        // 'S': top-right -> upper-left -> lower-right -> bottom-left
+        val sStroke = buildList {
+            for (i in 0..6) add(Offset(200f - i * 26f, 20f + i * 8f))
+            for (i in 1..6) add(Offset(44f + i * 26f, 68f + i * 14f))
+            for (i in 1..6) add(Offset(200f - i * 26f, 152f + i * 14f))
+        }
+        assertEquals(GestureTrigger.STROKE_S, ScreenStrokeRecognizer.classify(sStroke))
+    }
+
+    @Test
+    fun gestureAppShield_blocksGamesVideoAndCustomPackages() {
+        val defaultCfg = CustomGestureConfig(smartBlockGamesAndVideo = true)
+        assertTrue(GestureAppShield.isPackageBlocked("com.tencent.tmgp.sgame", defaultCfg))
+        assertTrue(GestureAppShield.isPackageBlocked("tv.danmaku.bili", defaultCfg))
+        assertTrue(GestureAppShield.isPackageBlocked("com.some.newgame.cn", defaultCfg))
+        assertFalse(GestureAppShield.isPackageBlocked("com.tencent.mm", defaultCfg))
+
+        val smartOffWithCustom = CustomGestureConfig(
+            smartBlockGamesAndVideo = false,
+            blockedAppPackages = setOf("com.custom.reader")
+        )
+        assertFalse(GestureAppShield.isPackageBlocked("com.tencent.tmgp.sgame", smartOffWithCustom))
+        assertTrue(GestureAppShield.isPackageBlocked("com.custom.reader", smartOffWithCustom))
+    }
+
+    // --- 13. v2.3.0 Bare-Decimal Payment Notifications & LFM3/Spark-X2.5 Catalog Tests ---
+    @Test
+    fun localNlpParser_parsesBareDecimalRealWorldNotifications() {
+        val wechatBare = LocalNlpParser.parsePaymentNotification(
+            packageName = "com.tencent.mm",
+            title = "微信支付",
+            content = "支付凭证：已支付15.00"
+        )
+        assertNotNull(wechatBare)
+        assertEquals(15.00, wechatBare!!.amount, 0.01)
+        assertEquals("EXPENSE", wechatBare.type)
+
+        val huabeiBare = LocalNlpParser.parsePaymentNotification(
+            packageName = "com.eg.android.AlipayGphone",
+            title = "支付宝",
+            content = "花呗消费 28.50，瑞幸咖啡"
+        )
+        assertNotNull(huabeiBare)
+        assertEquals(28.50, huabeiBare!!.amount, 0.01)
+        assertEquals("EXPENSE", huabeiBare.type)
+    }
+
+    @Test
+    fun modelStoreCatalog_includesLfm3AndSparkX25EdgeModels() {
+        val catalog = com.example.ai.LocalModelStoreManager.CATALOG
+        assertTrue(catalog.size >= 16)
+        assertTrue(catalog.any { it.id == "lfm3_vl_2b" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "lfm3_1_7b" && !it.supportsVision })
+        assertTrue(catalog.any { it.id == "spark_x25_1_7b" && !it.supportsVision })
+        assertTrue(catalog.any { it.id == "spark_x25_4b" && !it.supportsVision })
+
+        assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Liquid LFM3-VL 2B", "LFM3-VL-2B-LiteRT.litertlm"))
+        assertFalse(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("讯飞 Spark-X2.5 1.7B", "Spark-X2.5-1.7B.litertlm"))
+        assertEquals(-1L, TransactionEntity.NO_ACCOUNT_ID)
+    }
+
+    // --- 14. v2.4.0 NLP Direction, Context Merge, Self-Learning, Offline OCR & Custom Categories ---
+    @Test
+    fun localNlpParser_fixesParentTransferIncomeAndCommaContextFood() {
+        // Bug 1: "爸爸转了200块给我。" MUST be INCOME (200.0), NEVER EXPENSE!
+        val (incomeDrafts, incomeConf) = LocalNlpParser.parseBatchWithConfidence("爸爸转了200块给我。")
+        assertEquals(1, incomeDrafts.size)
+        assertEquals("INCOME", incomeDrafts.first().type)
+        assertEquals(200.0, incomeDrafts.first().amount, 0.01)
+        assertTrue(incomeDrafts.first().categoryId in setOf("allowance", "gift_in"))
+        assertTrue(incomeConf >= 0.85f)
+
+        // Bug 2: "今天中午吃黄焖鸡米饭，10块钱。" MUST merge comma context -> food (NOT other_exp!)
+        val (foodDrafts, foodConf) = LocalNlpParser.parseBatchWithConfidence("今天中午吃黄焖鸡米饭，10块钱。")
+        assertEquals(1, foodDrafts.size)
+        assertEquals("EXPENSE", foodDrafts.first().type)
+        assertEquals(10.0, foodDrafts.first().amount, 0.01)
+        assertEquals("food", foodDrafts.first().categoryId)
+        assertTrue(foodDrafts.first().note.contains("黄焖鸡"))
+        assertTrue(foodConf >= 0.85f)
+
+        // Merged coffee & milk tea category under "drink"
+        val tea = LocalNlpParser.parseSingleClause("霸王茶姬伯牙绝弦18块")
+        assertNotNull(tea)
+        assertEquals("drink", tea!!.categoryId)
+        assertEquals("咖啡奶茶", com.example.data.FinanceCatalog.findCategory("drink").name)
+    }
+
+    @Test
+    fun userLearningEngine_guardsAiMisclassificationAndAppliesPersonalMemory() {
+        // Simulate a 1.2B local LLM wrongly classifying "爸爸转了200块给我" as EXPENSE
+        val wrongAiDraft = listOf(
+            com.example.ai.ParsedTransactionDraft(
+                id = "d1",
+                type = "EXPENSE",
+                amount = 200.0,
+                categoryId = "other_exp",
+                note = "爸爸转账"
+            )
+        )
+        val guarded = com.example.ai.UserLearningEngine.applyGuardAndPersonalMemory(
+            drafts = wrongAiDraft,
+            sourceText = "爸爸转了200块给我。",
+            learnedRules = emptyList()
+        )
+        assertEquals("INCOME", guarded.first().type)
+
+        // Teach personal memory: "楼下老王" -> "food" (EXPENSE), verify it overrides default guess and injects few-shot prompt
+        val learned = com.example.ai.UserLearningEngine.upsertRule(
+            existing = emptyList(),
+            sourceText = "楼下老王25元",
+            correctedType = "EXPENSE",
+            correctedCategoryId = "food",
+            correctedAccountHint = "微信"
+        )
+        assertEquals(1, learned.size)
+        val parsedWithMemory = LocalNlpParser.parseBatchParagraph("楼下老王30块", learned)
+        assertEquals(1, parsedWithMemory.size)
+        assertEquals("food", parsedWithMemory.first().categoryId)
+        assertEquals("微信", parsedWithMemory.first().accountHint)
+
+        val hints = com.example.ai.UserLearningEngine.buildFewShotPromptHints("今天又去楼下老王消费了", learned)
+        assertTrue(hints.contains("food"))
+    }
+
+    @Test
+    fun receiptOcrTextParser_prioritizesActualPaidOverItemPrice() {
+        // Real screenshot text from Pinduoduo / Taobao order where item price is ¥15.23 but actual paid is ¥6
+        val ocrSample = """
+            豫农生鲜食品69 >
+            农家自种鲜甜糯玉米 5斤装
+            ¥15.23 x1
+            官方立减 -¥9.23
+            实付: ¥6 (免运费)
+            再来一单
+        """.trimIndent()
+        val (drafts, conf) = com.example.ai.ReceiptOcrTextParser.parseRecognizedReceiptText(ocrSample)
+        assertEquals(1, drafts.size)
+        assertEquals("EXPENSE", drafts.first().type)
+        assertEquals(6.0, drafts.first().amount, 0.01)
+        assertEquals("food", drafts.first().categoryId)
+        assertTrue(conf >= 0.80f)
+    }
+
+    @Test
+    fun customCategoriesAndExpandedOcrQwenModelStoreWorkCleanly() {
+        // Dynamic custom category registration
+        val customSpec = com.example.data.CustomCategorySpec(
+            id = "custom_camera_01",
+            name = "摄影器材",
+            type = "EXPENSE",
+            iconKey = "camera",
+            colorHex = 0xFF4A6580L
+        )
+        com.example.data.FinanceCatalog.setCustomCategories(listOf(customSpec))
+        try {
+            assertNotNull(com.example.data.FinanceCatalog.findCategoryOrNull("custom_camera_01"))
+            assertEquals("摄影器材", com.example.data.FinanceCatalog.findCategory("custom_camera_01").name)
+            assertEquals("custom_camera_01", com.example.data.FinanceCatalog.guessCategory("买摄影器材滤镜120元", "EXPENSE").id)
+        } finally {
+            com.example.data.FinanceCatalog.setCustomCategories(emptyList())
+        }
+
+        // Verify 21+ models including lightweight OCR & small Qwen multimodal models
+        val catalog = com.example.ai.LocalModelStoreManager.CATALOG
+        assertTrue(catalog.size >= 21)
+        assertTrue(catalog.any { it.id == "fastvlm_0_5b" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "smolvlm_256m" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "smolvlm2_500m" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "qwen2_vl_2b" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "smolvlm2_2_2b" && it.supportsVision })
+    }
+
+    // --- 15. v2.5.0 Multi-Model Cloud Provider Routing & Endpoint Security Tests ---
+    @Test
+    fun multiModelCloudProvider_routesIndividualModelsAndValidatesUrls() {
+        val provider = com.example.ai.ApiProfile(
+            id = "sf_provider_1",
+            name = "硅基流动",
+            engineType = com.example.ai.AiEngineType.CUSTOM_CLOUD_API,
+            baseUrl = "https://api.siliconflow.cn/v1",
+            modelName = "deepseek-ai/DeepSeek-V3",
+            models = listOf("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-VL-72B-Instruct"),
+            visionModels = setOf("Qwen/Qwen2.5-VL-72B-Instruct")
+        )
+        assertEquals(3, provider.effectiveModels.size)
+        assertFalse(provider.modelSupportsVision("deepseek-ai/DeepSeek-V3"))
+        assertTrue(provider.modelSupportsVision("Qwen/Qwen2.5-VL-72B-Instruct"))
+        assertTrue(provider.hasAnyVisionModel)
+
+        // Granular cloud_model route preserves colons in model IDs (e.g. OpenRouter `:free`)
+        val routeId = com.example.ai.ApiProfile.cloudModelRouteId("sf_provider_1", "qwen/qwen2.5-vl-72b-instruct:free")
+        val parsedRoute = com.example.ai.ApiProfile.extractCloudModelRoute(routeId)
+        assertNotNull(parsedRoute)
+        assertEquals("sf_provider_1", parsedRoute!!.first)
+        assertEquals("qwen/qwen2.5-vl-72b-instruct:free", parsedRoute.second)
+
+        // Models endpoint resolution across standard/versioned/beta bases
+        assertEquals("https://api.deepseek.com/v1/models", com.example.ai.OpenAiCompatibleClient.resolveModelsEndpointUrl("https://api.deepseek.com"))
+        assertEquals("https://api.siliconflow.cn/v1/models", com.example.ai.OpenAiCompatibleClient.resolveModelsEndpointUrl("https://api.siliconflow.cn/v1"))
+        assertEquals(
+            "https://generativelanguage.googleapis.com/v1beta/openai/models",
+            com.example.ai.OpenAiCompatibleClient.resolveModelsEndpointUrl("https://generativelanguage.googleapis.com/v1beta/openai")
+        )
+
+        // Strict URL scheme validation
+        assertTrue(com.example.ai.OpenAiCompatibleClient.isSafeHttpBaseUrl("https://api.deepseek.com"))
+        assertTrue(com.example.ai.OpenAiCompatibleClient.isSafeHttpBaseUrl("http://127.0.0.1:8787/v1"))
+        assertFalse(com.example.ai.OpenAiCompatibleClient.isSafeHttpBaseUrl("javascript:alert(1)"))
+        assertFalse(com.example.ai.OpenAiCompatibleClient.isSafeHttpBaseUrl("file:///etc/passwd"))
+        assertFalse(com.example.ai.OpenAiCompatibleClient.isSafeHttpBaseUrl("https://bad url.com/v1"))
+    }
+
+    // --- 16. v2.5.0 Precision Auto-Tagging, Learned Tag Memory, Per-Model LiteRT-LM Tuning & Stats Composition Filters ---
+    @Test
+    fun smartTaggingEngine_autoTagsMealTimeOutgoingTransferAndLearnedTagMemory() {
+        // Core real-world example: "今天中午吃了黄焖鸡，10块钱" -> food + ["吃饭", "午餐"]
+        val (lunchDrafts, lunchConf) = LocalNlpParser.parseBatchWithConfidence("今天中午吃了黄焖鸡，10块钱")
+        assertEquals(1, lunchDrafts.size)
+        assertEquals("EXPENSE", lunchDrafts.first().type)
+        assertEquals(10.0, lunchDrafts.first().amount, 0.01)
+        assertEquals("food", lunchDrafts.first().categoryId)
+        assertTrue(lunchDrafts.first().tags.contains("吃饭"))
+        assertTrue(lunchDrafts.first().tags.contains("午餐"))
+        assertTrue(lunchConf >= 0.85f)
+
+        // Breakfast + Dinner + Social AA multi-tag precision
+        val breakfast = LocalNlpParser.parseSingleClause("早饭包子豆浆8元")
+        assertNotNull(breakfast)
+        assertTrue(breakfast!!.tags.containsAll(listOf("吃饭", "早餐")))
+
+        val hotpotAa = LocalNlpParser.parseSingleClause("晚上和朋友聚餐火锅AA我付了200")
+        assertNotNull(hotpotAa)
+        assertTrue(hotpotAa!!.tags.containsAll(listOf("吃饭", "晚餐", "聚餐", "AA")))
+
+        // Bidirectional family transfer precision: "给妈妈转500" -> EXPENSE vs "妈妈转500给我" -> INCOME + 家人转账
+        val outgoingMom = LocalNlpParser.parseSingleClause("给妈妈转500块")
+        assertNotNull(outgoingMom)
+        assertEquals("EXPENSE", outgoingMom!!.type)
+        assertEquals(500.0, outgoingMom.amount, 0.01)
+
+        val incomingMom = LocalNlpParser.parseSingleClause("妈妈转500块给我")
+        assertNotNull(incomingMom)
+        assertEquals("INCOME", incomingMom!!.type)
+        assertTrue(incomingMom.tags.contains("家人转账"))
+
+        // Learned tag memory: user adds custom tag "工作日餐" to "黄焖鸡", subsequent parses auto-inherit it
+        val learnedWithTag = com.example.ai.UserLearningEngine.upsertRule(
+            existing = emptyList(),
+            sourceText = "中午吃了黄焖鸡10块",
+            correctedType = "EXPENSE",
+            correctedCategoryId = "food",
+            correctedTags = listOf("吃饭", "午餐", "工作日餐")
+        )
+        assertEquals(1, learnedWithTag.size)
+        assertTrue(learnedWithTag.first().preferredTags.contains("工作日餐"))
+
+        val parsedWithLearnedTag = LocalNlpParser.parseBatchParagraph("今天黄焖鸡米饭18块", learnedWithTag)
+        assertEquals(1, parsedWithLearnedTag.size)
+        assertTrue(parsedWithLearnedTag.first().tags.contains("工作日餐"))
+        assertTrue(parsedWithLearnedTag.first().tags.contains("吃饭"))
+    }
+
+    @Test
+    fun liteRtLmTuning_selectsPerModelAccelerationPatchStrideAndNoThink() {
+        // Qwen3.5 4B & Qwen3 0.6B: native /no_think directive to eliminate CoT latency
+        val qwen35 = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("Qwen3.5 4B", "Qwen3.5-4B.litertlm")
+        assertTrue(qwen35.promptDirectivePrefix.contains("/no_think"))
+        assertFalse(qwen35.preferCpuOverGpu)
+
+        val qwen3Tiny = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("Qwen3 0.6B", "Qwen3-0.6B.litertlm")
+        assertTrue(qwen3Tiny.promptDirectivePrefix.contains("/no_think"))
+        assertTrue(qwen3Tiny.preferCpuOverGpu)
+        assertTrue(qwen3Tiny.ultraCompactPrompt)
+
+        // SmolVLM 256M & FastVLM 0.5B: CPU decoder + 384px single-tile lock
+        val smol256 = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("SmolVLM 256M", "SmolVLM-256M.litertlm")
+        assertTrue(smol256.preferCpuOverGpu)
+        assertEquals(384, smol256.visionMaxDimPx)
+        assertTrue(smol256.ultraCompactPrompt)
+
+        // Qwen2-VL 2B: 28px merged patch stride alignment (448 = 16 * 28)
+        val qwen2Vl = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("Qwen2-VL 2B", "Qwen2-VL-2B-Instruct.litertlm")
+        assertEquals(28, qwen2Vl.visionPatchStride)
+        assertEquals(448, qwen2Vl.visionMaxDimPx)
+
+        // MiniCPM-OCR 1.0: higher resolution 560px / 14px stride for crisp paper receipts
+        val miniOcr = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("MiniCPM-OCR 1.0", "MiniCPM-OCR-1.0.litertlm")
+        assertEquals(560, miniOcr.visionMaxDimPx)
+        assertEquals(14, miniOcr.visionPatchStride)
+
+        // DeepSeek-R1: <think>-aware early JSON stopping
+        val deepSeekR1 = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("DeepSeek-R1 1.5B", "DeepSeek-R1-Distill-Qwen-1.5B.litertlm")
+        assertTrue(deepSeekR1.suppressThinkBlocks)
+
+        // Gemma 4 E2B, Liquid LFM3-VL, Spark-X2.5
+        val gemma4 = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("Gemma 4 E2B IT", "gemma-4-E2B-it.litertlm")
+        assertEquals(448, gemma4.visionMaxDimPx)
+        val lfm3Vl = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("Liquid LFM3-VL 2B", "LFM3-VL-2B.litertlm")
+        assertEquals(448, lfm3Vl.visionMaxDimPx)
+        val spark = com.example.ai.LiteRtLmEngineManager.resolveModelTuningProfile("讯飞 Spark-X2.5 1.7B", "Spark-X2.5-1.7B.litertlm")
+        assertTrue(spark.parseTimeoutMs >= 16_000L)
+    }
+
+    @Test
+    fun habitAnalyticsEngine_filtersSpendingCompositionByCategoryTagAndIntersection() {
+        val sample = listOf(
+            tx(id = 1L, categoryId = "food", amountCny = 18.0, tagsCsv = "吃饭,午餐", note = "黄焖鸡", timestamp = ts(2026, 12, 1)),
+            tx(id = 2L, categoryId = "food", amountCny = 42.0, tagsCsv = "吃饭,晚餐", note = "牛肉面", timestamp = ts(2026, 12, 2)),
+            tx(id = 3L, categoryId = "drink", amountCny = 16.0, tagsCsv = "奶茶,午餐", note = "午后奶茶", timestamp = ts(2026, 12, 2)),
+            tx(id = 4L, categoryId = "transport", amountCny = 6.0, tagsCsv = "", note = "地铁", timestamp = ts(2026, 12, 3))
+        )
+
+        // Filter by Category only ("food") -> 18 + 42 = 60
+        val foodOnly = HabitAnalyticsEngine.filterByDimension(sample, categoryId = "food", tag = null)
+        assertEquals(2, foodOnly.size)
+        assertEquals(60.0, foodOnly.sumOf { it.netExpenseCny }, 0.01)
+
+        // Filter by Tag only ("午餐") -> 18 + 16 = 34 across food & drink
+        val lunchOnly = HabitAnalyticsEngine.filterByDimension(sample, categoryId = null, tag = "午餐")
+        assertEquals(2, lunchOnly.size)
+        assertEquals(34.0, lunchOnly.sumOf { it.netExpenseCny }, 0.01)
+
+        // Filter by Category × #Tag intersection ("food" × "午餐") -> only the 18.0 黄焖鸡
+        val foodLunch = HabitAnalyticsEngine.filterByDimension(sample, categoryId = "food", tag = "午餐")
+        assertEquals(1, foodLunch.size)
+        assertEquals(18.0, foodLunch.first().netExpenseCny, 0.01)
+
+        // Tag composition slices for Donut Chart (foodOnly -> #吃饭 60, #晚餐 42, #午餐 18)
+        val foodTagSlices = HabitAnalyticsEngine.computeTagBreakdownAsSlices(
+            currentTxs = foodOnly,
+            prevPeriodTxs = emptyList(),
+            prevYearTxs = emptyList(),
+            targetType = "EXPENSE"
+        )
+        assertEquals(3, foodTagSlices.size)
+        assertEquals("tag::吃饭", foodTagSlices[0].category.id)
+        assertEquals("#吃饭", foodTagSlices[0].category.name)
+        assertEquals(60.0, foodTagSlices[0].amount, 0.01)
+
+        // All txs tag composition includes "未打标签" for the untagged subway ride
+        val allTagSlices = HabitAnalyticsEngine.computeTagBreakdownAsSlices(
+            currentTxs = sample,
+            prevPeriodTxs = emptyList(),
+            prevYearTxs = emptyList(),
+            targetType = "EXPENSE"
+        )
+        assertTrue(allTagSlices.any { it.category.id == HabitAnalyticsEngine.UNTAGGED_SLICE_ID && it.amount == 6.0 })
+    }
 }
+

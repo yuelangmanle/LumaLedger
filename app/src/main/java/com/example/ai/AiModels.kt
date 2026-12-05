@@ -11,8 +11,8 @@ enum class AiEngineType {
 enum class AiScenario(val displayName: String, val subtitle: String) {
     ADVISOR("深度财务复盘与对话", "月度消费归因、省钱方案与多轮问答"),
     BATCH_PARSE("一句话与批量自然语言整理", "输入一段流水，自动拆解多笔收支明细"),
-    RECEIPT_OCR("消费小票与截图视觉识别", "相册选图或截屏分享，提取金额与商户"),
-    AUTO_NOTIFY("自动记账通知语义增强", "监听微信/支付宝/银行通知并识别用途")
+    RECEIPT_OCR("消费小票与截图视觉识别", "相册多图或截屏分享，提取实付金额与商户"),
+    AUTO_NOTIFY("自动记账通知语义增强", "监听全平台支付通知并提取商户与用途")
 }
 
 @Immutable
@@ -22,15 +22,81 @@ data class ApiProfile(
     val engineType: AiEngineType,
     val baseUrl: String,
     val modelName: String,
+    val models: List<String> = emptyList(),
+    val visionModels: Set<String> = emptySet(),
+    val providerType: String = "custom",
+    val sourceTag: String = SOURCE_LOCAL,
     val encryptedApiKey: String = "",
     val enableThinking: Boolean = false,
     val supportsVision: Boolean = false,
     val lastLatencyMs: Long? = null,
     val isBuiltIn: Boolean = false
 ) {
+    /**
+     * Normalized deduplicated model list belonging to this single Base URL + API Key provider.
+     * Primary [modelName] is always included first when non-blank.
+     */
+    val effectiveModels: List<String>
+        get() = buildList {
+            if (modelName.isNotBlank()) add(modelName.trim())
+            models.forEach { raw ->
+                val clean = raw.trim()
+                if (clean.isNotBlank() && clean !in this) add(clean)
+            }
+        }
+
+    fun modelSupportsVision(targetModel: String): Boolean {
+        val clean = targetModel.trim()
+        if (clean.isEmpty()) return supportsVision
+        if (clean in visionModels) return true
+        if (supportsVision && clean == modelName) return true
+        return inferModelSupportsVision(clean)
+    }
+
+    val hasAnyVisionModel: Boolean
+        get() = supportsVision || effectiveModels.any { modelSupportsVision(it) }
+
     companion object {
         const val BUILTIN_GEMINI_ID = "builtin_gemini_firebase"
         const val LOCAL_LLM_ID = "local_litert_lm"
+        const val MLKIT_OFFLINE_OCR_ID = "mlkit_offline_ocr"
+        const val LOCAL_MODEL_PREFIX = "local_model::"
+        const val CLOUD_MODEL_PREFIX = "cloud_model::"
+
+        const val SOURCE_LOCAL = "local"
+        const val SOURCE_APILOT_PICK = "apilot_pick"
+        const val SOURCE_APILOT_GATEWAY = "apilot_gateway"
+        const val SOURCE_APILOT_JSON = "apilot_json"
+
+        fun localModelProfileId(modelId: String): String = "$LOCAL_MODEL_PREFIX$modelId"
+
+        fun extractLocalModelId(profileId: String): String? =
+            if (profileId.startsWith(LOCAL_MODEL_PREFIX)) profileId.removePrefix(LOCAL_MODEL_PREFIX) else null
+
+        fun cloudModelRouteId(profileId: String, modelId: String): String =
+            "$CLOUD_MODEL_PREFIX$profileId::$modelId"
+
+        /**
+         * Parses `cloud_model::<profileId>::<modelId>`. Preserves colons inside modelId (e.g. `qwen2.5:7b`).
+         */
+        fun extractCloudModelRoute(routeId: String): Pair<String, String>? {
+            if (!routeId.startsWith(CLOUD_MODEL_PREFIX)) return null
+            val rest = routeId.removePrefix(CLOUD_MODEL_PREFIX)
+            val sep = rest.indexOf("::")
+            if (sep <= 0 || sep + 2 >= rest.length) return null
+            return rest.substring(0, sep) to rest.substring(sep + 2)
+        }
+
+        fun inferModelSupportsVision(modelId: String): Boolean {
+            val lower = modelId.lowercase()
+            return listOf(
+                "-vl", "_vl", "vl-", "vision", "gpt-4o", "gpt-4.1", "gpt-4-turbo",
+                "o1", "o3", "o4", "gemini-", "claude-3", "claude-4", "claude-sonnet-4",
+                "glm-4v", "glm-4.5v", "pixtral", "llava", "minicpm-v", "internvl",
+                "step-1v", "step-1o", "qvq", "qwen2.5-vl", "qwen3-vl", "qwen-vl",
+                "doubao-1-5-vision", "yi-vision", "fastvlm", "smolvlm"
+            ).any { lower.contains(it) }
+        }
     }
 }
 
@@ -38,7 +104,7 @@ data class ApiProfile(
 data class ScenarioRouting(
     val advisorProfileId: String = ApiProfile.BUILTIN_GEMINI_ID,
     val batchParseProfileId: String = ApiProfile.LOCAL_LLM_ID,
-    val receiptOcrProfileId: String = ApiProfile.BUILTIN_GEMINI_ID,
+    val receiptOcrProfileId: String = ApiProfile.MLKIT_OFFLINE_OCR_ID,
     val autoNotifyProfileId: String = ApiProfile.LOCAL_LLM_ID
 ) {
     fun profileIdFor(scenario: AiScenario): String = when (scenario) {
@@ -60,6 +126,7 @@ data class ParsedTransactionDraft(
     val note: String,
     val reimburseStatus: String = "NONE",
     val splitAmount: Double = 0.0,
+    val tags: List<String> = emptyList(),
     val selected: Boolean = true
 )
 
@@ -68,7 +135,10 @@ data class AiParseResult(
     val drafts: List<ParsedTransactionDraft>,
     val engineLabel: String,
     val requiresFirebaseNotice: Boolean = false,
-    val infoBanner: String? = null
+    val infoBanner: String? = null,
+    val usedRuleFirst: Boolean = false,
+    val elapsedMs: Long = 0L,
+    val rawSourceText: String = ""
 )
 
 @Immutable
@@ -93,4 +163,22 @@ data class LocalModelRuntimeState(
     val lastSpeedTokPerSec: Float = 0f,
     val statusMessage: String = "未加载本地模型（当前由轻量离线规则引擎零延迟兜底）",
     val error: String? = null
+)
+
+enum class BackgroundJobStatus {
+    QUEUED,
+    RUNNING,
+    DONE,
+    FAILED
+}
+
+@Immutable
+data class BackgroundParseJob(
+    val id: String,
+    val label: String,
+    val kind: String, // "TEXT" or "RECEIPT"
+    val status: BackgroundJobStatus = BackgroundJobStatus.QUEUED,
+    val resultCount: Int = 0,
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis()
 )

@@ -5,16 +5,48 @@ import java.util.UUID
 import kotlin.math.roundToLong
 
 /**
- * Zero-latency on-device Chinese financial NLP parser.
+ * Zero-latency, precompiled-regex on-device Chinese financial NLP parser.
+ *
  * Parses single sentences (including colloquial Chinese yuan/jiao/fen like "1块3毛5", "两块五", "十块钱"),
  * messy multi-transaction paragraphs, and universal payment notifications from ANY app on the phone
  * (WeChat, Alipay, UnionPay, e-CNY, 18+ Banks, SMS, Meituan, Ele.me, Taobao, JD, PDD, Douyin, Didi, etc.).
+ * Automatically enriches every draft with precision categories + multi-tags (e.g. "中午吃了黄焖鸡" -> 餐饮 + [#吃饭, #午餐]).
  */
 object LocalNlpParser {
 
+    // All regexes precompiled once for zero hot-path allocation & sub-millisecond parsing
+    private val CLAUSE_SPLIT_REGEX = Regex("""[。\n;；!！?？,，、]+""")
+    private val BARE_DECIMAL_MONEY_REGEX = Regex("""\d+\.\d{1,2}""")
+    private val SMS_BRACKET_REGEX = Regex("""[【\[]([^】\]]{2,10})[】\]]""")
+    private val CARD_TAIL_REGEX = Regex("""尾号\s*\d{4}""")
+    private val FULL_DATE_REGEX = Regex("""\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日号]?""")
+    private val SHORT_DATE_REGEX = Regex("""\d{1,2}月\d{1,2}[日号]""")
+    private val CLOCK_TIME_REGEX = Regex("""\d{1,2}:\d{2}(?::\d{2})?""")
+    private val BALANCE_PHRASE_REGEX = Regex("""余额[为是：:]?\s*(?:人民币|¥|￥)?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?""")
+    private val NOTE_NUMERIC_STRIP_REGEX = Regex(
+        """(?:人民币|RMB|CNY|¥|￥|\$|€|£)?\s*\d+(?:\.\d{1,2})?\s*(?:块钱|元|块|CNY|RMB|USD|JPY|EUR|HKD|GBP|美元|日元|欧元|港币|英镑)?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val NOTE_FILLER_STRIP_REGEX = Regex(
+        """(?:今天|昨天|前天|刚才|刚刚|花了|付了|支付了?|用了|微信|支付宝|招行卡|储蓄卡|信用卡|现金|待报销|一共|共计|总共)"""
+    )
+    private val EXTRA_SPACE_REGEX = Regex("""\s+""")
+
+    private val MERCHANT_PATTERNS = listOf(
+        Regex("""向\s*([^\s，,。：:支付付款消费]{2,18}?)\s*(?:支付|付款|转账)"""),
+        Regex("""在\s*([^\s，,。：:消费支付]{2,18}?)\s*(?:消费|支付|刷卡|下单)"""),
+        Regex("""商户[名称]*[：:]\s*([^\s，,。]{2,18})"""),
+        Regex("""付款给\s*([^\s，,。]{2,18})"""),
+        Regex("""收款方[：:]\s*([^\s，,。]{2,18})"""),
+        Regex("""来自\s*([^\s，,。的]{2,16}?)\s*(?:的收款|转账|退款)""")
+    )
+
     private val incomeKeywords = listOf(
         "收入", "工资", "发薪", "奖金", "报销", "退款", "返现", "收款", "到账",
-        "稿费", "兼职", "分红", "收益", "利息", "还钱", "收到", "进账", "转入", "赚了"
+        "稿费", "兼职", "分红", "收益", "利息", "还钱", "收到", "进账", "转入", "赚了",
+        "生活费", "零花钱", "压岁钱", "收到红包", "抢红包", "中奖", "发红包给我",
+        "转给我", "打给我", "发给我", "还给我", "退给我", "汇给我", "给我转", "给我打",
+        "二手卖出", "闲鱼卖出", "卖掉", "卖了", "回款", "补贴", "津贴", "奖学金"
     )
 
     private val accountHints = listOf(
@@ -78,7 +110,7 @@ object LocalNlpParser {
     )
 
     private val strongAmountRegex = Regex(
-        """(?:花了|消费|支付|实付|付款|扣款|扣费|支出|付了|收了|收到|到账|赚了|报销了?|转入|转出|收入|入账|代扣|缴费|用了|买了.*?|吃了.*?|打车|地铁|拉面|奶茶|咖啡|房租|人民币|RMB|¥|￥|\$|€|£)\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)|(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块|美元|日元|欧元|港币|英镑|CNY|USD|JPY|EUR|HKD|GBP)""",
+        """(?:花了|消费|支付|实付|付款|扣款|扣费|支出|付了|收了|收到|到账|赚了|报销了?|转入|转出|转了|打了|发了|给了|收入|入账|代扣|缴费|用了|买了.*?|吃了.*?|喝了.*?|打车|地铁|拉面|奶茶|咖啡|房租|人民币|RMB|¥|￥|\$|€|£)\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)|(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块|美元|日元|欧元|港币|英镑|CNY|USD|JPY|EUR|HKD|GBP)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -96,7 +128,20 @@ object LocalNlpParser {
         "支付成功", "付款成功", "消费", "扣款", "扣费", "实付", "已支付", "已付款",
         "支出", "交易金额", "收款", "到账", "转入", "入账", "退款成功", "已退款",
         "代扣", "自动扣款", "刷卡", "网上支付", "快捷支付", "扫码支付", "账单支付",
-        "付款给", "向", "已扣", "转出"
+        "付款给", "已扣", "转出", "支付凭证", "付款金额", "消费金额", "动账提醒",
+        "交易提醒", "扫二维码付款", "转账给", "零钱支付", "花呗", "白条", "微信支付",
+        "你有一笔", "成功支付", "成功付款", "支付了", "付款了", "扣除"
+    )
+
+    private val dedicatedPaymentPackages = listOf(
+        "com.eg.android.AlipayGphone",
+        "com.unionpay",
+        "cn.gov.pbc.dcep",
+        "com.cmbchina", "cmb.pb", "com.icbc", "com.chinamworld", "com.android.bankabc",
+        "com.bankcomm", "com.pingan", "com.spdb", "com.ecitic", "com.cebbank",
+        "com.cgbchina", "com.cib.cibmb", "com.yitong.mbank.psbc",
+        "com.huawei.wallet", "com.mipay.wallet", "com.finshell.wallet", "com.vivo.wallet",
+        "com.google.android.apps.walletnfcrel"
     )
 
     private val appPackageNameMap = listOf(
@@ -141,68 +186,150 @@ object LocalNlpParser {
         "mms", "messaging", "sms", "contacts.mms", "incallui"
     )
 
-    fun parseBatchParagraph(rawInput: String): List<ParsedTransactionDraft> {
-        val cleaned = rawInput.trim()
-        if (cleaned.isBlank()) return emptyList()
+    private val notificationIncomeKeywords = listOf("收款", "到账", "转入", "退款", "收入", "入账", "返现")
+    private val notificationExpenseKeywords = listOf("支付", "付款", "消费", "扣款", "扣费", "支出", "实付", "代扣", "转出", "扣除")
 
-        val clauses = cleaned.split(Regex("""[。\n;；!！?？,，、]+"""))
+    fun parseBatchParagraph(
+        rawInput: String,
+        learnedRules: List<LearnedCorrectionRule> = emptyList()
+    ): List<ParsedTransactionDraft> = parseBatchWithConfidence(rawInput, learnedRules).first
+
+    /**
+     * Parses a sentence or multi-item paragraph and returns `(drafts, confidence 0f..1f)`.
+     * Crucially merges dangling context clauses (e.g. "今天中午吃黄焖鸡米饭" + "10块钱")
+     * before extracting amounts so context and meal-time tags are never lost across commas.
+     */
+    fun parseBatchWithConfidence(
+        rawInput: String,
+        learnedRules: List<LearnedCorrectionRule> = emptyList()
+    ): Pair<List<ParsedTransactionDraft>, Float> {
+        val cleaned = rawInput.trim()
+        if (cleaned.isBlank()) return emptyList<ParsedTransactionDraft>() to 0f
+
+        val rawClauses = cleaned.split(CLAUSE_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotBlank() }
 
+        // Merge clauses that have context but no amount into the following clause that carries the amount
+        // Example: ["今天中午吃黄焖鸡米饭", "10块钱"] -> ["今天中午吃黄焖鸡米饭 10块钱"]
+        val mergedClauses = mutableListOf<String>()
+        var pendingContext = ""
+        for (piece in rawClauses) {
+            val amt = extractAmount(piece)
+            if (amt == null || amt <= 0.0) {
+                pendingContext = if (pendingContext.isBlank()) piece else "$pendingContext $piece"
+            } else {
+                val combined = if (pendingContext.isNotBlank()) {
+                    val out = "$pendingContext $piece"
+                    pendingContext = ""
+                    out
+                } else {
+                    piece
+                }
+                mergedClauses.add(combined)
+            }
+        }
+        // If trailing context remains after the last drafted clause (e.g. "10块钱，吃黄焖鸡"), attach to last clause
+        if (pendingContext.isNotBlank() && mergedClauses.isNotEmpty()) {
+            val lastIdx = mergedClauses.lastIndex
+            mergedClauses[lastIdx] = "${mergedClauses[lastIdx]} $pendingContext"
+        }
+
         val drafts = mutableListOf<ParsedTransactionDraft>()
-        for (clause in clauses) {
-            val draft = parseSingleClause(clause)
+        var totalConfidence = 0f
+        for (clause in mergedClauses) {
+            val (draft, conf) = parseSingleClauseWithConfidence(clause, learnedRules)
             if (draft != null) {
                 drafts.add(draft)
+                totalConfidence += conf
             }
         }
 
         if (drafts.isEmpty()) {
-            parseSingleClause(cleaned)?.let { drafts.add(it) }
+            val (single, conf) = parseSingleClauseWithConfidence(cleaned, learnedRules)
+            if (single != null) {
+                drafts.add(single)
+                return drafts to conf
+            }
+            return emptyList<ParsedTransactionDraft>() to 0f
         }
-        return drafts
+        val avgConf = (totalConfidence / drafts.size).coerceIn(0f, 1f)
+        return drafts to avgConf
     }
 
-    fun parseSingleClause(clause: String): ParsedTransactionDraft? {
-        val amount = extractAmount(clause) ?: return null
-        if (amount <= 0.0) return null
+    fun parseSingleClause(
+        clause: String,
+        learnedRules: List<LearnedCorrectionRule> = emptyList()
+    ): ParsedTransactionDraft? = parseSingleClauseWithConfidence(clause, learnedRules).first
 
-        val isIncome = incomeKeywords.any { clause.contains(it) } &&
+    private fun parseSingleClauseWithConfidence(
+        clause: String,
+        learnedRules: List<LearnedCorrectionRule>
+    ): Pair<ParsedTransactionDraft?, Float> {
+        val amount = extractAmount(clause) ?: return null to 0f
+        if (amount <= 0.0) return null to 0f
+
+        val directionalType = UserLearningEngine.detectStrongDirectionalType(clause)
+        val isIncomeByKeyword = incomeKeywords.any { clause.contains(it) } &&
             !clause.contains("待报销") &&
             !clause.contains("需要报销") &&
             !clause.contains("垫付")
 
-        val type = if (isIncome) "INCOME" else "EXPENSE"
+        val type = when {
+            directionalType != null -> directionalType
+            isIncomeByKeyword -> "INCOME"
+            else -> "EXPENSE"
+        }
         val currency = detectCurrency(clause)
         val account = detectAccount(clause)
-        val category = FinanceCatalog.guessCategory(clause, type)
+        val matchedCat = FinanceCatalog.guessCategory(clause, type)
 
         val reimburseStatus = when {
-            clause.contains("AA") || clause.contains("aa") || clause.contains("平摊") || clause.contains("垫付") -> "PENDING_AA"
+            clause.contains("AA", ignoreCase = true) || clause.contains("平摊") || clause.contains("垫付") -> "PENDING_AA"
             clause.contains("待报销") || clause.contains("可报销") || (clause.contains("出差") && type == "EXPENSE") -> "PENDING_REIMBURSE"
             else -> "NONE"
         }
 
         val splitAmount = when (reimburseStatus) {
-            "PENDING_AA" -> amount / 2.0
+            "PENDING_AA" -> ((amount / 2.0) * 100.0).roundToLong() / 100.0
             "PENDING_REIMBURSE" -> amount
             else -> 0.0
         }
 
-        val note = buildCleanNote(clause, category.name)
+        val note = buildCleanNote(clause, matchedCat.name)
+        val inferredTags = SmartTaggingEngine.inferTags(
+            rawText = clause,
+            categoryId = matchedCat.id,
+            type = type
+        )
 
-        return ParsedTransactionDraft(
+        val rawDraft = ParsedTransactionDraft(
             id = UUID.randomUUID().toString(),
             type = type,
             amount = amount,
             currencyCode = currency,
-            categoryId = category.id,
+            categoryId = matchedCat.id,
             accountHint = account,
             note = note,
             reimburseStatus = reimburseStatus,
             splitAmount = splitAmount,
+            tags = inferredTags,
             selected = true
         )
+        val finalDraft = UserLearningEngine.applyGuardAndPersonalMemory(rawDraft, clause, learnedRules)
+
+        // Score rule confidence for Rule-First Hybrid Routing:
+        // High confidence (>= 0.85) -> 0ms instant answer! Lower -> auto-escalate to AI if desired.
+        val hasLearnedRule = UserLearningEngine.findBestMatch(clause, learnedRules) != null
+        val isSpecificCategory = finalDraft.categoryId != "other_exp" && finalDraft.categoryId != "other_inc"
+        var confidence = 0.72f
+        if (hasLearnedRule) confidence += 0.26f
+        if (isSpecificCategory) confidence += 0.16f
+        if (directionalType != null || isIncomeByKeyword) confidence += 0.10f
+        if (account.isNotBlank()) confidence += 0.05f
+        if (finalDraft.tags.isNotEmpty()) confidence += 0.03f
+        if (clause.length > 42 && !hasLearnedRule) confidence -= 0.15f // Complex narration benefits from LLM
+        return finalDraft to confidence.coerceIn(0f, 1f)
     }
 
     /**
@@ -216,30 +343,46 @@ object LocalNlpParser {
         // 1. Strict spam / OTP / marketing rejection
         if (notificationSpamMarkers.any { full.contains(it, ignoreCase = true) }) return null
 
-        // 2. Skip normal WeChat/QQ chat messages that aren't official payment notices
+        // 2. Skip normal WeChat chat messages that aren't official payment / transfer notices
         if (packageName == "com.tencent.mm") {
             val isOfficialWeChatPay = title.contains("微信支付") ||
                 title.contains("微信收款") ||
+                title.contains("微信转账") ||
+                title.contains("服务通知") ||
                 content.contains("微信支付") ||
                 content.contains("支付成功") ||
+                content.contains("支付凭证") ||
                 content.contains("收款到账") ||
                 content.contains("零钱通") ||
                 content.contains("付款给") ||
                 content.contains("已支付") ||
-                content.contains("赞赏码")
+                content.contains("已付款") ||
+                content.contains("扣费") ||
+                content.contains("扣款") ||
+                content.contains("赞赏码") ||
+                content.contains("微信收款助手")
             if (!isOfficialWeChatPay) return null
         }
 
-        // 3. Require explicit transaction verb + money evidence so random app alerts never false-trigger
+        // 3. Require explicit transaction verb + money evidence
+        val isDedicatedPaymentApp = dedicatedPaymentPackages.any { packageName.contains(it, ignoreCase = true) } ||
+            packageName == "com.tencent.mm"
         val hasStrongVerb = strongPaymentVerbs.any { full.contains(it) }
-        val hasCurrencySymbol = full.contains("¥") || full.contains("￥") || full.contains("元") || full.contains("RMB") || full.contains("人民币")
-        if (!hasStrongVerb || !hasCurrencySymbol) return null
+        val hasCurrencySymbol = full.contains("¥") || full.contains("￥") || full.contains("元") ||
+            full.contains("RMB", ignoreCase = true) || full.contains("CNY", ignoreCase = true) ||
+            full.contains("人民币") || full.contains("$") || full.contains("块")
+        val hasBareDecimalMoney = BARE_DECIMAL_MONEY_REGEX.containsMatchIn(full)
+
+        if (!hasStrongVerb) return null
+        if (!hasCurrencySymbol && !(hasBareDecimalMoney && (isDedicatedPaymentApp || full.contains("支付") || full.contains("付款") || full.contains("消费") || full.contains("扣款") || full.contains("收款") || full.contains("实付")))) {
+            return null
+        }
 
         val amount = extractAmount(full) ?: return null
         if (amount <= 0.0 || amount > 10_000_000.0) return null
 
-        val isIncome = listOf("收款", "到账", "转入", "退款", "收入", "入账", "返现").any { full.contains(it) } &&
-            !listOf("支付", "付款", "消费", "扣款", "扣费", "支出", "实付", "代扣", "转出").any { full.contains(it) }
+        val isIncome = notificationIncomeKeywords.any { full.contains(it) } &&
+            !notificationExpenseKeywords.any { full.contains(it) }
 
         val type = if (isIncome) "INCOME" else "EXPENSE"
         val sourceApp = resolveSourceAppName(packageName, title, full)
@@ -253,6 +396,7 @@ object LocalNlpParser {
 
         val merchant = extractMerchant(full) ?: sourceApp
         val category = FinanceCatalog.guessCategory("$merchant $sourceApp $full", type)
+        val tags = SmartTaggingEngine.inferTags("$merchant $sourceApp $full", category.id, type)
 
         return ParsedNotificationRecord(
             sourceApp = sourceApp,
@@ -261,7 +405,8 @@ object LocalNlpParser {
             amount = amount,
             type = type,
             categoryId = category.id,
-            rawText = full
+            rawText = full,
+            tags = tags
         )
     }
 
@@ -270,8 +415,7 @@ object LocalNlpParser {
         for ((pkgKey, label) in appPackageNameMap) {
             if (pkgLower.contains(pkgKey.lowercase())) return label
         }
-        // Check SMS bank signature like 【招商银行】 / 【工商银行】
-        val smsBracket = Regex("""[【\[]([^】\]]{2,10})[】\]]""").find(full)?.groupValues?.getOrNull(1)
+        val smsBracket = SMS_BRACKET_REGEX.find(full)?.groupValues?.getOrNull(1)
         if (!smsBracket.isNullOrBlank()) return smsBracket
 
         return when {
@@ -305,13 +449,13 @@ object LocalNlpParser {
     }
 
     fun extractAmount(text: String): Double? {
-        // 0. Strip card tail numbers (尾号1234), dates, and times so they are never mistaken for money
+        // 0. Strip card tail numbers (尾号1234), dates, times, and balance suffixes using precompiled regexes
         val sanitized = text
-            .replace(Regex("""尾号\s*\d{4}"""), " ")
-            .replace(Regex("""\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日号]?"""), " ")
-            .replace(Regex("""\d{1,2}月\d{1,2}[日号]"""), " ")
-            .replace(Regex("""\d{1,2}:\d{2}(?::\d{2})?"""), " ")
-            .replace(Regex("""余额[为是：:]?\s*(?:人民币|¥|￥)?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?"""), " ")
+            .replace(CARD_TAIL_REGEX, " ")
+            .replace(FULL_DATE_REGEX, " ")
+            .replace(SHORT_DATE_REGEX, " ")
+            .replace(CLOCK_TIME_REGEX, " ")
+            .replace(BALANCE_PHRASE_REGEX, " ")
 
         // 1. Colloquial Chinese yuan/jiao/fen (e.g., "1块3毛5" -> 1.35, "两块五" -> 2.5)
         colloquialYuanJiaoFenRegex.find(sanitized)?.let { m ->
@@ -419,15 +563,7 @@ object LocalNlpParser {
     }
 
     private fun extractMerchant(text: String): String? {
-        val patterns = listOf(
-            Regex("""向\s*([^\s，,。：:支付付款消费]{2,18}?)\s*(?:支付|付款|转账)"""),
-            Regex("""在\s*([^\s，,。：:消费支付]{2,18}?)\s*(?:消费|支付|刷卡|下单)"""),
-            Regex("""商户[名称]*[：:]\s*([^\s，,。]{2,18})"""),
-            Regex("""付款给\s*([^\s，,。]{2,18})"""),
-            Regex("""收款方[：:]\s*([^\s，,。]{2,18})"""),
-            Regex("""来自\s*([^\s，,。的]{2,16}?)\s*(?:的收款|转账|退款)""")
-        )
-        for (p in patterns) {
+        for (p in MERCHANT_PATTERNS) {
             val found = p.find(text)?.groupValues?.getOrNull(1)?.trim()
             if (!found.isNullOrBlank()) return found
         }
@@ -439,8 +575,9 @@ object LocalNlpParser {
             .replace(colloquialYuanJiaoFenRegex, "")
             .replace(chineseSimpleYuanRegex, "")
             .replace(colloquialJiaoOnlyRegex, "")
-            .replace(Regex("""(?:人民币|¥|￥|\$|€|£)?\s*\d+(?:\.\d{1,2})?\s*(?:块钱|元|块|CNY|RMB|USD|JPY|EUR|HKD|GBP|美元|日元|欧元|港币|英镑)?""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""(花了|付了|支付了?|用了|微信|支付宝|招行卡|储蓄卡|信用卡|现金|待报销)"""), "")
+            .replace(NOTE_NUMERIC_STRIP_REGEX, "")
+            .replace(NOTE_FILLER_STRIP_REGEX, "")
+            .replace(EXTRA_SPACE_REGEX, " ")
             .trim()
         return cleaned.take(28).ifBlank { fallback }
     }
@@ -453,5 +590,6 @@ data class ParsedNotificationRecord(
     val amount: Double,
     val type: String,
     val categoryId: String,
-    val rawText: String
+    val rawText: String,
+    val tags: List<String> = emptyList()
 )

@@ -49,8 +49,6 @@ import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.auto.BackTapSensorDetector
-import com.example.auto.GestureAction
 import com.example.auto.GestureTrigger
 import com.example.auto.NotificationHelper
 import com.example.firebase.attemptSilentGoogleSignIn
@@ -68,9 +66,11 @@ import com.example.ui.components.LumaQuickAddOrb
 import com.example.ui.components.lumaDepthLayer
 import com.example.ui.screens.AiAdvisorScreen
 import com.example.ui.screens.AiEngineHubDialog
+import com.example.ui.screens.AutoAccountingHubDialog
 import com.example.ui.screens.ChangelogDialog
 import com.example.ui.screens.GestureStrokePadDialog
 import com.example.ui.screens.GestureStudioDialog
+import com.example.ui.screens.LedgerPreferencesDialog
 import com.example.ui.screens.LedgerScreen
 import com.example.ui.screens.ProfileHubScreen
 import com.example.ui.screens.SavingsAssetsScreen
@@ -92,7 +92,6 @@ import kotlin.math.roundToInt
 class MainActivity : FragmentActivity() {
 
     private val viewModel: LumaViewModel by viewModels()
-    private var backTapDetector: BackTapSensorDetector? = null
     private lateinit var credentialManager: CredentialManager
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -102,21 +101,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         credentialManager = CredentialManager.create(this)
         NotificationHelper.ensureChannel(this)
-        handleShareIntent(intent)
-
-        backTapDetector = BackTapSensorDetector(
-            context = this,
-            onDoubleTap = {
-                runOnUiThread {
-                    viewModel.handleGestureTriggered(GestureTrigger.BACK_DOUBLE_TAP, readClipboardText())
-                }
-            },
-            onTripleTap = {
-                runOnUiThread {
-                    viewModel.handleGestureTriggered(GestureTrigger.BACK_TRIPLE_TAP, readClipboardText())
-                }
-            }
-        )
+        handleIncomingIntent(intent)
 
         setContent {
             val dashboard by viewModel.dashboard.collectAsStateWithLifecycle()
@@ -129,13 +114,18 @@ class MainActivity : FragmentActivity() {
             val toast by viewModel.toast.collectAsStateWithLifecycle()
             val aiState by viewModel.aiState.collectAsStateWithLifecycle()
             val localModelState by viewModel.localModelState.collectAsStateWithLifecycle()
+            val aiConcurrencyStats by viewModel.aiConcurrencyStats.collectAsStateWithLifecycle()
+            val backgroundParseRunningCount by viewModel.backgroundParseRunningCount.collectAsStateWithLifecycle()
             val modelStoreState by viewModel.modelStoreState.collectAsStateWithLifecycle()
             val cloudLiveStatus by viewModel.cloudLiveStatus.collectAsStateWithLifecycle()
             val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
             val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+            val pendingApilotImport by viewModel.pendingApilotImport.collectAsStateWithLifecycle()
 
             val scope = rememberCoroutineScope()
             var apiHubOpen by remember { mutableStateOf(false) }
+            var autoAccountingHubOpen by remember { mutableStateOf(false) }
+            var ledgerPreferencesOpen by remember { mutableStateOf(false) }
             var gestureStudioOpen by remember { mutableStateOf(false) }
             var strokePadOpen by remember { mutableStateOf(false) }
             var changelogOpen by remember { mutableStateOf(false) }
@@ -201,24 +191,7 @@ class MainActivity : FragmentActivity() {
                 viewModel.bindAuthenticatedCloudObserver(currentUser?.uid)
             }
 
-            // Dynamically sync hardware Back-Tap sensor with user customization
             val gestureConfig = dashboard.prefs.gestureConfig
-            DisposableEffect(
-                gestureConfig.backTapEnabled,
-                gestureConfig.backTapSensitivity,
-                gestureConfig.backTripleTapAction
-            ) {
-                backTapDetector?.sensitivity = gestureConfig.backTapSensitivity
-                backTapDetector?.tripleTapEnabled = gestureConfig.backTripleTapAction != GestureAction.NONE
-                if (gestureConfig.backTapEnabled) {
-                    backTapDetector?.start()
-                } else {
-                    backTapDetector?.stop()
-                }
-                onDispose {
-                    backTapDetector?.stop()
-                }
-            }
 
             // BackHandler returns to Home Ledger tab from secondary pager tabs
             BackHandler(enabled = activeTab != MainTab.LEDGER) {
@@ -242,8 +215,9 @@ class MainActivity : FragmentActivity() {
                         }
                     )
                 } else {
-                    val anyModalOpen = quickEntryVisible || apiHubOpen || gestureStudioOpen ||
-                        strokePadOpen || changelogOpen || updateDialogOpen
+                    val anyModalOpen = quickEntryVisible || apiHubOpen || autoAccountingHubOpen ||
+                        ledgerPreferencesOpen || gestureStudioOpen || strokePadOpen || changelogOpen ||
+                        updateDialogOpen || pendingApilotImport != null
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -291,7 +265,9 @@ class MainActivity : FragmentActivity() {
                                                 onBulkDeleteTransactions = viewModel::bulkDeleteTransactions,
                                                 onSettleReimburse = viewModel::settleReimbursement,
                                                 onConfirmAutoRecord = viewModel::confirmPendingAutoRecord,
+                                                onConfirmAllAutoRecords = viewModel::confirmAllPendingAutoRecords,
                                                 onDismissAutoRecord = viewModel::dismissPendingAutoRecord,
+                                                backgroundParseRunningCount = backgroundParseRunningCount,
                                                 onSimulateAutoNotify = {
                                                     viewModel.simulatePaymentNotification("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE")
                                                 },
@@ -336,54 +312,19 @@ class MainActivity : FragmentActivity() {
                                                 state = dashboard,
                                                 localModelState = localModelState,
                                                 currentUser = currentUser,
-                                                cloudLiveStatus = cloudLiveStatus,
-                                                isCloudSyncing = isCloudSyncing,
                                                 updateCheckState = updateCheckState,
-                                                onSignInGoogle = {
-                                                    signInWithGoogleInteractive(
-                                                        activity = this@MainActivity,
-                                                        credentialManager = credentialManager,
-                                                        scope = scope,
-                                                        onSuccess = {
-                                                            currentUser = safeCurrentFirebaseUser(this@MainActivity)
-                                                            viewModel.showToast("Google 登录成功 · 可随时备份或恢复云端账本")
-                                                        },
-                                                        onError = { msg ->
-                                                            viewModel.showToast("Google 登录失败：$msg", isWarning = true)
-                                                        }
-                                                    )
-                                                },
-                                                onSignOutGoogle = {
-                                                    signOutGoogle(
-                                                        credentialManager = credentialManager,
-                                                        scope = scope,
-                                                        onSignOutComplete = {
-                                                            currentUser = null
-                                                            viewModel.showToast("已退出 Google 账号 · 保持本地模式运行")
-                                                        }
-                                                    )
-                                                },
-                                                onPushToCloud = viewModel::pushLocalDataToCloud,
-                                                onPullFromCloud = viewModel::pullCloudDataToLocal,
                                                 onOpenApiHub = { apiHubOpen = true },
+                                                onOpenAutoAccountingHub = { autoAccountingHubOpen = true },
                                                 onOpenGestureStudio = { gestureStudioOpen = true },
+                                                onOpenLedgerPreferences = { ledgerPreferencesOpen = true },
                                                 onOpenChangelog = { changelogOpen = true },
                                                 onCheckForUpdate = {
                                                     updateDialogOpen = true
                                                     viewModel.checkForAppUpdate()
                                                 },
-                                                onCreateLedger = viewModel::createLedger,
-                                                onDeleteLedger = viewModel::deleteLedger,
                                                 onSetDarkMode = viewModel::setDarkMode,
                                                 onTogglePrivacyMask = viewModel::togglePrivacyMask,
                                                 onSetBiometricLock = viewModel::setBiometricLock,
-                                                onSetPaydayStartDay = viewModel::setPaydayStartDay,
-                                                onSetBudgetRolloverEnabled = viewModel::setBudgetRolloverEnabled,
-                                                onSaveQuickTemplate = viewModel::saveQuickTemplate,
-                                                onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
-                                                onExecuteQuickTemplate = viewModel::executeQuickTemplate,
-                                                onSetAutoListenSources = viewModel::setAutoListenSources,
-                                                onSimulatePaymentNotify = viewModel::simulatePaymentNotification,
                                                 onExportCsv = viewModel::exportCsvToUri,
                                                 onExportBackup = viewModel::exportJsonBackupToUri,
                                                 onRestoreBackup = viewModel::restoreJsonBackupFromUri
@@ -469,11 +410,17 @@ class MainActivity : FragmentActivity() {
                             editingTx = editingTx,
                             incomingText = incomingText,
                             incomingImageUri = incomingImage,
+                            backgroundParseRunningCount = backgroundParseRunningCount,
                             onDismiss = viewModel::closeQuickEntry,
                             onSaveSingle = viewModel::saveTransaction,
                             onSaveQuickTemplate = viewModel::saveQuickTemplate,
+                            onCreateCustomCategory = viewModel::createCustomCategory,
+                            onDeleteCustomCategory = viewModel::deleteCustomCategory,
+                            onAddCustomTags = viewModel::addCustomTags,
                             onParseNaturalText = viewModel::parseNaturalLanguage,
-                            onParseReceiptUri = viewModel::parseReceiptUri,
+                            onParseReceiptUris = viewModel::parseReceiptUris,
+                            onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
+                            onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
                             onUpdateDraft = viewModel::updateParsedDraft,
                             onSaveBatchDrafts = viewModel::saveParsedDraftsBatch
                         )
@@ -484,14 +431,25 @@ class MainActivity : FragmentActivity() {
                             state = dashboard,
                             aiState = aiState,
                             localModelState = localModelState,
+                            aiConcurrencyStats = aiConcurrencyStats,
                             modelStoreState = modelStoreState,
                             modelStoreCatalog = viewModel.modelStoreCatalog,
+                            pendingApilotImport = pendingApilotImport,
                             onDismiss = { apiHubOpen = false },
                             onSetScenarioRoute = viewModel::setScenarioRouting,
                             onSetProfileAsDefault = viewModel::setProfileAsDefaultForAll,
-                            onSaveCustomProfile = viewModel::saveCustomApiProfile,
+                            onSetProfileDefaultModel = viewModel::setProfileDefaultModel,
+                            onSaveCustomProvider = viewModel::saveCustomProvider,
+                            onFetchProviderModels = viewModel::fetchProviderModels,
                             onDeleteCustomProfile = viewModel::deleteCustomApiProfile,
                             onTestProfile = viewModel::testApiProfile,
+                            onEncodeApilotExportJson = viewModel::encodeApilotExportJson,
+                            onStageApilotImportFromIntent = viewModel::stageApilotImportFromIntent,
+                            onStageApilotImportFromUri = viewModel::stageApilotImportFromUri,
+                            onStageApilotImportFromJson = { json -> viewModel.stageApilotImportFromJson(json) },
+                            onConfirmApilotImport = viewModel::confirmPendingApilotImport,
+                            onDismissApilotImport = viewModel::dismissPendingApilotImport,
+                            onShowMessage = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
                             onSelectMirrorSource = viewModel::selectModelMirrorSource,
                             onSelectModelFolder = viewModel::selectCustomModelFolder,
                             onResetModelFolder = viewModel::resetModelFolderToDefault,
@@ -503,22 +461,81 @@ class MainActivity : FragmentActivity() {
                             onDeleteStoreModel = viewModel::deleteDownloadedStoreModel,
                             onImportLocalModel = viewModel::importLocalModelFromUri,
                             onToggleLocalGpu = viewModel::toggleLocalModelGpu,
-                            onClearLocalModel = viewModel::clearLocalModel
+                            onClearLocalModel = viewModel::clearLocalModel,
+                            onSetRuleFirstEnabled = viewModel::setRuleFirstEnabled,
+                            onDeleteLearnedRule = viewModel::deleteLearnedRule,
+                            onClearAllLearnedRules = viewModel::clearAllLearnedRules
+                        )
+                    } else if (pendingApilotImport != null) {
+                        com.example.ui.screens.ApilotImportReviewDialog(
+                            pending = pendingApilotImport!!,
+                            existingProfiles = dashboard.prefs.apiProfiles,
+                            onDismiss = viewModel::dismissPendingApilotImport,
+                            onConfirmImport = viewModel::confirmPendingApilotImport
+                        )
+                    }
+
+                    if (autoAccountingHubOpen) {
+                        AutoAccountingHubDialog(
+                            state = dashboard,
+                            onDismiss = { autoAccountingHubOpen = false },
+                            onSetAutoListenSources = viewModel::setAutoListenSources,
+                            onSimulatePaymentNotify = viewModel::simulatePaymentNotification
+                        )
+                    }
+
+                    if (ledgerPreferencesOpen) {
+                        LedgerPreferencesDialog(
+                            state = dashboard,
+                            currentUser = currentUser,
+                            cloudLiveStatus = cloudLiveStatus,
+                            isCloudSyncing = isCloudSyncing,
+                            onDismiss = { ledgerPreferencesOpen = false },
+                            onSignInGoogle = {
+                                signInWithGoogleInteractive(
+                                    activity = this@MainActivity,
+                                    credentialManager = credentialManager,
+                                    scope = scope,
+                                    onSuccess = {
+                                        currentUser = safeCurrentFirebaseUser(this@MainActivity)
+                                        viewModel.showToast("Google 登录成功 · 可随时备份或恢复云端账本")
+                                    },
+                                    onError = { msg ->
+                                        viewModel.showToast("Google 登录失败：$msg", isWarning = true)
+                                    }
+                                )
+                            },
+                            onSignOutGoogle = {
+                                signOutGoogle(
+                                    credentialManager = credentialManager,
+                                    scope = scope,
+                                    onSignOutComplete = {
+                                        currentUser = null
+                                        viewModel.showToast("已退出 Google 账号 · 保持本地模式运行")
+                                    }
+                                )
+                            },
+                            onPushToCloud = viewModel::pushLocalDataToCloud,
+                            onPullFromCloud = viewModel::pullCloudDataToLocal,
+                            onCreateLedger = viewModel::createLedger,
+                            onDeleteLedger = viewModel::deleteLedger,
+                            onSetPaydayStartDay = viewModel::setPaydayStartDay,
+                            onSetBudgetRolloverEnabled = viewModel::setBudgetRolloverEnabled,
+                            onSaveQuickTemplate = viewModel::saveQuickTemplate,
+                            onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
+                            onExecuteQuickTemplate = viewModel::executeQuickTemplate
                         )
                     }
 
                     if (gestureStudioOpen) {
                         GestureStudioDialog(
                             config = gestureConfig,
-                            hasHardwareSensor = backTapDetector?.hasHardwareSensor == true,
                             onDismiss = { gestureStudioOpen = false },
-                            onSetBackTapEnabled = viewModel::setBackTapEnabled,
                             onSetScreenGesturesEnabled = viewModel::setScreenGesturesEnabled,
-                            onSetBackTapSensitivity = viewModel::setBackTapSensitivity,
                             onSetBinding = viewModel::setGestureBinding,
-                            onTestTrigger = { trigger ->
-                                viewModel.handleGestureTriggered(trigger, readClipboardText())
-                            },
+                            onSetSmartBlockGamesAndVideo = viewModel::setSmartBlockGamesAndVideo,
+                            onToggleBlockedApp = viewModel::toggleBlockedAppPackage,
+                            onAddCustomBlockedApp = viewModel::addCustomBlockedApp,
                             onOpenStrokePad = { strokePadOpen = true }
                         )
                     }
@@ -561,17 +578,56 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleShareIntent(intent)
+        handleIncomingIntent(intent)
     }
 
-    private fun handleShareIntent(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val launchMode = intent.getStringExtra(EXTRA_LAUNCH_MODE)
+        if (!launchMode.isNullOrBlank()) {
+            when (launchMode) {
+                LAUNCH_MODE_MANUAL -> viewModel.openQuickEntry(QuickEntryTab.MANUAL)
+                LAUNCH_MODE_AI_SINGLE -> viewModel.openQuickEntry(QuickEntryTab.AI_SINGLE)
+                LAUNCH_MODE_AI_BATCH -> viewModel.openQuickEntry(QuickEntryTab.AI_BATCH)
+                LAUNCH_MODE_GESTURE_TRIGGER -> {
+                    val triggerName = intent.getStringExtra(EXTRA_GESTURE_TRIGGER)
+                    val trigger = GestureTrigger.entries.firstOrNull { it.name == triggerName }
+                    if (trigger != null) {
+                        viewModel.handleGestureTriggered(trigger, readClipboardText())
+                    }
+                }
+            }
+            return
+        }
+
+        val action = intent.action.orEmpty()
         val mime = intent.type.orEmpty()
+
+        // 1. Handle direct incoming Apilot V2 IMPORT_API_CONFIGS or JSON file share/open
+        if (action.endsWith("IMPORT_API_CONFIGS") ||
+            ((action == Intent.ACTION_SEND || action == Intent.ACTION_VIEW) && mime.contains("json", ignoreCase = true))
+        ) {
+            viewModel.stageApilotImportFromIntent(
+                intent = intent,
+                sourceLabel = if (action.endsWith("IMPORT_API_CONFIGS")) "Apilot 直接推送" else "外部 JSON 分享",
+                defaultSourceTag = com.example.ai.ApiProfile.SOURCE_APILOT_JSON
+            )
+            return
+        }
+
+        if (action != Intent.ACTION_SEND) return
         when {
             mime.startsWith("text/") -> {
                 val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
                 if (!sharedText.isNullOrBlank()) {
-                    viewModel.handleIncomingShareText(sharedText)
+                    val trimmed = sharedText.trim()
+                    if ((trimmed.startsWith("{") || trimmed.startsWith("[")) &&
+                        (trimmed.contains("apiProfiles") || trimmed.contains("baseUrl") || trimmed.contains("providers"))
+                    ) {
+                        viewModel.stageApilotImportFromJson(trimmed, sourceLabel = "外部文本 JSON 分享")
+                    } else {
+                        viewModel.handleIncomingShareText(sharedText)
+                    }
                 }
             }
             mime.startsWith("image/") -> {
@@ -586,6 +642,15 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    companion object {
+        const val EXTRA_LAUNCH_MODE = "extra_luma_launch_mode"
+        const val EXTRA_GESTURE_TRIGGER = "extra_luma_gesture_trigger"
+        const val LAUNCH_MODE_MANUAL = "MANUAL"
+        const val LAUNCH_MODE_AI_SINGLE = "AI_SINGLE"
+        const val LAUNCH_MODE_AI_BATCH = "AI_BATCH"
+        const val LAUNCH_MODE_GESTURE_TRIGGER = "GESTURE_TRIGGER"
     }
 
     private fun readClipboardText(): String? {

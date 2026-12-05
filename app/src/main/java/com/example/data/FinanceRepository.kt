@@ -34,12 +34,16 @@ class FinanceRepository(
                 dao.insertLedger(LedgerEntity(name = "旅行账本", accentHex = 0xFF3A6B6E, iconKey = "travel", defaultCurrency = "JPY", isDefault = false))
                 dao.insertLedger(LedgerEntity(name = "合租账本", accentHex = 0xFF495666, iconKey = "home", defaultCurrency = "CNY", isDefault = false))
             }
-            if (dao.getAccountsOnce().isEmpty()) {
+            val existingAccounts = dao.getAccountsOnce()
+            if (existingAccounts.isEmpty()) {
                 dao.insertAccount(AccountEntity(name = "微信钱包", type = "WALLET", balance = 0.0, accentHex = 0xFF287050, iconKey = "wechat"))
                 dao.insertAccount(AccountEntity(name = "支付宝", type = "WALLET", balance = 0.0, accentHex = 0xFF3C5F80, iconKey = "alipay"))
                 dao.insertAccount(AccountEntity(name = "招商储蓄卡", type = "BANK", balance = 0.0, accentHex = 0xFF495666, iconKey = "bank"))
                 dao.insertAccount(AccountEntity(name = "现金零钱", type = "CASH", balance = 0.0, accentHex = 0xFF9A7B4F, iconKey = "cash"))
                 dao.insertAccount(AccountEntity(name = "信用卡", type = "CREDIT", balance = 0.0, accentHex = 0xFFB84437, iconKey = "credit", isLiability = true))
+                dao.insertAccount(AccountEntity(name = "其他账户", type = "OTHER", balance = 0.0, accentHex = 0xFF6B7280, iconKey = "other"))
+            } else if (existingAccounts.none { it.type == "OTHER" || it.name == "其他账户" }) {
+                dao.insertAccount(AccountEntity(name = "其他账户", type = "OTHER", balance = 0.0, accentHex = 0xFF6B7280, iconKey = "other"))
             }
             if (dao.getSavingsChallengesOnce().isEmpty()) {
                 val week52Amounts = (1..52).joinToString(",") { (it * 10).toString() }
@@ -515,6 +519,7 @@ class FinanceRepository(
     }
 
     private suspend fun applyBalanceDelta(tx: TransactionEntity, sign: Double) {
+        if (tx.accountId <= 0L) return
         val amount = MoneyMath.roundCents(tx.amountCny * sign)
         if (amount == 0.0) return
         when (tx.type) {
@@ -730,6 +735,11 @@ class FinanceRepository(
             } ?: accounts.firstOrNull()
             val targetAccountId = matchedAccount?.id ?: 1L
 
+            val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
+                rawText = "${record.merchant} ${record.rawText}",
+                categoryId = record.categoryId,
+                type = record.type
+            ).joinToString(",")
             val tx = normalizeTx(
                 TransactionEntity(
                     ledgerId = targetLedgerId,
@@ -742,7 +752,8 @@ class FinanceRepository(
                     categoryId = record.categoryId,
                     note = record.merchant.ifBlank { record.sourceApp },
                     timestamp = record.createdAt,
-                    entrySource = "AUTO_NOTIFY"
+                    entrySource = "AUTO_NOTIFY",
+                    tagsCsv = autoTagsCsv
                 )
             )
             val txId = dao.insertTransaction(tx)
@@ -789,10 +800,18 @@ class FinanceRepository(
             val ledgers = dao.getLedgersOnce()
             val accounts = dao.getAccountsOnce()
             val targetLedgerId = ledgerIdOverride ?: ledgers.firstOrNull { it.isDefault }?.id ?: ledgers.firstOrNull()?.id ?: 1L
-            val matchedAccount = accounts.firstOrNull { acc ->
-                pending.accountHint.isNotBlank() && acc.name.contains(pending.accountHint, ignoreCase = true)
-            } ?: accounts.firstOrNull()
-            val targetAccountId = accountIdOverride ?: matchedAccount?.id ?: 1L
+            val targetAccountId = when {
+                accountIdOverride != null -> accountIdOverride
+                pending.accountHint == "不记账户" -> TransactionEntity.NO_ACCOUNT_ID
+                else -> accounts.firstOrNull { acc ->
+                    pending.accountHint.isNotBlank() && acc.name.contains(pending.accountHint, ignoreCase = true)
+                }?.id ?: accounts.firstOrNull()?.id ?: TransactionEntity.NO_ACCOUNT_ID
+            }
+            val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
+                rawText = "${pending.merchant} ${pending.rawText}",
+                categoryId = pending.categoryId,
+                type = pending.type
+            ).joinToString(",")
 
             val tx = normalizeTx(
                 TransactionEntity(
@@ -806,7 +825,8 @@ class FinanceRepository(
                     categoryId = pending.categoryId,
                     note = pending.merchant.ifBlank { pending.sourceApp },
                     timestamp = pending.createdAt,
-                    entrySource = "AUTO_NOTIFY"
+                    entrySource = if (pending.sourceApp.contains("AI")) "AI_BATCH" else "AUTO_NOTIFY",
+                    tagsCsv = autoTagsCsv
                 )
             )
             val txId = dao.insertTransaction(tx)
@@ -823,6 +843,64 @@ class FinanceRepository(
 
     suspend fun dismissPendingAutoRecord(recordId: Long) = dao.deletePendingAutoRecordById(recordId)
 
+    /**
+     * One-tap batch approval for all pending auto-detected & background AI-recognized records.
+     */
+    suspend fun confirmAllPendingAutoRecords(ledgerIdOverride: Long? = null): Int {
+        val bookedCount = db.withTransaction {
+            val pendingList = dao.getPendingAutoRecordsOnce()
+            if (pendingList.isEmpty()) return@withTransaction 0
+            val ledgers = dao.getLedgersOnce()
+            val accounts = dao.getAccountsOnce()
+            val targetLedgerId = ledgerIdOverride ?: ledgers.firstOrNull { it.isDefault }?.id ?: ledgers.firstOrNull()?.id ?: 1L
+            val defaultAccountId = accounts.firstOrNull()?.id ?: TransactionEntity.NO_ACCOUNT_ID
+
+            var count = 0
+            pendingList.forEach { pending ->
+                val matchedAccountId = if (pending.accountHint == "不记账户") {
+                    TransactionEntity.NO_ACCOUNT_ID
+                } else {
+                    accounts.firstOrNull { acc ->
+                        pending.accountHint.isNotBlank() && acc.name.contains(pending.accountHint, ignoreCase = true)
+                    }?.id ?: defaultAccountId
+                }
+                val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
+                    rawText = "${pending.merchant} ${pending.rawText}",
+                    categoryId = pending.categoryId,
+                    type = pending.type
+                ).joinToString(",")
+                val tx = normalizeTx(
+                    TransactionEntity(
+                        ledgerId = targetLedgerId,
+                        accountId = matchedAccountId,
+                        type = pending.type,
+                        amountCny = pending.amount,
+                        originalAmount = pending.amount,
+                        currencyCode = "CNY",
+                        exchangeRate = 1.0,
+                        categoryId = pending.categoryId,
+                        note = pending.merchant.ifBlank { pending.sourceApp },
+                        timestamp = pending.createdAt,
+                        entrySource = if (pending.sourceApp.contains("AI")) "AI_BATCH" else "AUTO_NOTIFY",
+                        tagsCsv = autoTagsCsv
+                    )
+                )
+                dao.insertTransaction(tx)
+                applyBalanceDelta(tx, sign = 1.0)
+                dao.deletePendingAutoRecordById(pending.id)
+                count++
+            }
+            count
+        }
+        if (bookedCount > 0) {
+            val totalCount = dao.getTransactionCount()
+            val badges = mutableSetOf("first_record", "auto_master")
+            if (totalCount >= 10) badges.add("asset_pilot")
+            updateStreakNow(badges)
+        }
+        return bookedCount
+    }
+
     // Export CSV (UTF-8 BOM for clean Excel Chinese display)
     suspend fun buildCsvExport(): String {
         val ledgers = dao.getLedgersOnce().associateBy { it.id }
@@ -833,7 +911,7 @@ class FinanceRepository(
         sb.appendLine("日期时间,账本,收支类型,分类,折算人民币(CNY),净支出(CNY),已退款(CNY),原币种,原金额,资金账户,标签,备注,来源,报销/AA状态")
         txs.forEach { tx ->
             val ledgerName = ledgers[tx.ledgerId]?.name ?: "默认账本"
-            val accountName = accounts[tx.accountId]?.name ?: "默认账户"
+            val accountName = if (tx.accountId <= 0L) "不记账户" else (accounts[tx.accountId]?.name ?: "其他账户")
             val catName = FinanceCatalog.findCategory(tx.categoryId).name
             val typeCn = when (tx.type) {
                 "INCOME" -> "收入"

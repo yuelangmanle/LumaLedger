@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Strictly scoped temporary transfer directory for Apilot V2 one-time content:// URI exchange -->
+    <cache-path
+        name="apilot_transfer"
+        path="apilot_transfer/" />
+</paths>

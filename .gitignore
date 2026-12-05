@@ -10,10 +10,25 @@
 /.idea/assetWizardSettings.xml
 .DS_Store
 /build
+/app/build
 /captures
 .externalNativeBuild
 .cxx
 local.properties
 .env
+.env.local
+# Keep private Firebase credentials and release signing keys out of public Git repos
+app/google-services.json
+google-services.json
+firebase-applet-config.json
+*.jks
+*.keystore
+!debug.keystore.base64
 debug.keystore
+dist/
+*.apk
+*.aab
 *-debug.log
+# Ignore AI Studio chat attachment uploads so personal screenshots aren't pushed publicly
+public/assets/aistudio/
+

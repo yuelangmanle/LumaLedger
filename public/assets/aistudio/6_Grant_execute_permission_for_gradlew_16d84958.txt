@@ -1,8 +1,0 @@
-﻿2026-12-05T09:28:54.4306600Z ##[group]Run chmod +x gradlew
-2026-12-05T09:28:54.4306901Z [36;1mchmod +x gradlew[0m
-2026-12-05T09:28:54.4336907Z shell: /usr/bin/bash -e {0}
-2026-12-05T09:28:54.4337138Z env:
-2026-12-05T09:28:54.4337315Z   RELEASE_TAG: v2.2.0
-2026-12-05T09:28:54.4337598Z   JAVA_HOME: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
-2026-12-05T09:28:54.4337991Z   JAVA_HOME_21_X64: /opt/hostedtoolcache/Java_Temurin-Hotspot_jdk/21.0.13-2/x64
-2026-12-05T09:28:54.4338315Z ##[endgroup]

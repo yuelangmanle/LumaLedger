@@ -33,7 +33,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import android.view.WindowManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,12 +44,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.example.ui.theme.LocalLumaColors
 
 /**
@@ -355,8 +359,8 @@ fun LumaTextField(
         visualTransformation = visualTransformation,
         shape = RoundedCornerShape(15.dp),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedContainerColor = luma.glassSurface,
-            unfocusedContainerColor = luma.hairline.copy(alpha = if (luma.isDark) 0.42f else 0.36f),
+            focusedContainerColor = if (luma.isDark) luma.glassSurface else Color.White,
+            unfocusedContainerColor = if (luma.isDark) luma.glassSurface.copy(alpha = 0.78f) else Color.White.copy(alpha = 0.90f),
             focusedBorderColor = luma.champagne,
             unfocusedBorderColor = luma.glassBorderSubtle,
             focusedLabelColor = luma.champagne,
@@ -455,6 +459,10 @@ fun LumaBottomSheet(
             dismissOnClickOutside = true
         )
     ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        }
         androidx.activity.compose.BackHandler(onBack = onDismiss)
         Box(
             modifier = Modifier
@@ -472,7 +480,6 @@ fun LumaBottomSheet(
                 modifier = modifier
                     .fillMaxWidth()
                     .widthIn(max = 620.dp)
-                    .imePadding()
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -481,10 +488,11 @@ fun LumaBottomSheet(
                     .lumaLiquidGlass(
                         shape = sheetShape,
                         elevation = 24.dp,
-                        tintAlpha = if (luma.isDark) 0.94f else 0.97f,
+                        tintAlpha = if (luma.isDark) 0.95f else 0.98f,
                         borderWidth = 0.9.dp
                     )
                     .navigationBarsPadding()
+                    .imePadding()
                     .padding(top = 10.dp, bottom = 12.dp)
             ) {
                 // iOS Grab Handle

@@ -1,0 +1,596 @@
+package com.example.ai
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.compose.runtime.Immutable
+import androidx.core.content.FileProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
+
+/**
+ * Semantic API Provider Profile exchanged bidirectionally with Apilot (https://github.com/yuelangmanle/Apilot)
+ * via V2 `apiProfiles` one-time Content URI Intents, `PICK_API_CONFIG`, `GRANT_GATEWAY`, or JSON files/clipboard.
+ */
+@Immutable
+data class ApilotTransferProfile(
+    val id: String,
+    val name: String,
+    val providerType: String = "custom",
+    val baseUrl: String,
+    val defaultModel: String,
+    val models: List<String>,
+    val visionModels: Set<String> = emptySet(),
+    val rawApiKey: String = "",
+    val supportsVision: Boolean = false,
+    val sourceTag: String = ApiProfile.SOURCE_APILOT_JSON,
+    val selectedForImport: Boolean = true
+) {
+    val effectiveModels: List<String>
+        get() = buildList {
+            if (defaultModel.isNotBlank()) add(defaultModel.trim())
+            models.forEach { m ->
+                val clean = m.trim()
+                if (clean.isNotBlank() && clean !in this) add(clean)
+            }
+        }
+}
+
+@Immutable
+data class PendingApilotImport(
+    val sourceLabel: String,
+    val profiles: List<ApilotTransferProfile>,
+    val warningNote: String? = null
+)
+
+/**
+ * Pure-Kotlin V2 `apiProfiles` Codec compatible with `yuelangmanle/Apilot` & ecosystem tools.
+ * Fully JVM unit-testable with strict URL scheme & payload size validation.
+ */
+object ApilotInteropCodec {
+
+    const val SCHEMA_VERSION = 2
+    const val PROTOCOL_VERSION = 2
+    const val MAX_PAYLOAD_BYTES = 2 * 1024 * 1024 // 2 MB DoS guard
+    const val MAX_PROFILE_COUNT = 50
+
+    /**
+     * Encodes user-selected LumaLedger cloud profiles into Apilot V2 `apiProfiles` JSON.
+     * Security guarantee: [includeApiKeys] defaults to `false`; API keys are strictly omitted unless explicitly opted in.
+     */
+    fun encodeToV2Json(
+        profiles: List<ApiProfile>,
+        decryptKey: (String) -> String,
+        includeApiKeys: Boolean = false,
+        sourceAppName: String = "光羽记账 LumaLedger",
+        sourcePackage: String = "com.aistudio.lumaledger.vxqkmz"
+    ): String {
+        val arr = JSONArray()
+        profiles
+            .filter { !it.isBuiltIn && it.engineType == AiEngineType.CUSTOM_CLOUD_API }
+            .take(MAX_PROFILE_COUNT)
+            .forEach { profile ->
+                val modelsList = profile.effectiveModels
+                val visionSet = modelsList.filter { profile.modelSupportsVision(it) }.toSet()
+                val obj = JSONObject().apply {
+                    put("id", profile.id)
+                    put("name", profile.name)
+                    put("provider", profile.providerType.ifBlank { inferProviderType(profile.baseUrl, profile.name) })
+                    put("protocol", "openai")
+                    put("baseUrl", profile.baseUrl.trim())
+                    put("endpoint", profile.baseUrl.trim())
+                    put("defaultModel", profile.modelName.trim())
+                    put("modelName", profile.modelName.trim())
+                    put("model", profile.modelName.trim())
+                    put("models", JSONArray(modelsList))
+                    put("visionModels", JSONArray(visionSet.toList()))
+                    put("supportsVision", profile.hasAnyVisionModel)
+                    put("enabled", true)
+                    if (includeApiKeys) {
+                        val plain = decryptKey(profile.encryptedApiKey).trim()
+                        if (plain.isNotEmpty()) {
+                            put("apiKey", plain)
+                        }
+                    }
+                }
+                arr.put(obj)
+            }
+
+        val root = JSONObject().apply {
+            put("schemaVersion", SCHEMA_VERSION)
+            put("protocolVersion", PROTOCOL_VERSION)
+            put("format", "apilot.apiProfiles.v2")
+            put("sourceApp", sourceAppName)
+            put("sourcePackage", sourcePackage)
+            put("includeApiKeys", includeApiKeys)
+            put("exportedAt", System.currentTimeMillis())
+            put("apiProfiles", arr)
+        }
+        return root.toString(2)
+    }
+
+    /**
+     * Tolerantly parses incoming Apilot V2 JSON payloads, provider maps, single profiles, or plain arrays.
+     * Enforces payload bounds and `http://` / `https://` URL scheme validation on every entry.
+     */
+    fun decodeIncomingJson(
+        rawJson: String,
+        defaultSourceTag: String = ApiProfile.SOURCE_APILOT_JSON
+    ): Result<List<ApilotTransferProfile>> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) {
+            return Result.failure(IllegalArgumentException("导入内容为空，请粘贴或选择有效的 Apilot JSON 配置"))
+        }
+        if (trimmed.toByteArray(Charsets.UTF_8).size > MAX_PAYLOAD_BYTES) {
+            return Result.failure(IllegalArgumentException("配置文件体积超过 2MB 安全上限，已拒绝解析"))
+        }
+
+        return runCatching {
+            val parsed = mutableListOf<ApilotTransferProfile>()
+            var rejectedUnsafeUrlCount = 0
+
+            fun addObject(obj: JSONObject, fallbackName: String = "") {
+                if (parsed.size >= MAX_PROFILE_COUNT) return
+                val extracted = parseSingleProfileObject(obj, fallbackName, defaultSourceTag)
+                if (extracted == null) {
+                    val rawUrl = extractBaseUrl(obj)
+                    if (rawUrl.isNotBlank() && !OpenAiCompatibleClient.isSafeHttpBaseUrl(rawUrl)) {
+                        rejectedUnsafeUrlCount++
+                    }
+                    return
+                }
+                parsed.add(extracted)
+            }
+
+            if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                for (i in 0 until minOf(arr.length(), MAX_PROFILE_COUNT)) {
+                    arr.optJSONObject(i)?.let { addObject(it) }
+                }
+            } else {
+                val root = JSONObject(trimmed)
+                val listArray = root.optJSONArray("apiProfiles")
+                    ?: root.optJSONArray("profiles")
+                    ?: root.optJSONArray("configs")
+                    ?: root.optJSONArray("services")
+                    ?: root.optJSONArray("items")
+                    ?: root.optJSONArray("data")
+
+                if (listArray != null) {
+                    for (i in 0 until minOf(listArray.length(), MAX_PROFILE_COUNT)) {
+                        listArray.optJSONObject(i)?.let { addObject(it) }
+                    }
+                } else if (root.has("providers") && root.optJSONObject("providers") != null) {
+                    val map = root.getJSONObject("providers")
+                    val keys = map.keys()
+                    while (keys.hasNext() && parsed.size < MAX_PROFILE_COUNT) {
+                        val providerKey = keys.next()
+                        map.optJSONObject(providerKey)?.let { addObject(it, fallbackName = providerKey) }
+                    }
+                } else if (root.has("profile") && root.optJSONObject("profile") != null) {
+                    addObject(root.getJSONObject("profile"))
+                } else if (root.has("config") && root.optJSONObject("config") != null) {
+                    addObject(root.getJSONObject("config"))
+                } else {
+                    addObject(root)
+                }
+            }
+
+            if (parsed.isEmpty()) {
+                val msg = if (rejectedUnsafeUrlCount > 0) {
+                    "检测到不合法的接口地址协议（仅允许 http:// 或 https://），已安全拦截"
+                } else {
+                    "未识别到有效的 API 服务方案，请确认文件为 Apilot V2 JSON 或包含 baseUrl 字段"
+                }
+                throw IllegalArgumentException(msg)
+            }
+            parsed
+        }
+    }
+
+    /**
+     * Parses a discrete Gateway / Pick response map (e.g. from Apilot `GRANT_GATEWAY` or `PICK_API_CONFIG` extras).
+     */
+    fun decodeDiscreteFields(
+        name: String?,
+        baseUrl: String?,
+        defaultModel: String?,
+        models: List<String>,
+        apiKey: String?,
+        providerType: String? = null,
+        sourceTag: String = ApiProfile.SOURCE_APILOT_GATEWAY
+    ): ApilotTransferProfile? {
+        val cleanUrl = baseUrl?.trim().orEmpty()
+        if (!OpenAiCompatibleClient.isSafeHttpBaseUrl(cleanUrl)) return null
+
+        val normalizedModels = LinkedHashSet<String>()
+        defaultModel?.trim()?.takeIf { it.isNotBlank() }?.let { normalizedModels.add(it) }
+        models.forEach { m ->
+            val clean = m.trim()
+            if (clean.isNotBlank()) normalizedModels.add(clean)
+        }
+        val primary = normalizedModels.firstOrNull() ?: "default"
+        if (normalizedModels.isEmpty()) normalizedModels.add(primary)
+
+        val visionSet = normalizedModels.filter { ApiProfile.inferModelSupportsVision(it) }.toSet()
+        val displayName = name?.trim()?.takeIf { it.isNotBlank() }
+            ?: if (sourceTag == ApiProfile.SOURCE_APILOT_GATEWAY) "Apilot 本地网关" else "Apilot 授权方案"
+
+        return ApilotTransferProfile(
+            id = "apilot_${UUID.randomUUID().toString().take(8)}",
+            name = displayName.take(40),
+            providerType = providerType?.trim()?.takeIf { it.isNotBlank() }
+                ?: if (sourceTag == ApiProfile.SOURCE_APILOT_GATEWAY) "apilot_gateway" else inferProviderType(cleanUrl, displayName),
+            baseUrl = cleanUrl,
+            defaultModel = primary,
+            models = normalizedModels.toList(),
+            visionModels = visionSet,
+            rawApiKey = apiKey?.trim().orEmpty(),
+            supportsVision = visionSet.isNotEmpty(),
+            sourceTag = sourceTag,
+            selectedForImport = true
+        )
+    }
+
+    private fun extractBaseUrl(obj: JSONObject): String {
+        val candidates = listOf("baseUrl", "base_url", "gatewayUrl", "gateway_url", "apiBase", "api_base", "endpoint", "url")
+        for (key in candidates) {
+            val v = obj.optString(key, "").trim()
+            if (v.isNotEmpty()) return v
+        }
+        return ""
+    }
+
+    private fun parseSingleProfileObject(
+        obj: JSONObject,
+        fallbackName: String,
+        defaultSourceTag: String
+    ): ApilotTransferProfile? {
+        val baseUrl = extractBaseUrl(obj)
+        if (!OpenAiCompatibleClient.isSafeHttpBaseUrl(baseUrl)) return null
+
+        val models = LinkedHashSet<String>()
+        val visionModels = LinkedHashSet<String>()
+
+        val primaryCandidate = listOf("defaultModel", "default_model", "modelName", "model_name", "model")
+            .firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
+        if (!primaryCandidate.isNullOrBlank()) {
+            models.add(primaryCandidate)
+        }
+
+        // Support JSON array of strings OR objects `{ id, name, enabled, supportsVision }`
+        val modelsArr = obj.optJSONArray("models")
+            ?: obj.optJSONArray("modelList")
+            ?: obj.optJSONArray("availableModels")
+            ?: obj.optJSONArray("modelCatalog")
+        if (modelsArr != null) {
+            for (i in 0 until minOf(modelsArr.length(), 100)) {
+                val entry = modelsArr.opt(i)
+                when (entry) {
+                    is String -> {
+                        val clean = entry.trim()
+                        if (clean.isNotBlank()) models.add(clean)
+                    }
+                    is JSONObject -> {
+                        if (entry.has("enabled") && !entry.optBoolean("enabled", true)) continue
+                        val mid = entry.optString("id")
+                            .ifBlank { entry.optString("model") }
+                            .ifBlank { entry.optString("name") }
+                            .trim()
+                        if (mid.isNotBlank()) {
+                            models.add(mid)
+                            if (entry.optBoolean("supportsVision", false) || entry.optBoolean("vision", false)) {
+                                visionModels.add(mid)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val explicitVisionArr = obj.optJSONArray("visionModels")
+        if (explicitVisionArr != null) {
+            for (i in 0 until explicitVisionArr.length()) {
+                val vm = explicitVisionArr.optString(i, "").trim()
+                if (vm.isNotBlank()) visionModels.add(vm)
+            }
+        }
+
+        val defaultModel = primaryCandidate ?: models.firstOrNull() ?: "gpt-4o-mini"
+        if (models.isEmpty()) models.add(defaultModel)
+
+        models.forEach { m ->
+            if (ApiProfile.inferModelSupportsVision(m)) visionModels.add(m)
+        }
+        val explicitVisionFlag = obj.optBoolean("supportsVision", false) || obj.optBoolean("vision", false)
+        if (explicitVisionFlag) visionModels.add(defaultModel)
+
+        val apiKey = listOf("apiKey", "api_key", "token", "accessToken", "key")
+            .firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
+            .orEmpty()
+
+        val rawName = listOf("name", "displayName", "title", "label", "providerName")
+            .firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
+            ?: fallbackName.ifBlank { inferFriendlyName(baseUrl) }
+
+        val providerType = obj.optString("provider", "")
+            .ifBlank { obj.optString("providerType", "") }
+            .trim()
+            .ifBlank { inferProviderType(baseUrl, rawName) }
+
+        val rawId = obj.optString("id", "").trim()
+            .takeIf { it.isNotBlank() && it.length <= 48 }
+            ?: "apilot_${UUID.randomUUID().toString().take(8)}"
+
+        return ApilotTransferProfile(
+            id = rawId,
+            name = rawName.take(40),
+            providerType = providerType.take(32),
+            baseUrl = baseUrl,
+            defaultModel = defaultModel,
+            models = models.toList(),
+            visionModels = visionModels,
+            rawApiKey = apiKey,
+            supportsVision = explicitVisionFlag || visionModels.isNotEmpty(),
+            sourceTag = defaultSourceTag,
+            selectedForImport = true
+        )
+    }
+
+    fun inferProviderType(baseUrl: String, name: String = ""): String {
+        val hay = "${baseUrl.lowercase()} ${name.lowercase()}"
+        return when {
+            hay.contains("127.0.0.1") || hay.contains("localhost") || hay.contains("apilot") -> "apilot_gateway"
+            hay.contains("deepseek") -> "deepseek"
+            hay.contains("dashscope") || hay.contains("qwen") || hay.contains("千问") -> "qwen"
+            hay.contains("siliconflow") || hay.contains("硅基") -> "siliconflow"
+            hay.contains("bigmodel") || hay.contains("zhipu") || hay.contains("智谱") -> "zhipu"
+            hay.contains("moonshot") || hay.contains("kimi") -> "kimi"
+            hay.contains("xf-yun") || hay.contains("spark") || hay.contains("星火") -> "spark"
+            hay.contains("openrouter") -> "openrouter"
+            hay.contains("volces") || hay.contains("doubao") || hay.contains("ark.cn") -> "doubao"
+            hay.contains("generativelanguage.googleapis") || hay.contains("gemini") -> "gemini"
+            hay.contains("openai.com") -> "openai"
+            else -> "custom"
+        }
+    }
+
+    private fun inferFriendlyName(baseUrl: String): String = when (inferProviderType(baseUrl)) {
+        "apilot_gateway" -> "Apilot 本地网关"
+        "deepseek" -> "DeepSeek"
+        "qwen" -> "阿里云百炼 · 通义千问"
+        "siliconflow" -> "硅基流动 SiliconFlow"
+        "zhipu" -> "智谱 GLM"
+        "kimi" -> "Kimi 月之暗面"
+        "spark" -> "讯飞星火"
+        "openrouter" -> "OpenRouter"
+        "doubao" -> "火山方舟 · 豆包"
+        "gemini" -> "Google Gemini"
+        "openai" -> "OpenAI"
+        else -> baseUrl.removePrefix("https://").removePrefix("http://").substringBefore("/").take(28)
+    }
+}
+
+/**
+ * Android Intent & one-time FileProvider Content URI transport for `yuelangmanle/Apilot`.
+ * Follows Apilot's V2 `apiProfiles` convention: direct Intent launch (no brittle `resolveActivity` pre-check),
+ * graceful fallback to Apilot GitHub download or universal JSON sharing if Apilot isn't installed.
+ */
+object ApilotAndroidBridge {
+
+    const val APILOT_GITHUB_URL = "https://github.com/yuelangmanle/Apilot"
+    const val MIME_APILOT_JSON = "application/json"
+
+    // Standard Apilot Android interop action candidates (tried in order when user doesn't specify custom prefix)
+    val IMPORT_ACTION_CANDIDATES = listOf(
+        "com.apilot.action.IMPORT_API_CONFIGS",
+        "io.github.yuelangmanle.apilot.action.IMPORT_API_CONFIGS",
+        "com.yuelangmanle.apilot.action.IMPORT_API_CONFIGS",
+        "apilot.action.IMPORT_API_CONFIGS"
+    )
+
+    val PICK_ACTION_CANDIDATES = listOf(
+        "com.apilot.action.PICK_API_CONFIG",
+        "io.github.yuelangmanle.apilot.action.PICK_API_CONFIG",
+        "com.yuelangmanle.apilot.action.PICK_API_CONFIG",
+        "apilot.action.PICK_API_CONFIG"
+    )
+
+    val GATEWAY_ACTION_CANDIDATES = listOf(
+        "com.apilot.action.GRANT_GATEWAY",
+        "io.github.yuelangmanle.apilot.action.GRANT_GATEWAY",
+        "com.yuelangmanle.apilot.action.GRANT_GATEWAY",
+        "apilot.action.GRANT_GATEWAY"
+    )
+
+    private const val TRANSFER_SUBDIR = "apilot_transfer"
+    private const val STALE_TEMP_MS = 10 * 60 * 1000L
+
+    /**
+     * Writes V2 `apiProfiles` JSON into a strictly scoped one-time cache file and returns its FileProvider `content://` URI.
+     */
+    fun createOneTimeTransferUri(context: Context, v2Json: String): Uri {
+        val dir = File(context.cacheDir, TRANSFER_SUBDIR).apply { mkdirs() }
+        // Auto-purge stale one-time transfer files (>10 min old) for key hygiene
+        val cutoff = System.currentTimeMillis() - STALE_TEMP_MS
+        dir.listFiles()?.forEach { f ->
+            if (f.lastModified() < cutoff) runCatching { f.delete() }
+        }
+        val file = File(dir, "lumaledger_apilot_v2_${System.currentTimeMillis()}.json")
+        file.writeText(v2Json, Charsets.UTF_8)
+        val authority = "${context.packageName}.fileprovider"
+        return FileProvider.getUriForFile(context, authority, file)
+    }
+
+    /**
+     * Builds a V2 `IMPORT_API_CONFIGS` Intent carrying a one-time `content://` URI with read permission.
+     */
+    fun buildPushToApilotIntent(
+        context: Context,
+        action: String,
+        contentUri: Uri,
+        profileCount: Int,
+        includeApiKeys: Boolean
+    ): Intent {
+        return Intent(action).apply {
+            setDataAndType(contentUri, MIME_APILOT_JSON)
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            putExtra("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION)
+            putExtra("protocolVersion", ApilotInteropCodec.PROTOCOL_VERSION)
+            putExtra("sourceApp", "LumaLedger")
+            putExtra("sourcePackage", context.packageName)
+            putExtra("profileCount", profileCount)
+            putExtra("includeApiKeys", includeApiKeys)
+            clipData = ClipData.newRawUri("apilot_api_profiles_v2", contentUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    /**
+     * Builds a V2 `PICK_API_CONFIG` Intent requesting Apilot to let the user authorize & pick a profile.
+     */
+    fun buildPickFromApilotIntent(context: Context, action: String): Intent {
+        return Intent(action).apply {
+            putExtra("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION)
+            putExtra("protocolVersion", ApilotInteropCodec.PROTOCOL_VERSION)
+            putExtra("sourceApp", "光羽记账 LumaLedger")
+            putExtra("sourcePackage", context.packageName)
+            putExtra("requestApiProfilesV2", true)
+        }
+    }
+
+    /**
+     * Builds a V2 `GRANT_GATEWAY` Intent requesting Apilot to authorize its local OpenAI-compatible AI gateway.
+     */
+    fun buildGrantGatewayIntent(context: Context, action: String): Intent {
+        return Intent(action).apply {
+            putExtra("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION)
+            putExtra("protocolVersion", ApilotInteropCodec.PROTOCOL_VERSION)
+            putExtra("sourceApp", "光羽记账 LumaLedger")
+            putExtra("sourcePackage", context.packageName)
+        }
+    }
+
+    /**
+     * Builds a universal Android Share Intent (`application/json`) for cross-app or PC Apilot file transfer.
+     */
+    fun buildShareJsonFileIntent(contentUri: Uri): Intent {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = MIME_APILOT_JSON
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            putExtra(Intent.EXTRA_TITLE, "LumaLedger_Apilot_V2.json")
+            clipData = ClipData.newRawUri("LumaLedger_Apilot_V2.json", contentUri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(send, "分享或发送至 Apilot / 文件管理")
+    }
+
+    /**
+     * Reads text safely from a Content URI (enforcing the 2 MB payload bound).
+     */
+    fun readBoundedUtf8FromUri(context: Context, uri: Uri): Result<String> = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val maxBytes = ApilotInteropCodec.MAX_PAYLOAD_BYTES
+            val buffer = ByteArray(8192)
+            val out = java.io.ByteArrayOutputStream()
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read <= 0) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalArgumentException("文件体积超过 2MB 安全限制，已中止读取")
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toString(Charsets.UTF_8.name())
+        } ?: throw IllegalStateException("无法打开所选配置文件")
+    }
+
+    /**
+     * Extracts Apilot profiles from any incoming Android Intent (`PICK_API_CONFIG` result,
+     * `GRANT_GATEWAY` result, `IMPORT_API_CONFIGS`, `ACTION_VIEW`, or `ACTION_SEND`).
+     */
+    fun extractProfilesFromIntent(
+        context: Context,
+        intent: Intent?,
+        defaultSourceTag: String
+    ): Result<List<ApilotTransferProfile>> {
+        if (intent == null) {
+            return Result.failure(IllegalArgumentException("未收到来自 Apilot 的返回数据"))
+        }
+
+        // 1. Check one-time content:// URI (V2 apiProfiles convention: data / EXTRA_STREAM / clipData)
+        val streamUri: Uri? = intent.data
+            ?: getParcelableStreamUri(intent)
+            ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
+
+        if (streamUri != null) {
+            val textRes = readBoundedUtf8FromUri(context, streamUri)
+            if (textRes.isSuccess) {
+                val decoded = ApilotInteropCodec.decodeIncomingJson(textRes.getOrThrow(), defaultSourceTag)
+                if (decoded.isSuccess) return decoded
+            }
+        }
+
+        // 2. Check inline JSON extras
+        val jsonExtraKeys = listOf("apiProfiles", "api_profiles", "payload", "configJson", "profileJson", "json", Intent.EXTRA_TEXT)
+        for (key in jsonExtraKeys) {
+            val raw = intent.getStringExtra(key)?.trim()
+            if (!raw.isNullOrBlank() && (raw.startsWith("{") || raw.startsWith("["))) {
+                val decoded = ApilotInteropCodec.decodeIncomingJson(raw, defaultSourceTag)
+                if (decoded.isSuccess) return decoded
+            }
+        }
+
+        // 3. Check discrete Intent extras (common in PICK_API_CONFIG & GRANT_GATEWAY)
+        val url = listOf("gatewayUrl", "gateway_url", "baseUrl", "base_url", "endpoint", "url")
+            .firstNotNullOfOrNull { intent.getStringExtra(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+        if (!url.isNullOrBlank()) {
+            val name = listOf("name", "displayName", "profileName", "providerName")
+                .firstNotNullOfOrNull { intent.getStringExtra(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+            val model = listOf("defaultModel", "default_model", "model", "modelName")
+                .firstNotNullOfOrNull { intent.getStringExtra(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+            val key = listOf("apiKey", "api_key", "token", "accessToken", "gatewayToken")
+                .firstNotNullOfOrNull { intent.getStringExtra(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
+            val provider = intent.getStringExtra("provider")
+            val modelsList = mutableListOf<String>()
+            intent.getStringArrayListExtra("models")?.let { modelsList.addAll(it) }
+            intent.getStringArrayExtra("models")?.let { modelsList.addAll(it) }
+            intent.getStringExtra("models")?.let { rawModels ->
+                if (rawModels.trim().startsWith("[")) {
+                    modelsList.addAll(OpenAiCompatibleClient.parseModelsListJson(rawModels))
+                } else {
+                    modelsList.addAll(rawModels.split(",").map { it.trim() }.filter { it.isNotBlank() })
+                }
+            }
+
+            val profile = ApilotInteropCodec.decodeDiscreteFields(
+                name = name,
+                baseUrl = url,
+                defaultModel = model,
+                models = modelsList,
+                apiKey = key,
+                providerType = provider,
+                sourceTag = defaultSourceTag
+            )
+            if (profile != null) {
+                return Result.success(listOf(profile))
+            }
+        }
+
+        return Result.failure(IllegalArgumentException("未能从返回数据中解析出有效的 API 配置（请检查协议版本或使用 JSON 文件互传）"))
+    }
+
+    private fun getParcelableStreamUri(intent: Intent): Uri? =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+}

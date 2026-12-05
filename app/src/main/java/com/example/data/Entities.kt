@@ -62,6 +62,10 @@ data class TransactionEntity(
 
     val parsedTags: List<String>
         get() = normalizeTagsList(tagsCsv)
+
+    companion object {
+        const val NO_ACCOUNT_ID: Long = -1L
+    }
 }
 
 fun normalizeTagsCsv(raw: String): String =

@@ -16,17 +16,20 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -49,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.ai.AiScenario
@@ -62,6 +66,7 @@ import com.example.ui.components.LumaBottomSheet
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
@@ -83,13 +88,19 @@ fun QuickEntrySheet(
     editingTx: TransactionEntity?,
     incomingText: String?,
     incomingImageUri: Uri?,
+    backgroundParseRunningCount: Int = 0,
     onDismiss: () -> Unit,
     onSaveSingle: (TransactionEntity, TransactionEntity?) -> Unit,
     onSaveQuickTemplate: ((title: String, type: String, amount: Double, currencyCode: String, categoryId: String, accountId: Long, tagsCsv: String, note: String) -> Unit)? = null,
-    onParseNaturalText: (String) -> Unit,
-    onParseReceiptUri: (Uri, String) -> Unit,
-    onUpdateDraft: (ParsedTransactionDraft) -> Unit,
-    onSaveBatchDrafts: (List<ParsedTransactionDraft>, String) -> Unit
+    onCreateCustomCategory: (name: String, type: String, iconKey: String, colorHex: Long) -> Unit = { _, _, _, _ -> },
+    onDeleteCustomCategory: (String) -> Unit = {},
+    onAddCustomTags: (List<String>) -> Unit = {},
+    onParseNaturalText: (String, Boolean) -> Unit,
+    onParseReceiptUris: (List<Uri>, String, Boolean) -> Unit,
+    onEnqueueBackgroundParseText: (String) -> Unit = {},
+    onEnqueueBackgroundParseReceipts: (List<Uri>, String) -> Unit = { _, _ -> },
+    onUpdateDraft: (ParsedTransactionDraft, Boolean) -> Unit,
+    onSaveBatchDrafts: (List<ParsedTransactionDraft>, String, Long?) -> Unit
 ) {
     val luma = LocalLumaColors.current
     var activeTabIdx by remember(initialTab) { mutableIntStateOf(QuickEntryTab.entries.indexOf(initialTab).coerceAtLeast(0)) }
@@ -126,6 +137,7 @@ fun QuickEntrySheet(
     var note by remember(editingTx) { mutableStateOf(editingTx?.note ?: "") }
     var reimburseMode by remember(editingTx) { mutableStateOf(editingTx?.reimburseStatus ?: "NONE") }
     var aaPeopleCount by remember { mutableIntStateOf(2) }
+    var showCustomCategoryCreator by remember { mutableStateOf(false) }
 
     // Multi-Tag & Quick Template State
     var selectedTags by remember(editingTx) {
@@ -135,10 +147,13 @@ fun QuickEntrySheet(
     var saveAsTemplate by remember(editingTx) { mutableStateOf(false) }
     var templateTitle by remember(editingTx) { mutableStateOf("") }
 
-    // AI Single / Receipt & Batch State
+    // AI Single / Multi-Receipt & Batch State
     var aiSingleInput by remember(incomingText) { mutableStateOf(incomingText ?: "") }
     var aiBatchInput by remember(incomingText) { mutableStateOf(incomingText ?: "") }
-    var pickedPhotoUri by remember(incomingImageUri) { mutableStateOf<Uri?>(incomingImageUri) }
+    var pickedPhotoUris by remember(incomingImageUri) {
+        mutableStateOf<List<Uri>>(listOfNotNull(incomingImageUri))
+    }
+    var previewPhotoUri by remember { mutableStateOf<Uri?>(null) }
 
     LaunchedEffect(incomingText) {
         if (!incomingText.isNullOrBlank()) {
@@ -146,14 +161,18 @@ fun QuickEntrySheet(
             aiBatchInput = incomingText
         }
     }
+    LaunchedEffect(incomingImageUri) {
+        if (incomingImageUri != null && incomingImageUri !in pickedPhotoUris) {
+            pickedPhotoUris = pickedPhotoUris + incomingImageUri
+        }
+    }
 
-    // Zero-permission Android Photo Picker (Google Play Policy compliant)
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            pickedPhotoUri = uri
-            onParseReceiptUri(uri, aiSingleInput)
+    // Zero-permission Android Multi-Photo Picker (Google Play Policy compliant, up to 9 receipts at once)
+    val multiPhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 9)
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            pickedPhotoUris = (pickedPhotoUris + uris).distinct().take(9)
         }
     }
 
@@ -165,18 +184,46 @@ fun QuickEntrySheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Sheet Header
+            // Sheet Header + Live Background Queue Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (editingTx != null) "编辑账单" else "光羽极速记账",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = luma.textPrimary,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (editingTx != null) "编辑账单" else "光羽极速记账",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = luma.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    if (backgroundParseRunningCount > 0) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(luma.champagne.copy(alpha = 0.16f))
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(10.dp),
+                                strokeWidth = 1.6.dp,
+                                color = luma.champagne
+                            )
+                            Text(
+                                text = "后台队列 $backgroundParseRunningCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.champagne,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
                 LumaFrostedCloseButton(onClick = onDismiss)
             }
 
@@ -189,7 +236,7 @@ fun QuickEntrySheet(
             }
 
             when (QuickEntryTab.entries[activeTabIdx]) {
-                // ============ 1. MANUAL ENTRY WITH CALCULATOR, TAGS, TEMPLATE & MULTI-CURRENCY ============
+                // ============ 1. MANUAL ENTRY WITH EXPANDED/CUSTOM CATEGORIES, TAGS & CALCULATOR ============
                 QuickEntryTab.MANUAL -> {
                     LumaSegmentedControl(
                         items = listOf("支出", "收入", "账户转账"),
@@ -201,13 +248,16 @@ fun QuickEntrySheet(
                             } else if (it == 0 && FinanceCatalog.expenseCategories.none { c -> c.id == selectedCategoryId }) {
                                 selectedCategoryId = "food"
                             }
+                            if (it == 2 && selectedAccountId <= 0L) {
+                                selectedAccountId = state.accounts.firstOrNull()?.id ?: 1L
+                            }
                         }
                     )
 
                     // Live Amount Display + Currency Selector
                     val cur = FinanceCatalog.findCurrency(currencyCode)
                     val evalValue = MoneyMath.evaluateExpression(amountExpr)
-                    LumaGlassCard(contentPadding = 16.dp) {
+                    LumaGlassCard(contentPadding = 14.dp) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -233,7 +283,6 @@ fun QuickEntrySheet(
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        // Multi-currency quick strip
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(FinanceCatalog.currencies) { c ->
                                 val active = c.code == currencyCode
@@ -254,28 +303,58 @@ fun QuickEntrySheet(
                         }
                     }
 
-                    // Category Grid (hidden for transfer)
+                    // Expanded Category Grid + Custom Category Creator (hidden for transfer)
                     if (flowIdx != 2) {
-                        val cats = if (flowIdx == 1) FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
+                        val cats = remember(flowIdx, state.prefs.customCategories) {
+                            if (flowIdx == 1) FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
+                        }
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
                             cats.forEach { cat ->
                                 val sel = selectedCategoryId == cat.id
                                 Row(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(13.dp))
                                         .background(if (sel) cat.color else luma.glassSurface)
-                                        .border(0.7.dp, if (sel) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(14.dp))
+                                        .border(0.7.dp, if (sel) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(13.dp))
                                         .clickable { selectedCategoryId = cat.id }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Icon(cat.icon, contentDescription = null, tint = if (sel) Color.White else cat.color, modifier = Modifier.size(16.dp))
+                                    Icon(cat.icon, contentDescription = null, tint = if (sel) Color.White else cat.color, modifier = Modifier.size(15.dp))
                                     Text(cat.name, style = MaterialTheme.typography.labelMedium, color = if (sel) Color.White else luma.textPrimary)
+                                    if (cat.isCustom && sel) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "删除自定义分类",
+                                            tint = Color.White.copy(alpha = 0.85f),
+                                            modifier = Modifier
+                                                .size(14.dp)
+                                                .clickable {
+                                                    onDeleteCustomCategory(cat.id)
+                                                    selectedCategoryId = if (flowIdx == 1) "salary" else "food"
+                                                }
+                                        )
+                                    }
                                 }
+                            }
+                            // "+ 自定义" Pill
+                            Row(
+                                modifier = Modifier
+                                    .testTag("add_custom_category_chip")
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(luma.champagne.copy(alpha = 0.14f))
+                                    .border(0.8.dp, luma.champagne.copy(alpha = 0.45f), RoundedCornerShape(13.dp))
+                                    .clickable { showCustomCategoryCreator = true }
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
+                                Text("自定义", style = MaterialTheme.typography.labelMedium, color = luma.champagne, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -283,11 +362,32 @@ fun QuickEntrySheet(
                     // Account Selector (+ Target Account for Transfer)
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = if (flowIdx == 2) "转出账户" else "资金账户",
+                            text = if (flowIdx == 2) "转出账户" else "资金账户（可选不记录账户）",
                             style = MaterialTheme.typography.labelMedium,
                             color = luma.textSecondary
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (flowIdx != 2) {
+                                item(key = "acc_none") {
+                                    val sel = selectedAccountId == TransactionEntity.NO_ACCOUNT_ID
+                                    Box(
+                                        modifier = Modifier
+                                            .testTag("account_pill_none")
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (sel) luma.fabContainer else luma.glassSurface)
+                                            .border(0.7.dp, if (sel) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                                            .clickable { selectedAccountId = TransactionEntity.NO_ACCOUNT_ID }
+                                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(
+                                            text = "不记录账户",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (sel) luma.fabContent else luma.textSecondary,
+                                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
                             items(state.accounts) { acc ->
                                 val sel = acc.id == selectedAccountId
                                 Box(
@@ -337,12 +437,12 @@ fun QuickEntrySheet(
                         }
                     }
 
-                    // Multi-Tag Selector Strip (#出差 #装修 etc.)
+                    // Rich Multi-Tag Selector Strip (22+ presets + persistent custom tags)
                     if (flowIdx != 2) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Icon(LumaIcons.Label, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
-                                Text("账单多标签（支持跨分类统计）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                                Text("账单标签（可多选，自动记忆新标签）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 items(state.allKnownTags) { tag ->
@@ -375,7 +475,7 @@ fun QuickEntrySheet(
                                     value = customTagInput,
                                     onValueChange = { customTagInput = it },
                                     label = "自定义标签",
-                                    placeholder = "如：京都、宠物",
+                                    placeholder = "如：京都、宠物、健身",
                                     modifier = Modifier.weight(1f)
                                 )
                                 TextButton(
@@ -384,6 +484,7 @@ fun QuickEntrySheet(
                                         val parsed = normalizeTagsList(customTagInput)
                                         if (parsed.isNotEmpty()) {
                                             selectedTags = selectedTags + parsed
+                                            onAddCustomTags(parsed)
                                             customTagInput = ""
                                         }
                                     }
@@ -426,11 +527,10 @@ fun QuickEntrySheet(
                         value = note,
                         onValueChange = { note = it },
                         label = "账单备注",
-                        placeholder = "如：和朋友吃火锅、打车去机场",
+                        placeholder = "如：黄焖鸡米饭、和朋友喝奶茶",
                         modifier = Modifier.testTag("manual_note_input")
                     )
 
-                    // Optional "Save as 2-Second Quick Template" toggle on new Expense/Income
                     if (editingTx == null && flowIdx != 2 && onSaveQuickTemplate != null) {
                         Row(
                             modifier = Modifier
@@ -458,7 +558,6 @@ fun QuickEntrySheet(
                         }
                     }
 
-                    // Tactile Calculator Keypad (exact integer-cent precision via MoneyMath)
                     CalculatorKeypad(
                         onKey = { key ->
                             amountExpr = when (key) {
@@ -489,6 +588,7 @@ fun QuickEntrySheet(
                                     else -> 0.0
                                 }
                                 val pendingCustomTags = normalizeTagsList(customTagInput)
+                                if (pendingCustomTags.isNotEmpty()) onAddCustomTags(pendingCustomTags)
                                 val mergedTagsCsv = if (type == "TRANSFER") "" else normalizeTagsCsv((selectedTags + pendingCustomTags).joinToString(","))
 
                                 val tx = TransactionEntity(
@@ -533,12 +633,15 @@ fun QuickEntrySheet(
                     )
                 }
 
-                // ============ 2. ONE-SENTENCE & RECEIPT PHOTO AI PARSER ============
+                // ============ 2. ONE-SENTENCE & MULTI-RECEIPT PHOTO PARSER ============
                 QuickEntryTab.AI_SINGLE -> {
-                    val activeOcr = state.activeProfileFor(AiScenario.RECEIPT_OCR)
-                    val activeBatch = state.activeProfileFor(AiScenario.BATCH_PARSE)
+                    val textRouteLabel = state.activeRouteLabel(AiScenario.BATCH_PARSE)
+                    val ocrRouteLabel = state.activeRouteLabel(AiScenario.RECEIPT_OCR)
                     Text(
-                        text = "当前路由：文本「${activeBatch.name}」 · 识图「${activeOcr.name}」",
+                        text = buildString {
+                            if (state.prefs.ruleFirstEnabled) append("规则优先秒出 · ")
+                            append("文本「$textRouteLabel」 · 识图「$ocrRouteLabel」")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = luma.sapphire
                     )
@@ -546,27 +649,116 @@ fun QuickEntrySheet(
                     LumaTextField(
                         value = aiSingleInput,
                         onValueChange = { aiSingleInput = it },
-                        label = "说 / 输入一句话记账",
-                        placeholder = "如：昨晚打车回酒店46块微信付的",
+                        label = "说 / 输入一句话记账（或给小票写补充备注）",
+                        placeholder = "如：爸爸转了200块给我 / 今天中午吃黄焖鸡米饭，10块钱",
                         singleLine = false,
                         minLines = 2,
                         modifier = Modifier.testTag("ai_single_input")
                     )
 
+                    // Sleek 68dp horizontal multi-photo thumbnail strip (supports up to 9 receipts!)
+                    if (pickedPhotoUris.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "已选 ${pickedPhotoUris.size} 张小票/截图（点缩略图可放大）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textSecondary
+                                )
+                                Text(
+                                    text = "清空",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.expenseCoral,
+                                    modifier = Modifier.clickable { pickedPhotoUris = emptyList() }
+                                )
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                items(pickedPhotoUris, key = { it.toString() }) { uri ->
+                                    Box(modifier = Modifier.size(68.dp)) {
+                                        AsyncImage(
+                                            model = uri,
+                                            contentDescription = "已选小票缩略图",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(68.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                                                .clickable { previewPhotoUri = uri }
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(3.dp)
+                                                .size(20.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.Black.copy(alpha = 0.65f))
+                                                .clickable { pickedPhotoUris = pickedPhotoUris - uri },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Close,
+                                                contentDescription = "移除此图片",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(12.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pickedPhotoUris.size < 9) {
+                                    item(key = "add_more_photos") {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(68.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(luma.glassSurface)
+                                                .border(1.dp, luma.champagne.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    multiPhotoPickerLauncher.launch(
+                                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Icon(Icons.Rounded.Add, contentDescription = "继续加图", tint = luma.champagne, modifier = Modifier.size(20.dp))
+                                                Text("加图", style = MaterialTheme.typography.labelSmall, color = luma.champagne)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        val hasPhotos = pickedPhotoUris.isNotEmpty()
                         LumaPrimaryButton(
-                            text = "AI 一句话解析",
+                            text = if (hasPhotos) "立即识图 (${pickedPhotoUris.size}张)" else "立即解析",
                             icon = LumaIcons.AutoAwesome,
-                            enabled = aiSingleInput.isNotBlank() && !aiState.isParsing,
-                            onClick = { onParseNaturalText(aiSingleInput) },
-                            modifier = Modifier.weight(1f)
+                            enabled = (hasPhotos || aiSingleInput.isNotBlank()) && !aiState.isParsing,
+                            onClick = {
+                                if (hasPhotos) {
+                                    onParseReceiptUris(pickedPhotoUris, aiSingleInput, false)
+                                } else {
+                                    onParseNaturalText(aiSingleInput, false)
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("ai_single_parse_button")
                         )
                         LumaFrostedButton(
-                            text = "选小票/截图",
+                            text = if (hasPhotos) "多选图片(${pickedPhotoUris.size}/9)" else "多选小票/截图",
                             icon = LumaIcons.PhotoLibrary,
-                            enabled = !aiState.isParsing,
                             onClick = {
-                                photoPickerLauncher.launch(
+                                multiPhotoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
@@ -576,30 +768,58 @@ fun QuickEntrySheet(
                         )
                     }
 
-                    pickedPhotoUri?.let { uri ->
-                        AsyncImage(
-                            model = uri,
-                            contentDescription = "已选小票图片",
-                            contentScale = ContentScale.Crop,
+                    // Non-blocking multi-queue submit button: never disabled, clears input immediately so user can queue 2nd, 3rd, Nth!
+                    if (aiSingleInput.isNotBlank() || pickedPhotoUris.isNotEmpty()) {
+                        LumaFrostedButton(
+                            text = if (pickedPhotoUris.isNotEmpty()) {
+                                "加入后台队列识图（${pickedPhotoUris.size}张 · 可继续追加）"
+                            } else {
+                                "加入后台队列识别（不等待 · 可连续提交下一条）"
+                            },
+                            icon = LumaIcons.Speed,
+                            onClick = {
+                                val urisSnapshot = pickedPhotoUris
+                                val textSnapshot = aiSingleInput.trim()
+                                if (urisSnapshot.isNotEmpty()) {
+                                    onEnqueueBackgroundParseReceipts(urisSnapshot, textSnapshot)
+                                    pickedPhotoUris = emptyList()
+                                    aiSingleInput = ""
+                                } else if (textSnapshot.isNotBlank()) {
+                                    onEnqueueBackgroundParseText(textSnapshot)
+                                    aiSingleInput = ""
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(130.dp)
-                                .clip(RoundedCornerShape(16.dp))
+                                .testTag("bg_parse_single_button")
                         )
                     }
 
                     ParsedDraftsPreviewSection(
+                        state = state,
                         aiState = aiState,
+                        onForceAiReparse = {
+                            if (pickedPhotoUris.isNotEmpty()) {
+                                onParseReceiptUris(pickedPhotoUris, aiSingleInput, true)
+                            } else {
+                                val raw = aiState.parseResult?.rawSourceText?.takeIf { it.isNotBlank() } ?: aiSingleInput
+                                if (raw.isNotBlank()) onParseNaturalText(raw, true)
+                            }
+                        },
                         onUpdateDraft = onUpdateDraft,
-                        onConfirmSave = { drafts -> onSaveBatchDrafts(drafts, "AI_SINGLE") }
+                        onConfirmSave = { drafts, accOverride -> onSaveBatchDrafts(drafts, "AI_SINGLE", accOverride) }
                     )
                 }
 
                 // ============ 3. BATCH NATURAL LANGUAGE ORGANIZER ============
                 QuickEntryTab.AI_BATCH -> {
-                    val activeBatch = state.activeProfileFor(AiScenario.BATCH_PARSE)
+                    val batchRouteLabel = state.activeRouteLabel(AiScenario.BATCH_PARSE)
                     Text(
-                        text = "一段话智能整理所有支出与收入 · 当前路由：${activeBatch.name}",
+                        text = buildString {
+                            append("一段话智能整理所有支出与收入 · ")
+                            if (state.prefs.ruleFirstEnabled) append("规则优先 · ")
+                            append("路由：$batchRouteLabel")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = luma.sapphire
                     )
@@ -607,7 +827,7 @@ fun QuickEntrySheet(
                         value = aiBatchInput,
                         onValueChange = { aiBatchInput = it },
                         label = "输入一整天或整趟旅行的收支流水",
-                        placeholder = "例：早饭包子豆浆12元微信，坐地铁4块，中午和同事吃火锅AA我付了136支付宝，下午报销差旅费350进储蓄卡，晚上超市买水果54.5",
+                        placeholder = "例：早饭包子豆浆12元微信，坐地铁4块，中午和同事吃火锅AA我付了136支付宝，爸爸转了200块给我，晚上超市买水果54.5",
                         singleLine = false,
                         minLines = 4,
                         modifier = Modifier.testTag("ai_batch_input")
@@ -617,51 +837,231 @@ fun QuickEntrySheet(
                         LumaFrostedButton(
                             text = "示例段落",
                             onClick = {
-                                aiBatchInput = "早饭包子豆浆12元微信，坐地铁4块，中午和同事吃火锅AA我付了136支付宝，下午报销差旅费350进储蓄卡，晚上超市买水果54.5"
+                                aiBatchInput = "早饭包子豆浆12元微信，坐地铁4块，中午吃黄焖鸡米饭18块，爸爸转了200块给我，晚上超市买水果54.5"
                             }
                         )
                         LumaPrimaryButton(
                             text = "一键整理出全部明细",
                             icon = LumaIcons.AutoAwesome,
                             enabled = aiBatchInput.isNotBlank() && !aiState.isParsing,
-                            onClick = { onParseNaturalText(aiBatchInput) },
+                            onClick = { onParseNaturalText(aiBatchInput, false) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("ai_batch_parse_button")
                         )
                     }
 
+                    if (aiBatchInput.isNotBlank()) {
+                        LumaFrostedButton(
+                            text = "加入后台队列（不清空弹窗，可继续输入下一段）",
+                            icon = LumaIcons.Speed,
+                            onClick = {
+                                val textSnapshot = aiBatchInput.trim()
+                                if (textSnapshot.isNotBlank()) {
+                                    onEnqueueBackgroundParseText(textSnapshot)
+                                    aiBatchInput = ""
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("bg_parse_batch_button")
+                        )
+                    }
+
                     ParsedDraftsPreviewSection(
+                        state = state,
                         aiState = aiState,
+                        onForceAiReparse = {
+                            val raw = aiState.parseResult?.rawSourceText?.takeIf { it.isNotBlank() } ?: aiBatchInput
+                            if (raw.isNotBlank()) onParseNaturalText(raw, true)
+                        },
                         onUpdateDraft = onUpdateDraft,
-                        onConfirmSave = { drafts -> onSaveBatchDrafts(drafts, "AI_BATCH") }
+                        onConfirmSave = { drafts, accOverride -> onSaveBatchDrafts(drafts, "AI_BATCH", accOverride) }
                     )
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
+        }
+    }
+
+    // Custom Category Creator Modal (36+ icons & 10 curated Morandi colors)
+    if (showCustomCategoryCreator) {
+        CustomCategoryCreatorDialog(
+            initialType = if (flowIdx == 1) "INCOME" else "EXPENSE",
+            onDismiss = { showCustomCategoryCreator = false },
+            onSave = { name, type, iconKey, colorHex ->
+                onCreateCustomCategory(name, type, iconKey, colorHex)
+                showCustomCategoryCreator = false
+            }
+        )
+    }
+
+    // Full-size Receipt Image Preview Modal
+    previewPhotoUri?.let { uri ->
+        LumaGlassDialog(
+            title = "小票原图预览",
+            eyebrow = "RECEIPT PREVIEW",
+            onDismiss = { previewPhotoUri = null }
+        ) {
+            AsyncImage(
+                model = uri,
+                contentDescription = "小票大图预览",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 380.dp)
+                    .clip(RoundedCornerShape(16.dp))
+            )
+            Spacer(Modifier.height(10.dp))
+            LumaFrostedButton(
+                text = "移除此图片",
+                icon = LumaIcons.DeleteOutline,
+                onClick = {
+                    pickedPhotoUris = pickedPhotoUris - uri
+                    previewPhotoUri = null
+                },
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ParsedDraftsPreviewSection(
-    aiState: AiUiState,
-    onUpdateDraft: (ParsedTransactionDraft) -> Unit,
-    onConfirmSave: (List<ParsedTransactionDraft>) -> Unit
+private fun CustomCategoryCreatorDialog(
+    initialType: String,
+    onDismiss: () -> Unit,
+    onSave: (name: String, type: String, iconKey: String, colorHex: Long) -> Unit
 ) {
     val luma = LocalLumaColors.current
+    var name by remember { mutableStateOf("") }
+    var typeIdx by remember(initialType) { mutableIntStateOf(if (initialType == "INCOME") 1 else 0) }
+    var selectedIconKey by remember { mutableStateOf("star") }
+    var selectedColorHex by remember { mutableLongStateOf(FinanceCatalog.customColorPalette.first()) }
+
+    LumaGlassDialog(
+        title = "新建自定义分类",
+        eyebrow = "CUSTOM CATEGORY",
+        subtitle = "支持 36 款专属图标与 10 种低饱和配色",
+        onDismiss = onDismiss
+    ) {
+        LumaSegmentedControl(
+            items = listOf("支出分类", "收入分类"),
+            selectedIndex = typeIdx,
+            onSelect = { typeIdx = it }
+        )
+        Spacer(Modifier.height(10.dp))
+        LumaTextField(
+            value = name,
+            onValueChange = { if (it.length <= 8) name = it },
+            label = "分类名称（2–6 字最佳）",
+            placeholder = "如：育儿、追星、摄影、车贷",
+            modifier = Modifier.testTag("custom_cat_name_input")
+        )
+        Spacer(Modifier.height(10.dp))
+
+        Text("选择配色", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FinanceCatalog.customColorPalette.forEach { hex ->
+                val active = selectedColorHex == hex
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(Color(hex))
+                        .border(
+                            width = if (active) 2.5.dp else 0.dp,
+                            color = if (active) luma.textPrimary else Color.Transparent,
+                            shape = CircleShape
+                        )
+                        .clickable { selectedColorHex = hex },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (active) {
+                        Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+        Text("选择图标（共 ${LumaIcons.categoryIconRegistry.size} 款）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+        Spacer(Modifier.height(6.dp))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LumaIcons.categoryIconRegistry.forEach { (key, iconVec) ->
+                val active = selectedIconKey == key
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (active) Color(selectedColorHex) else luma.glassSurface)
+                        .border(0.75.dp, if (active) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                        .clickable { selectedIconKey = key },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = iconVec,
+                        contentDescription = key,
+                        tint = if (active) Color.White else luma.textPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+        LumaPrimaryButton(
+            text = "保存分类",
+            icon = Icons.Rounded.Check,
+            enabled = name.trim().isNotEmpty(),
+            onClick = {
+                onSave(
+                    name.trim(),
+                    if (typeIdx == 1) "INCOME" else "EXPENSE",
+                    selectedIconKey,
+                    selectedColorHex
+                )
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("save_custom_category_button")
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ParsedDraftsPreviewSection(
+    state: FinanceDashboardState,
+    aiState: AiUiState,
+    onForceAiReparse: () -> Unit,
+    onUpdateDraft: (ParsedTransactionDraft, Boolean) -> Unit,
+    onConfirmSave: (List<ParsedTransactionDraft>, Long?) -> Unit
+) {
+    val luma = LocalLumaColors.current
+    var draftAccountOverride by remember { mutableStateOf<Long?>(null) }
+    var editingCategoryDraftId by remember { mutableStateOf<String?>(null) }
+    var editingTagsDraftId by remember { mutableStateOf<String?>(null) }
+
     if (aiState.isParsing) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 16.dp),
+                .padding(vertical = 14.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(10.dp))
-            Text("正在智能拆解收支明细…", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
+            Text("正在智能拆解收支明细…（关闭弹窗将自动转后台队列）", style = MaterialTheme.typography.bodySmall, color = luma.textSecondary)
         }
     }
 
@@ -671,11 +1071,33 @@ private fun ParsedDraftsPreviewSection(
 
     aiState.parseResult?.let { result ->
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "解析引擎：${result.engineLabel}",
-                style = MaterialTheme.typography.labelSmall,
-                color = if (result.requiresFirebaseNotice) luma.warningAmber else luma.sapphire
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "解析引擎：${result.engineLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (result.requiresFirebaseNotice) luma.warningAmber else luma.sapphire,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (result.usedRuleFirst && !aiState.isParsing) {
+                    Text(
+                        text = "改用 AI 重析",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.champagne,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(luma.champagne.copy(alpha = 0.14f))
+                            .clickable(onClick = onForceAiReparse)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
             result.infoBanner?.let { banner ->
                 Box(
                     modifier = Modifier
@@ -688,8 +1110,54 @@ private fun ParsedDraftsPreviewSection(
                 }
             }
 
+            // Optional account override row for AI batch entries
+            Text("入账资金账户（点草稿「支出/收入」「分类」或「#标签」均可纠错并自动学习）", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                item(key = "ai_acc_auto") {
+                    val sel = draftAccountOverride == null
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) luma.fabContainer else luma.glassSurface)
+                            .border(0.7.dp, luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                            .clickable { draftAccountOverride = null }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("智能匹配", style = MaterialTheme.typography.labelSmall, color = if (sel) luma.fabContent else luma.textPrimary)
+                    }
+                }
+                item(key = "ai_acc_none") {
+                    val sel = draftAccountOverride == TransactionEntity.NO_ACCOUNT_ID
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) luma.fabContainer else luma.glassSurface)
+                            .border(0.7.dp, luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                            .clickable { draftAccountOverride = TransactionEntity.NO_ACCOUNT_ID }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("不记录账户", style = MaterialTheme.typography.labelSmall, color = if (sel) luma.fabContent else luma.textSecondary)
+                    }
+                }
+                items(state.accounts, key = { "ai_acc_${it.id}" }) { acc ->
+                    val sel = draftAccountOverride == acc.id
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) Color(acc.accentHex) else luma.glassSurface)
+                            .border(0.7.dp, luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                            .clickable { draftAccountOverride = acc.id }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(acc.name, style = MaterialTheme.typography.labelSmall, color = if (sel) Color.White else luma.textPrimary)
+                    }
+                }
+            }
+
             result.drafts.forEach { draft ->
                 val cat = FinanceCatalog.findCategory(draft.categoryId)
+                val catPickerOpen = editingCategoryDraftId == draft.id
+                val tagPickerOpen = editingTagsDraftId == draft.id
                 LumaGlassCard(cornerRadius = 18.dp, contentPadding = 12.dp) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -697,7 +1165,7 @@ private fun ParsedDraftsPreviewSection(
                     ) {
                         Checkbox(
                             checked = draft.selected,
-                            onCheckedChange = { onUpdateDraft(draft.copy(selected = it)) }
+                            onCheckedChange = { onUpdateDraft(draft.copy(selected = it), false) }
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -712,16 +1180,73 @@ private fun ParsedDraftsPreviewSection(
                                         .clickable {
                                             val flipped = if (draft.type == "INCOME") "EXPENSE" else "INCOME"
                                             val newCat = FinanceCatalog.guessCategory(draft.note, flipped).id
-                                            onUpdateDraft(draft.copy(type = flipped, categoryId = newCat))
+                                            val newTags = com.example.ai.SmartTaggingEngine.inferTags(draft.note, newCat, flipped)
+                                            onUpdateDraft(draft.copy(type = flipped, categoryId = newCat, tags = newTags), true)
                                         }
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
-                                Text(cat.name, style = MaterialTheme.typography.labelMedium, color = cat.color)
+                                Text(
+                                    text = "${cat.name} ▾",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = cat.color,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(cat.color.copy(alpha = 0.12f))
+                                        .clickable {
+                                            editingCategoryDraftId = if (catPickerOpen) null else draft.id
+                                            editingTagsDraftId = null
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
                                 if (draft.accountHint.isNotBlank()) {
                                     Text("· ${draft.accountHint}", style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
                                 }
                             }
                             Text(draft.note, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+
+                            // Auto-inferred editable #Tag chips (e.g. #吃饭 #午餐)
+                            Spacer(Modifier.height(4.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                draft.tags.forEach { tag ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(luma.champagne.copy(alpha = 0.14f))
+                                            .border(0.6.dp, luma.champagne.copy(alpha = 0.34f), RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                val next = draft.tags - tag
+                                                onUpdateDraft(draft.copy(tags = next), true)
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "#$tag ×",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = luma.champagne,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(luma.hairline.copy(alpha = 0.45f))
+                                        .clickable {
+                                            editingTagsDraftId = if (tagPickerOpen) null else draft.id
+                                            editingCategoryDraftId = null
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (tagPickerOpen) "收起标签" else "+ 标签",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.textSecondary
+                                    )
+                                }
+                            }
                         }
                         val cur = FinanceCatalog.findCurrency(draft.currencyCode)
                         Text(
@@ -729,6 +1254,59 @@ private fun ParsedDraftsPreviewSection(
                             style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                             color = if (draft.type == "INCOME") luma.incomeGreen else luma.textPrimary
                         )
+                    }
+
+                    // Inline quick category correction strip (teaches UserLearningMemory automatically!)
+                    if (catPickerOpen) {
+                        Spacer(Modifier.height(8.dp))
+                        val candidates = if (draft.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(candidates, key = { "${draft.id}_cat_${it.id}" }) { option ->
+                                val active = option.id == draft.categoryId
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) option.color else luma.hairline.copy(alpha = 0.45f))
+                                        .clickable {
+                                            onUpdateDraft(draft.copy(categoryId = option.id), true)
+                                            editingCategoryDraftId = null
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = option.name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) Color.White else luma.textPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Inline quick tag toggle strip (auto-learns tag preferences!)
+                    if (tagPickerOpen) {
+                        Spacer(Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(state.allKnownTags, key = { "${draft.id}_tag_$it" }) { candidateTag ->
+                                val active = candidateTag in draft.tags
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) luma.champagne else luma.hairline.copy(alpha = 0.45f))
+                                        .clickable {
+                                            val next = if (active) draft.tags - candidateTag else (draft.tags + candidateTag).distinct().take(5)
+                                            onUpdateDraft(draft.copy(tags = next), true)
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = "#$candidateTag",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) Color.White else luma.textPrimary
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -738,7 +1316,7 @@ private fun ParsedDraftsPreviewSection(
                 LumaPrimaryButton(
                     text = "一键全部入账 ($selectedCount 笔)",
                     icon = Icons.Rounded.Check,
-                    onClick = { onConfirmSave(result.drafts) },
+                    onClick = { onConfirmSave(result.drafts, draftAccountOverride) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("confirm_batch_save_button")

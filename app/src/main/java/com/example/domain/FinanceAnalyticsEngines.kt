@@ -507,6 +507,92 @@ object HabitAnalyticsEngine {
         }.sortedByDescending { it.spikePct }
     }
 
+    const val TAG_SLICE_PREFIX = "tag::"
+    const val UNTAGGED_SLICE_ID = "tag::__untagged__"
+
+    fun filterByDimension(
+        txs: List<TransactionEntity>,
+        categoryId: String? = null,
+        tag: String? = null
+    ): List<TransactionEntity> {
+        if (categoryId == null && tag == null) return txs
+        return txs.filter { tx ->
+            val catOk = categoryId == null || tx.categoryId == categoryId
+            val tagOk = when (tag) {
+                null -> true
+                "__untagged__" -> tx.parsedTags.isEmpty()
+                else -> tag in tx.parsedTags
+            }
+            catOk && tagOk
+        }
+    }
+
+    /**
+     * Computes Donut-chart-ready slices grouped by #Tag (with MoM/YoY deltas and curated Morandi palette),
+     * enabling seamless "按分类" vs "按标签" switching on the Spending Composition chart.
+     */
+    fun computeTagBreakdownAsSlices(
+        currentTxs: List<TransactionEntity>,
+        prevPeriodTxs: List<TransactionEntity>,
+        prevYearTxs: List<TransactionEntity>,
+        targetType: String
+    ): List<CategoryStat> {
+        fun bucketize(txs: List<TransactionEntity>): Map<String, Pair<Double, Int>> {
+            val map = linkedMapOf<String, Pair<Double, Int>>()
+            txs.filter { it.type == targetType }.forEach { tx ->
+                val amt = flowAmount(tx, targetType)
+                if (amt > 0.0) {
+                    val tags = tx.parsedTags
+                    if (tags.isEmpty()) {
+                        val prev = map["__untagged__"]
+                        map["__untagged__"] = MoneyMath.roundCents((prev?.first ?: 0.0) + amt) to ((prev?.second ?: 0) + 1)
+                    } else {
+                        tags.forEach { tag ->
+                            val prev = map[tag]
+                            map[tag] = MoneyMath.roundCents((prev?.first ?: 0.0) + amt) to ((prev?.second ?: 0) + 1)
+                        }
+                    }
+                }
+            }
+            return map
+        }
+
+        val currentMap = bucketize(currentTxs)
+        if (currentMap.isEmpty()) return emptyList()
+        val prevMap = bucketize(prevPeriodTxs)
+        val yoyMap = bucketize(prevYearTxs)
+
+        val sorted = currentMap.entries
+            .filter { it.value.first > 0.0 }
+            .sortedByDescending { it.value.first }
+
+        val grandTotal = sorted.sumOf { it.value.first }.coerceAtLeast(0.01)
+        val palette = FinanceCatalog.customColorPalette
+
+        return sorted.mapIndexed { idx, (tagKey, pair) ->
+            val (sum, count) = pair
+            val isUntagged = tagKey == "__untagged__"
+            val displayName = if (isUntagged) "未打标签" else "#$tagKey"
+            val colorHex = if (isUntagged) 0xFF7D7A74L else palette[idx % palette.size]
+            val pseudoCat = CategoryInfo(
+                id = if (isUntagged) UNTAGGED_SLICE_ID else "$TAG_SLICE_PREFIX$tagKey",
+                name = displayName,
+                type = targetType,
+                icon = com.example.ui.components.LumaIcons.Label,
+                color = androidx.compose.ui.graphics.Color(colorHex),
+                keywords = emptyList()
+            )
+            CategoryStat(
+                category = pseudoCat,
+                amount = sum,
+                txCount = count,
+                sharePct = ((sum / grandTotal) * 100.0).toFloat(),
+                momDeltaPct = computePercentDelta(sum, prevMap[tagKey]?.first ?: 0.0),
+                yoyDeltaPct = computePercentDelta(sum, yoyMap[tagKey]?.first ?: 0.0)
+            )
+        }
+    }
+
     fun computeTagStats(
         txs: List<TransactionEntity>,
         targetType: String

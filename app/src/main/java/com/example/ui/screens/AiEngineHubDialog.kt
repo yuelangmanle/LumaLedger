@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.ai.AiConcurrencyStats
 import com.example.ai.AiEngineType
 import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
@@ -69,114 +70,24 @@ import com.example.ai.ModelStoreUiState
 import com.example.ai.OnDeviceModelCatalogItem
 import com.example.ai.PartialDownloadRecord
 import com.example.firebase.isFirebaseConfigured
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import com.example.ai.ApilotAndroidBridge
+import com.example.ai.ApilotTransferProfile
+import com.example.ai.PendingApilotImport
 import com.example.ui.components.LumaAmbientBackdrop
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassChip
-import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
-import com.example.ui.components.LumaTextField
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.AiUiState
 import com.example.viewmodel.FinanceDashboardState
 import java.util.Locale
-
-private data class CloudProviderTemplate(
-    val id: String,
-    val label: String,
-    val tag: String,
-    val defaultName: String,
-    val baseUrl: String,
-    val modelName: String,
-    val supportsVision: Boolean,
-    val hint: String
-)
-
-private val CLOUD_PROVIDER_TEMPLATES = listOf(
-    CloudProviderTemplate(
-        id = "deepseek",
-        label = "DeepSeek",
-        tag = "国内直连",
-        defaultName = "DeepSeek-V3",
-        baseUrl = "https://api.deepseek.com",
-        modelName = "deepseek-chat",
-        supportsVision = false,
-        hint = "platform.deepseek.com 申请 API Key · 中文财税语义与性价比极佳"
-    ),
-    CloudProviderTemplate(
-        id = "qwen",
-        label = "通义千问",
-        tag = "国内直连",
-        defaultName = "通义千问 Plus",
-        baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        modelName = "qwen-plus",
-        supportsVision = false,
-        hint = "阿里云百炼控制台申请 Key · 大陆低延迟稳定直连"
-    ),
-    CloudProviderTemplate(
-        id = "qwen_vl",
-        label = "千问识图 VL",
-        tag = "支持小票",
-        defaultName = "通义千问 VL 视觉",
-        baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        modelName = "qwen-vl-max",
-        supportsVision = true,
-        hint = "支持国内直连拍照识别小票与微信/支付宝账单截图"
-    ),
-    CloudProviderTemplate(
-        id = "zhipu",
-        label = "智谱 GLM-4",
-        tag = "有免费额度",
-        defaultName = "智谱 GLM-4-Flash",
-        baseUrl = "https://open.bigmodel.cn/api/paas/v4",
-        modelName = "glm-4-flash",
-        supportsVision = false,
-        hint = "open.bigmodel.cn 注册即领免费额度 · 轻量极速"
-    ),
-    CloudProviderTemplate(
-        id = "kimi",
-        label = "Kimi 月之暗面",
-        tag = "国内直连",
-        defaultName = "Kimi Moonshot",
-        baseUrl = "https://api.moonshot.cn/v1",
-        modelName = "moonshot-v1-8k",
-        supportsVision = false,
-        hint = "platform.moonshot.cn 申请 Key · 长账单总结流畅"
-    ),
-    CloudProviderTemplate(
-        id = "siliconflow",
-        label = "硅基流动",
-        tag = "聚合高速",
-        defaultName = "硅基流动 DeepSeek",
-        baseUrl = "https://api.siliconflow.cn/v1",
-        modelName = "deepseek-ai/DeepSeek-V3",
-        supportsVision = false,
-        hint = "cloud.siliconflow.cn 聚合 Qwen / DeepSeek 等开源大模型"
-    ),
-    CloudProviderTemplate(
-        id = "spark_lite",
-        label = "讯飞星火 Lite",
-        tag = "免费直连",
-        defaultName = "讯飞星火 Lite",
-        baseUrl = "https://spark-api-open.xf-yun.com/v1",
-        modelName = "lite",
-        supportsVision = false,
-        hint = "console.xfyun.cn 获取星火 APIPassword · 国内直连永久免费额度"
-    ),
-    CloudProviderTemplate(
-        id = "gemini_byok",
-        label = "Google Gemini",
-        tag = "自带 Key",
-        defaultName = "Google Gemini 2.5 Flash",
-        baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-        modelName = "gemini-2.5-flash",
-        supportsVision = true,
-        hint = "使用个人 Google AI Studio API Key（aistudio.google.com），支持视觉识图"
-    )
-)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -184,14 +95,35 @@ fun AiEngineHubDialog(
     state: FinanceDashboardState,
     aiState: AiUiState,
     localModelState: LocalModelRuntimeState,
+    aiConcurrencyStats: AiConcurrencyStats = AiConcurrencyStats(),
     modelStoreState: ModelStoreUiState,
     modelStoreCatalog: List<OnDeviceModelCatalogItem>,
+    pendingApilotImport: PendingApilotImport? = null,
     onDismiss: () -> Unit,
     onSetScenarioRoute: (AiScenario, String) -> Unit,
     onSetProfileAsDefault: (ApiProfile) -> Unit,
-    onSaveCustomProfile: (String?, String, String, String, String, Boolean, Boolean, Boolean) -> Unit,
+    onSetProfileDefaultModel: (String, String) -> Unit = { _, _ -> },
+    onSaveCustomProvider: (
+        id: String?,
+        name: String,
+        baseUrl: String,
+        defaultModel: String,
+        models: List<String>,
+        visionModels: Set<String>,
+        providerType: String,
+        rawApiKey: String,
+        applyAll: Boolean
+    ) -> Unit,
+    onFetchProviderModels: suspend (baseUrl: String, rawApiKey: String, existingProfileId: String?) -> Result<List<String>>,
     onDeleteCustomProfile: (String) -> Unit,
     onTestProfile: (ApiProfile) -> Unit,
+    onEncodeApilotExportJson: (selectedIds: List<String>, includeApiKeys: Boolean) -> String = { _, _ -> "" },
+    onStageApilotImportFromIntent: (Intent?, String, String) -> Unit = { _, _, _ -> },
+    onStageApilotImportFromUri: (Uri) -> Unit = {},
+    onStageApilotImportFromJson: (String) -> Unit = {},
+    onConfirmApilotImport: (List<ApilotTransferProfile>, Boolean) -> Unit = { _, _ -> },
+    onDismissApilotImport: () -> Unit = {},
+    onShowMessage: (String, Boolean) -> Unit = { _, _ -> },
     onSelectMirrorSource: (ModelMirrorSource) -> Unit,
     onSelectModelFolder: (Uri) -> Unit,
     onResetModelFolder: () -> Unit,
@@ -203,15 +135,23 @@ fun AiEngineHubDialog(
     onDeleteStoreModel: (OnDeviceModelCatalogItem) -> Unit,
     onImportLocalModel: (Uri, Boolean) -> Unit,
     onToggleLocalGpu: (Boolean) -> Unit,
-    onClearLocalModel: () -> Unit
+    onClearLocalModel: () -> Unit,
+    onSetRuleFirstEnabled: (Boolean) -> Unit = {},
+    onDeleteLearnedRule: (String) -> Unit = {},
+    onClearAllLearnedRules: () -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
     val firebaseAvailable = remember(context) { isFirebaseConfigured(context) }
 
     var activeSectionTab by remember { mutableIntStateOf(0) } // 0=云端API, 1=离线商店, 2=场景路由
+    var storeFilterIdx by remember { mutableIntStateOf(0) } // 0=全部, 1=极速OCR/识图, 2=千问/国产, 3=超轻低内存
+    var showLearnedMemoryList by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<ApiProfile?>(null) }
     var showProfileEditor by remember { mutableStateOf(false) }
+    var showApilotExportDialog by remember { mutableStateOf(false) }
+    var showApilotJsonDialog by remember { mutableStateOf(false) }
+    var apilotMissingReason by remember { mutableStateOf<String?>(null) }
 
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -225,6 +165,53 @@ fun AiEngineHubDialog(
         }
     }
 
+    val apilotJsonFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            showApilotJsonDialog = false
+            onStageApilotImportFromUri(uri)
+        }
+    }
+
+    val apilotPickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+            onStageApilotImportFromIntent(res.data, "Apilot 授权选择 (PICK_API_CONFIG)", ApiProfile.SOURCE_APILOT_PICK)
+        }
+    }
+
+    val apilotGatewayLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == Activity.RESULT_OK && res.data != null) {
+            onStageApilotImportFromIntent(res.data, "Apilot 本地网关 (GRANT_GATEWAY)", ApiProfile.SOURCE_APILOT_GATEWAY)
+        }
+    }
+
+    fun launchDirectApilotAction(
+        actions: List<String>,
+        buildIntent: (String) -> Intent,
+        launchWithResult: ((Intent) -> Unit)? = null,
+        missingMessage: String
+    ) {
+        var launched = false
+        for (action in actions) {
+            try {
+                val intent = buildIntent(action)
+                if (launchWithResult != null) {
+                    launchWithResult(intent)
+                } else {
+                    context.startActivity(intent)
+                }
+                launched = true
+                break
+            } catch (_: ActivityNotFoundException) {
+                // Continue trying standard Apilot V2 action candidates without brittle resolveActivity pre-checks
+            } catch (_: SecurityException) {
+                // Skip unexported / permission-restricted candidate
+            }
+        }
+        if (!launched) {
+            apilotMissingReason = missingMessage
+        }
+    }
+
     // In public open-source builds without google-services.json, cleanly hide built-in Firebase Gemini
     val visibleProfiles = remember(state.prefs.apiProfiles, firebaseAvailable) {
         state.prefs.apiProfiles.filter { profile ->
@@ -233,6 +220,9 @@ fun AiEngineHubDialog(
     }
     val cloudProfiles = remember(visibleProfiles) {
         visibleProfiles.filter { it.engineType != AiEngineType.LOCAL_LITERT_LM }
+    }
+    val customCloudCount = remember(cloudProfiles) {
+        cloudProfiles.count { !it.isBuiltIn }
     }
 
     Dialog(
@@ -270,7 +260,37 @@ fun AiEngineHubDialog(
                         .testTag("ai_hub_tab_control")
                 )
 
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
+
+                // Live Bounded Coroutine Pool & Concurrency Controller Telemetry Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(luma.glassSurface)
+                        .border(0.65.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(LumaIcons.Speed, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(14.dp))
+                        Text(
+                            text = "协程池并发护航",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Text(
+                        text = "端侧 ${aiConcurrencyStats.activeLocal}/${aiConcurrencyStats.maxLocalConcurrent} · 云端 ${aiConcurrencyStats.activeCloud}/${aiConcurrencyStats.maxCloudConcurrent} · 排队 ${aiConcurrencyStats.totalQueued} · 完成 ${aiConcurrencyStats.completedTasks}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (aiConcurrencyStats.totalActive > 0) luma.champagne else luma.textSecondary
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
 
                 LazyColumn(
                     modifier = Modifier
@@ -281,12 +301,12 @@ fun AiEngineHubDialog(
                 ) {
                     when (activeSectionTab) {
                         // ==============================================================
-                        // TAB 0: CLOUD API (Unified, zero overlapping sections!)
+                        // TAB 0: MATURE MULTI-MODEL CLOUD API + APILOT BIDIRECTIONAL HUB
                         // ==============================================================
                         0 -> {
                             item {
                                 LumaPrimaryButton(
-                                    text = "添加云端模型方案（DeepSeek / 千问 / Gemini）",
+                                    text = "添加云端服务商（一套 URL + Key 管多模型）",
                                     icon = Icons.Rounded.Add,
                                     onClick = {
                                         editingProfile = null
@@ -298,9 +318,40 @@ fun AiEngineHubDialog(
                                 )
                             }
 
+                            // Bidirectional Apilot Companion Bridge Card
+                            item {
+                                ApilotBridgeHubCard(
+                                    customProviderCount = customCloudCount,
+                                    onPickFromApilot = {
+                                        launchDirectApilotAction(
+                                            actions = ApilotAndroidBridge.PICK_ACTION_CANDIDATES,
+                                            buildIntent = { action -> ApilotAndroidBridge.buildPickFromApilotIntent(context, action) },
+                                            launchWithResult = { apilotPickLauncher.launch(it) },
+                                            missingMessage = "无法唤起本机 Apilot 授权选择页（PICK_API_CONFIG）"
+                                        )
+                                    },
+                                    onOpenExportToApilot = {
+                                        if (customCloudCount == 0) {
+                                            onShowMessage("请先至少添加一个自定义云端服务商，再发送至 Apilot", true)
+                                        } else {
+                                            showApilotExportDialog = true
+                                        }
+                                    },
+                                    onGrantApilotGateway = {
+                                        launchDirectApilotAction(
+                                            actions = ApilotAndroidBridge.GATEWAY_ACTION_CANDIDATES,
+                                            buildIntent = { action -> ApilotAndroidBridge.buildGrantGatewayIntent(context, action) },
+                                            launchWithResult = { apilotGatewayLauncher.launch(it) },
+                                            missingMessage = "无法唤起本机 Apilot 本地网关授权页（GRANT_GATEWAY）"
+                                        )
+                                    },
+                                    onOpenJsonTransfer = { showApilotJsonDialog = true }
+                                )
+                            }
+
                             item {
                                 Text(
-                                    text = "支持中国大陆免翻墙直连与个人 Google Gemini API Key，所有密钥仅通过 Android Keystore 本地加密保管。",
+                                    text = "每个服务商只需配置一次 Base URL 与加密密钥，即可通过 /v1/models 拉取并挂载多个文本与识图模型，在「场景路由」中按具体模型自由分配。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = luma.textSecondary,
                                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -322,13 +373,13 @@ fun AiEngineHubDialog(
                                                 modifier = Modifier.size(28.dp)
                                             )
                                             Text(
-                                                text = "暂未配置云端 API 方案",
+                                                text = "暂未配置云端 API 服务商",
                                                 style = MaterialTheme.typography.titleMedium,
                                                 color = luma.textPrimary,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = "点击上方按钮，一键选用 DeepSeek、通义千问、智谱 GLM-4、Kimi 或个人 Gemini Key；也可切换「离线商店」完全离线使用。",
+                                                text = "可点击上方添加服务商、直接从 Apilot 授权导入，或切换「离线商店」完全离线使用。",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = luma.textSecondary
                                             )
@@ -337,13 +388,16 @@ fun AiEngineHubDialog(
                                 }
                             } else {
                                 items(cloudProfiles, key = { it.id }) { profile ->
-                                    val isDefault = state.prefs.routing.advisorProfileId == profile.id &&
-                                        state.prefs.routing.batchParseProfileId == profile.id
+                                    val isDefault = (state.prefs.routing.advisorProfileId == profile.id ||
+                                        state.prefs.routing.advisorProfileId.startsWith("${ApiProfile.CLOUD_MODEL_PREFIX}${profile.id}::")) &&
+                                        (state.prefs.routing.batchParseProfileId == profile.id ||
+                                            state.prefs.routing.batchParseProfileId.startsWith("${ApiProfile.CLOUD_MODEL_PREFIX}${profile.id}::"))
                                     CloudProfileCard(
                                         profile = profile,
                                         isDefault = isDefault,
                                         isTesting = aiState.testingProfileId == profile.id,
                                         onSetDefault = { onSetProfileAsDefault(profile) },
+                                        onSelectDefaultModel = { modelId -> onSetProfileDefaultModel(profile.id, modelId) },
                                         onTest = { onTestProfile(profile) },
                                         onEdit = {
                                             editingProfile = profile
@@ -417,18 +471,52 @@ fun AiEngineHubDialog(
                                 }
                             }
 
-                            // 3. Curated On-Device Models List
+                            // 3. Curated On-Device Models List + Quick Filter Chips
                             item {
-                                Text(
-                                    text = "2026 精选端侧大模型商店（支持断点续传 · 多模态识图）",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = luma.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "2026 精选端侧大模型商店（${modelStoreCatalog.size} 款 · 断点续传 · 多模态识图）",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = luma.textPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        listOf(
+                                            0 to "全部 (${modelStoreCatalog.size})",
+                                            1 to "极速OCR·识图",
+                                            2 to "千问·国产",
+                                            3 to "超轻低内存"
+                                        ).forEach { (idx, label) ->
+                                            LumaGlassChip(
+                                                text = label,
+                                                selected = storeFilterIdx == idx,
+                                                onClick = { storeFilterIdx = idx },
+                                                modifier = Modifier.testTag("store_filter_$idx")
+                                            )
+                                        }
+                                    }
+                                }
                             }
 
-                            items(modelStoreCatalog, key = { it.id }) { catalogItem ->
+                            val filteredCatalog = when (storeFilterIdx) {
+                                1 -> modelStoreCatalog.filter { it.supportsVision }
+                                2 -> modelStoreCatalog.filter {
+                                    it.id.contains("qwen", true) ||
+                                        it.id.contains("minicpm", true) ||
+                                        it.id.contains("spark", true) ||
+                                        it.id.contains("deepseek", true) ||
+                                        it.id.contains("hunyuan", true) ||
+                                        it.id.contains("glm", true)
+                                }
+                                3 -> modelStoreCatalog.filter { it.minValidSizeBytes <= 650L * 1024L * 1024L }
+                                else -> modelStoreCatalog
+                            }
+
+                            items(filteredCatalog, key = { it.id }) { catalogItem ->
                                 val downloadedRecord = modelStoreState.downloadedRecords[catalogItem.id]
                                 val partialRecord = modelStoreState.partialDownloads[catalogItem.id]
                                 val progress = modelStoreState.activeDownloads[catalogItem.id]
@@ -451,12 +539,124 @@ fun AiEngineHubDialog(
                         }
 
                         // ==============================================================
-                        // TAB 2: SCENARIO ROUTING MATRIX
+                        // TAB 2: GRANULAR SCENARIO ROUTING + RULE-FIRST + SELF-LEARNING
                         // ==============================================================
                         2 -> {
+                            // Rule-first 0ms acceleration toggle card
+                            item {
+                                LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(
+                                                text = "规则引擎优先 · 毫秒秒出结果",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = luma.textPrimary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "明确语句与小票优先使用 0ms 本地规则 / 0.1s 离线 OCR 秒出结果，复杂语义再自动交由 AI 解析（也可一键重析）。",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = luma.textSecondary
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Switch(
+                                            checked = state.prefs.ruleFirstEnabled,
+                                            onCheckedChange = onSetRuleFirstEnabled,
+                                            modifier = Modifier.testTag("rule_first_switch")
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Continuous Self-Learning Memory Card
+                            item {
+                                val rules = state.prefs.learnedRules
+                                LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { showLearnedMemoryList = !showLearnedMemoryList },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "自学习纠错记忆 · 已记住 ${rules.size} 条偏好",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = luma.textPrimary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "每次手动改分类或切换收支方向都会自动学习，下次规则与 AI 同步生效，越用越准。",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = luma.textSecondary
+                                            )
+                                        }
+                                        if (rules.isNotEmpty()) {
+                                            Text(
+                                                text = if (showLearnedMemoryList) "收起" else "管理",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = luma.champagne,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    if (showLearnedMemoryList && rules.isNotEmpty()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            rules.take(15).forEach { rule ->
+                                                val catName = com.example.data.FinanceCatalog.findCategory(rule.preferredCategoryId).name
+                                                val typeLabel = if (rule.preferredType == "INCOME") "收入" else "支出"
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(luma.hairline.copy(alpha = 0.35f))
+                                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        text = "「${rule.patternKey}」→ $typeLabel · $catName (×${rule.hitCount})",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = luma.textPrimary,
+                                                        modifier = Modifier.weight(1f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "删除记忆",
+                                                        tint = luma.textSecondary,
+                                                        modifier = Modifier
+                                                            .size(18.dp)
+                                                            .clickable { onDeleteLearnedRule(rule.patternKey) }
+                                                    )
+                                                }
+                                            }
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                                Text(
+                                                    text = "清空全部纠错记忆",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = luma.expenseCoral,
+                                                    modifier = Modifier
+                                                        .clickable { onClearAllLearnedRules() }
+                                                        .padding(vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             item {
                                 Text(
-                                    text = "按使用场景分别指定最合适的引擎：例如日常对话用云端模型，通知自动记账用零延迟本地引擎。",
+                                    text = "精细场景路由：可为每个场景精确指定某个云端模型、内置 ML Kit 极速 OCR，或某个已下载的端侧离线模型。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = luma.textSecondary,
                                     modifier = Modifier
@@ -464,6 +664,9 @@ fun AiEngineHubDialog(
                                         .padding(horizontal = 4.dp)
                                 )
                             }
+
+                            val downloadedModels = modelStoreState.downloadedRecords.values.toList()
+                            val cloudOptions = visibleProfiles.filter { it.engineType != AiEngineType.LOCAL_LITERT_LM }
 
                             items(AiScenario.entries.toList(), key = { it.name }) { scenario ->
                                 val activeId = state.prefs.routing.profileIdFor(scenario)
@@ -475,27 +678,129 @@ fun AiEngineHubDialog(
                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    Spacer(Modifier.height(4.dp))
+                                    Spacer(Modifier.height(3.dp))
                                     Text(
                                         text = scenario.subtitle,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = luma.textSecondary,
                                         modifier = Modifier.fillMaxWidth()
                                     )
-                                    Spacer(Modifier.height(12.dp))
+
+                                    // 1. Built-in 100ms ML Kit Offline OCR (Receipt OCR scenario)
+                                    if (scenario == AiScenario.RECEIPT_OCR) {
+                                        Spacer(Modifier.height(10.dp))
+                                        Text("内置极速离线识图（推荐 · 0.1秒）", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen)
+                                        Spacer(Modifier.height(6.dp))
+                                        FlowRow(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            LumaGlassChip(
+                                                text = "ML Kit 极速离线 OCR (0.1s)",
+                                                selected = activeId == ApiProfile.MLKIT_OFFLINE_OCR_ID,
+                                                accentColor = luma.incomeGreen,
+                                                onClick = { onSetScenarioRoute(scenario, ApiProfile.MLKIT_OFFLINE_OCR_ID) },
+                                                modifier = Modifier.testTag("route_${scenario.name}_${ApiProfile.MLKIT_OFFLINE_OCR_ID}")
+                                            )
+                                        }
+                                    }
+
+                                    // 2. Cloud API Specific Models (Provider -> Multi-Model Granular Routing!)
+                                    if (cloudOptions.isNotEmpty()) {
+                                        Spacer(Modifier.height(10.dp))
+                                        Text("云端模型（同一服务商可按具体模型细分指定）", style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
+                                        Spacer(Modifier.height(6.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            val builtInCloud = cloudOptions.filter { it.isBuiltIn }
+                                            if (builtInCloud.isNotEmpty()) {
+                                                FlowRow(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    builtInCloud.forEach { profile ->
+                                                        LumaGlassChip(
+                                                            text = "内置 Gemini",
+                                                            selected = activeId == profile.id,
+                                                            onClick = { onSetScenarioRoute(scenario, profile.id) },
+                                                            modifier = Modifier.testTag("route_${scenario.name}_${profile.id}")
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            cloudOptions.filter { !it.isBuiltIn }.forEach { provider ->
+                                                val models = provider.effectiveModels
+                                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    Text(
+                                                        text = "${provider.name}（${models.size} 个模型）",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = luma.textSecondary,
+                                                        fontWeight = FontWeight.Medium
+                                                    )
+                                                    FlowRow(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        models.forEach { mid ->
+                                                            val routeId = ApiProfile.cloudModelRouteId(provider.id, mid)
+                                                            val selected = activeId == routeId ||
+                                                                (activeId == provider.id && mid == provider.modelName)
+                                                            val isVision = provider.modelSupportsVision(mid)
+                                                            val displayText = if (isVision) "$mid · 识图" else mid
+                                                            LumaGlassChip(
+                                                                text = displayText.take(28),
+                                                                selected = selected,
+                                                                accentColor = if (isVision && scenario == AiScenario.RECEIPT_OCR) luma.incomeGreen else luma.champagne,
+                                                                onClick = { onSetScenarioRoute(scenario, routeId) },
+                                                                modifier = Modifier.testTag("route_${scenario.name}_$routeId")
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // 3. On-Device Downloaded Local Models (Individual granular selection!)
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = if (downloadedModels.isEmpty()) "端侧本地模型（可在「离线商店」下载更多细分模型）" else "端侧本地模型（支持指定单个模型自动切换）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.textTertiary
+                                    )
+                                    Spacer(Modifier.height(6.dp))
                                     FlowRow(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        visibleProfiles.forEach { profile ->
-                                            val selected = profile.id == activeId
-                                            LumaGlassChip(
-                                                text = profile.name.take(20),
-                                                selected = selected,
-                                                onClick = { onSetScenarioRoute(scenario, profile.id) },
-                                                modifier = Modifier.testTag("route_${scenario.name}_${profile.id}")
-                                            )
+                                        LumaGlassChip(
+                                            text = "当前激活端侧模型",
+                                            selected = activeId == ApiProfile.LOCAL_LLM_ID,
+                                            onClick = { onSetScenarioRoute(scenario, ApiProfile.LOCAL_LLM_ID) },
+                                            modifier = Modifier.testTag("route_${scenario.name}_${ApiProfile.LOCAL_LLM_ID}")
+                                        )
+                                        downloadedModels.forEach { rec ->
+                                            val catalogItem = modelStoreCatalog.firstOrNull { it.id == rec.modelId }
+                                            if (scenario == AiScenario.RECEIPT_OCR && catalogItem?.supportsVision == false) {
+                                                // Still allow showing non-vision? No, skip pure text models for receipt OCR to avoid confusion!
+                                            } else {
+                                                val routeId = ApiProfile.localModelProfileId(rec.modelId)
+                                                val label = if (catalogItem?.supportsVision == true) {
+                                                    "${rec.displayName} (识图)"
+                                                } else {
+                                                    rec.displayName
+                                                }
+                                                LumaGlassChip(
+                                                    text = label.take(26),
+                                                    selected = activeId == routeId,
+                                                    accentColor = luma.champagne,
+                                                    onClick = { onSetScenarioRoute(scenario, routeId) },
+                                                    modifier = Modifier.testTag("route_${scenario.name}_$routeId")
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -508,23 +813,109 @@ fun AiEngineHubDialog(
     }
 
     if (showProfileEditor) {
-        CloudProfileEditorDialog(
+        CloudProviderEditorDialog(
             initial = editingProfile,
             onDismiss = { showProfileEditor = false },
-            onSave = { id, name, baseUrl, modelName, rawKey, thinking, vision, applyAll ->
-                onSaveCustomProfile(id, name, baseUrl, modelName, rawKey, thinking, vision, applyAll)
+            onFetchRemoteModels = onFetchProviderModels,
+            onSave = { id, name, baseUrl, defaultModel, models, visionModels, providerType, rawKey, applyAll ->
+                onSaveCustomProvider(id, name, baseUrl, defaultModel, models, visionModels, providerType, rawKey, applyAll)
                 showProfileEditor = false
             }
         )
     }
+
+    if (showApilotExportDialog) {
+        ApilotExportSelectionDialog(
+            profiles = state.prefs.apiProfiles,
+            onDismiss = { showApilotExportDialog = false },
+            onPushViaIntent = { selectedIds, includeApiKeys ->
+                val json = onEncodeApilotExportJson(selectedIds, includeApiKeys)
+                showApilotExportDialog = false
+                if (json.isBlank()) {
+                    onShowMessage("未能生成导出数据包", true)
+                } else {
+                    val uri = ApilotAndroidBridge.createOneTimeTransferUri(context, json)
+                    launchDirectApilotAction(
+                        actions = ApilotAndroidBridge.IMPORT_ACTION_CANDIDATES,
+                        buildIntent = { action ->
+                            ApilotAndroidBridge.buildPushToApilotIntent(
+                                context = context,
+                                action = action,
+                                contentUri = uri,
+                                profileCount = selectedIds.size,
+                                includeApiKeys = includeApiKeys
+                            )
+                        },
+                        launchWithResult = null,
+                        missingMessage = "无法唤起本机 Apilot 接收页面（IMPORT_API_CONFIGS）"
+                    )
+                }
+            },
+            onShareJsonFile = { selectedIds, includeApiKeys ->
+                val json = onEncodeApilotExportJson(selectedIds, includeApiKeys)
+                showApilotExportDialog = false
+                if (json.isNotBlank()) {
+                    val uri = ApilotAndroidBridge.createOneTimeTransferUri(context, json)
+                    runCatching {
+                        context.startActivity(ApilotAndroidBridge.buildShareJsonFileIntent(uri))
+                    }.onFailure {
+                        onShowMessage("系统分享调起失败，可改为复制 V2 JSON", true)
+                    }
+                }
+            },
+            onCopyV2Json = { selectedIds, includeApiKeys ->
+                val json = onEncodeApilotExportJson(selectedIds, includeApiKeys)
+                showApilotExportDialog = false
+                if (json.isNotBlank()) {
+                    copyTextToClipboard(context, "LumaLedger_Apilot_V2", json)
+                    onShowMessage(
+                        if (includeApiKeys) "已复制含密钥的 Apilot V2 JSON，请尽快粘贴至受信任的 Apilot"
+                        else "已复制 Apilot V2 JSON（已剔除 API Key）到剪贴板",
+                        false
+                    )
+                }
+            }
+        )
+    }
+
+    if (showApilotJsonDialog) {
+        ApilotJsonTransferDialog(
+            onDismiss = { showApilotJsonDialog = false },
+            onPickJsonFile = { apilotJsonFilePicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+            onParsePastedJson = { pasted ->
+                showApilotJsonDialog = false
+                onStageApilotImportFromJson(pasted)
+            },
+            onOpenExportSelection = { showApilotExportDialog = true }
+        )
+    }
+
+    if (apilotMissingReason != null) {
+        ApilotInstallFallbackDialog(
+            reasonMessage = apilotMissingReason.orEmpty(),
+            onDismiss = { apilotMissingReason = null },
+            onOpenJsonFallback = { showApilotJsonDialog = true }
+        )
+    }
+
+    if (pendingApilotImport != null) {
+        ApilotImportReviewDialog(
+            pending = pendingApilotImport,
+            existingProfiles = state.prefs.apiProfiles,
+            onDismiss = onDismissApilotImport,
+            onConfirmImport = onConfirmApilotImport
+        )
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CloudProfileCard(
     profile: ApiProfile,
     isDefault: Boolean,
     isTesting: Boolean,
     onSetDefault: () -> Unit,
+    onSelectDefaultModel: (String) -> Unit,
     onTest: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -532,6 +923,7 @@ private fun CloudProfileCard(
     val luma = LocalLumaColors.current
     val accentBg = if (isDefault) luma.incomeGreen.copy(alpha = 0.14f) else luma.hairline.copy(alpha = 0.45f)
     val accentFg = if (isDefault) luma.incomeGreen else luma.textSecondary
+    val models = profile.effectiveModels
 
     LumaGlassCard {
         Row(
@@ -565,16 +957,20 @@ private fun CloudProfileCard(
                             containerColor = luma.champagne.copy(alpha = 0.16f),
                             contentColor = luma.champagne
                         )
+                    } else if (profile.sourceTag == ApiProfile.SOURCE_APILOT_GATEWAY) {
+                        StatusPillBadge(
+                            text = "Apilot 网关",
+                            containerColor = luma.champagne.copy(alpha = 0.16f),
+                            contentColor = luma.champagne
+                        )
+                    } else if (profile.sourceTag.startsWith("apilot_")) {
+                        StatusPillBadge(
+                            text = "Apilot 同步",
+                            containerColor = luma.champagne.copy(alpha = 0.16f),
+                            contentColor = luma.champagne
+                        )
                     }
                 }
-
-                Text(
-                    text = "模型：${profile.modelName}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = luma.textPrimary.copy(alpha = 0.86f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
 
                 Text(
                     text = profile.baseUrl,
@@ -583,6 +979,14 @@ private fun CloudProfileCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+
+                if (!profile.isBuiltIn && profile.encryptedApiKey.isBlank() && profile.providerType != "apilot_gateway") {
+                    Text(
+                        text = "尚未填写 API Key（点右侧编辑补填）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.warningAmber
+                    )
+                }
             }
 
             if (profile.lastLatencyMs != null) {
@@ -592,6 +996,47 @@ private fun CloudProfileCard(
                     containerColor = accentBg,
                     contentColor = accentFg
                 )
+            }
+        }
+
+        // Interactive multi-model chips under this single Base URL + API Key
+        if (models.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = if (profile.isBuiltIn) "内置模型：${profile.modelName}" else "旗下模型（${models.size} 个 · 点选快速切换默认模型）",
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.textTertiary
+            )
+            if (!profile.isBuiltIn) {
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    models.take(10).forEach { mid ->
+                        val isPrimary = mid == profile.modelName
+                        val isVision = profile.modelSupportsVision(mid)
+                        val label = buildString {
+                            if (isPrimary) append("★ ")
+                            append(mid)
+                            if (isVision) append(" · 识图")
+                        }
+                        LumaGlassChip(
+                            text = label.take(30),
+                            selected = isPrimary,
+                            accentColor = if (isPrimary) luma.incomeGreen else luma.champagne,
+                            onClick = { onSelectDefaultModel(mid) }
+                        )
+                    }
+                    if (models.size > 10) {
+                        LumaGlassChip(
+                            text = "+${models.size - 10} 更多…",
+                            selected = false,
+                            onClick = onEdit
+                        )
+                    }
+                }
             }
         }
 
@@ -1224,173 +1669,5 @@ private fun StatusPillBadge(
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CloudProfileEditorDialog(
-    initial: ApiProfile?,
-    onDismiss: () -> Unit,
-    onSave: (String?, String, String, String, String, Boolean, Boolean, Boolean) -> Unit
-) {
-    val luma = LocalLumaColors.current
-    var selectedTemplateId by remember { mutableStateOf<String?>(null) }
-    var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
-    var baseUrl by remember(initial) { mutableStateOf(initial?.baseUrl ?: "") }
-    var modelName by remember(initial) { mutableStateOf(initial?.modelName ?: "") }
-    var apiKey by remember { mutableStateOf("") }
-    var supportsVision by remember(initial) { mutableStateOf(initial?.supportsVision ?: false) }
-    var applyAll by remember(initial) { mutableStateOf(initial == null) }
-
-    val activeTemplate = remember(selectedTemplateId) {
-        CLOUD_PROVIDER_TEMPLATES.firstOrNull { it.id == selectedTemplateId }
-    }
-
-    LumaGlassDialog(
-        title = if (initial == null) "添加云端模型方案" else "编辑云端方案",
-        eyebrow = "CLOUD API PROFILE",
-        subtitle = "点选下方主流平台自动填充接口地址，或手动填写任意 OpenAI 兼容接口",
-        onDismiss = onDismiss,
-        actions = {
-            LumaFrostedButton(
-                text = "取消",
-                onClick = onDismiss,
-                modifier = Modifier.weight(1f)
-            )
-            LumaPrimaryButton(
-                text = if (applyAll) "保存并启用" else "保存方案",
-                onClick = {
-                    onSave(
-                        initial?.id,
-                        name,
-                        baseUrl,
-                        modelName,
-                        apiKey,
-                        false,
-                        supportsVision,
-                        applyAll
-                    )
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("save_api_profile_button")
-            )
-        }
-    ) {
-        if (initial == null) {
-            Text(
-                text = "快速填入主流厂商模板",
-                style = MaterialTheme.typography.labelMedium,
-                color = luma.textPrimary,
-                fontWeight = FontWeight.SemiBold
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                CLOUD_PROVIDER_TEMPLATES.forEach { tpl ->
-                    LumaGlassChip(
-                        text = "${tpl.label} · ${tpl.tag}",
-                        selected = selectedTemplateId == tpl.id,
-                        onClick = {
-                            selectedTemplateId = tpl.id
-                            name = tpl.defaultName
-                            baseUrl = tpl.baseUrl
-                            modelName = tpl.modelName
-                            supportsVision = tpl.supportsVision
-                        },
-                        modifier = Modifier.testTag("template_${tpl.id}")
-                    )
-                }
-            }
-            if (activeTemplate != null) {
-                Text(
-                    text = activeTemplate.hint,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.champagne
-                )
-            }
-        }
-
-        LumaTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = "方案名称",
-            placeholder = "例如：DeepSeek-V3 / 通义千问 / Gemini",
-            modifier = Modifier.testTag("profile_name_input")
-        )
-        LumaTextField(
-            value = baseUrl,
-            onValueChange = { baseUrl = it },
-            label = "Base URL（接口地址）",
-            placeholder = "https://api.deepseek.com",
-            modifier = Modifier.testTag("profile_baseurl_input")
-        )
-        LumaTextField(
-            value = modelName,
-            onValueChange = { modelName = it },
-            label = "模型 ID",
-            placeholder = "deepseek-chat / qwen-plus / gemini-2.5-flash",
-            modifier = Modifier.testTag("profile_model_input")
-        )
-        LumaTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            label = if (initial == null) "API Key（本地加密存储）" else "API Key（留空则保留原密钥）",
-            placeholder = "sk-... 或 AIza...",
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.testTag("profile_apikey_input")
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(luma.hairline.copy(alpha = if (luma.isDark) 0.38f else 0.32f))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "支持多模态小票识图",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = luma.textPrimary,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "千问 VL / Gemini / GPT-4o 等视觉模型开启",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.textSecondary
-                )
-            }
-            Switch(checked = supportsVision, onCheckedChange = { supportsVision = it })
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .background(luma.incomeGreen.copy(alpha = 0.10f))
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "保存后立即设为默认 AI 引擎",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = luma.textPrimary,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "自动接管财务顾问与自然语言记账",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.textSecondary
-                )
-            }
-            Switch(checked = applyAll, onCheckedChange = { applyAll = it })
-        }
     }
 }

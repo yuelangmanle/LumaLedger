@@ -1,0 +1,326 @@
+package com.example.ai
+
+import androidx.compose.runtime.Immutable
+import com.example.data.FinanceCatalog
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/**
+ * Self-learning user correction rule persisted across app restarts.
+ * Enables "越用越好用" (the more you use & correct LumaLedger, the smarter both
+ * the 0ms local rule parser and the local/cloud AI models become — including custom tags!).
+ */
+@Immutable
+data class LearnedCorrectionRule(
+    val id: String = UUID.randomUUID().toString().take(10),
+    val pattern: String,          // Normalized merchant/keyword/phrase (e.g. "黄焖鸡", "爸爸转", "霸王茶姬")
+    val preferredType: String,    // "EXPENSE" or "INCOME"
+    val preferredCategoryId: String,
+    val preferredAccountHint: String = "",
+    val preferredTags: List<String> = emptyList(),
+    val hitCount: Int = 1,
+    val updatedAt: Long = System.currentTimeMillis()
+) {
+    val patternKey: String get() = pattern
+}
+
+/**
+ * Deterministic Post-AI Guard + Self-Learning Personalization Engine.
+ *
+ * 1. Learns automatically whenever a user edits a parsed draft (type, category, or tags) or edits a saved transaction.
+ * 2. Applies learned rules immediately in O(n) (<1ms) to text, OCR receipt parsing, and auto-tagging.
+ * 3. Generates concise few-shot prompt hints (including tags) for local/cloud LLMs.
+ * 4. Enforces hard Chinese directional semantics (e.g. "爸爸转了200块给我" MUST be INCOME, "给爸爸转200" MUST be EXPENSE).
+ */
+object UserLearningEngine {
+
+    private const val MAX_RULES = 200
+
+    private val AMOUNT_STRIP_REGEX = Regex("""[¥￥$€£]?\s*\d+(?:\.\d{1,2})?\s*(?:块钱|元|块|毛|角|分)?""")
+    private val PUNCT_REGEX = Regex("""[，,。！!？?：:；;、（）()\[\]【】·\s]+""")
+    private val RELATION_REGEX = Regex("""(爸爸|妈妈|老爸|老妈|爸|妈|家人|对象|朋友|同事|老板|公司)""")
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+
+    private val NOISE_TOKENS = listOf(
+        "今天", "昨天", "前天", "刚才", "刚刚", "早上", "上午", "中午", "下午", "晚上", "昨晚", "今晚",
+        "花了", "花", "买了", "买", "吃了", "吃", "喝了", "喝", "付了", "支付", "付款", "消费", "支出",
+        "收入", "其他", "其他支出", "其他收入", "微信", "支付宝", "储蓄卡", "信用卡", "现金", "不记账户",
+        "一块", "块钱", "元", "块", "人民币", "小票截图", "请补充金额"
+    ).sortedByDescending { it.length }
+
+    // Hard Chinese directional INCOME patterns that small 1B-2B models often get wrong
+    private val STRONG_INCOMING_TRANSFER_REGEX = Regex(
+        """(?:转了?|打了?|发了?|给了?|汇了?|退了?|还了?|补了?|塞了?).{0,16}(?:给我|到我|我账户|我卡里|我微信|我支付宝|过来了)|(?:爸|爸爸|妈|妈妈|老爸|老妈|家长|家人|老婆|老公|对象|朋友|同事|老板|公司|客户|奶奶|爷爷|姐姐|哥哥|弟弟|妹妹).{0,6}(?:给|转|打|发|汇|塞).{0,14}(?:我|生活费|零花钱|红包|钱|块|元)|收到.{0,12}(?:转账|红包|钱|生活费|报销|工资|货款|退款)|(?:给我|打给我|转给我|发给我|还给我|退给我)"""
+    )
+
+    private val STRONG_OUTGOING_TRANSFER_REGEX = Regex(
+        """(?:我|自己).{0,4}(?:转给|打给|发给|付给|还给|借给|孝敬)|(?:转给|打给|发给|付给|还给|借给)(?!我)[\u4e00-\u9fa5A-Za-z]{1,6}|给(?!我)(?:爸爸|妈妈|老爸|老妈|爸妈|爸|妈|家人|对象|老婆|老公|朋友|同事|房东|老板|姐姐|哥哥|弟弟|妹妹).{0,4}(?:转|打|发|付|汇|还|借)"""
+    )
+
+    /**
+     * Extracts the cleanest high-signal keyword pattern from a note/clause for self-learning memory.
+     */
+    fun extractPatternKey(rawText: String): String {
+        val cleaned = rawText
+            .replace(AMOUNT_STRIP_REGEX, " ")
+            .replace(PUNCT_REGEX, " ")
+            .trim()
+
+        if (cleaned.isBlank()) return ""
+
+        // Keep directional transfer phrases intact so "爸爸转给我" learns cleanly
+        if (STRONG_INCOMING_TRANSFER_REGEX.containsMatchIn(rawText)) {
+            val relation = RELATION_REGEX.find(rawText)?.value
+            if (!relation.isNullOrBlank()) return "${relation}转给我"
+        }
+
+        // Split into tokens and remove generic time/verb stop words (pre-sorted by descending length)
+        var candidate = cleaned
+        for (stop in NOISE_TOKENS) {
+            if (candidate.length > stop.length + 1) {
+                candidate = candidate.replace(stop, " ")
+            }
+        }
+        val compact = candidate.replace(WHITESPACE_REGEX, "").trim()
+        val chosen = if (compact.length >= 2) compact else cleaned.replace(" ", "")
+        return chosen.take(14)
+    }
+
+    /**
+     * Upserts a learned rule into the user's memory list, boosting hitCount if pattern already exists.
+     */
+    fun upsertRule(
+        existing: List<LearnedCorrectionRule>,
+        sourceText: String,
+        correctedType: String,
+        correctedCategoryId: String,
+        correctedAccountHint: String = "",
+        correctedTags: List<String> = emptyList()
+    ): List<LearnedCorrectionRule> {
+        val key = extractPatternKey(sourceText)
+        if (key.length < 2) return existing
+        val normalizedType = if (correctedType.equals("INCOME", true)) "INCOME" else "EXPENSE"
+        val cleanTags = correctedTags.map { it.trim().removePrefix("#").take(14) }.filter { it.isNotBlank() }.distinct().take(5)
+        val now = System.currentTimeMillis()
+
+        val mutable = existing.toMutableList()
+        val idx = mutable.indexOfFirst { it.pattern.equals(key, ignoreCase = true) }
+        if (idx >= 0) {
+            val prev = mutable[idx]
+            mutable[idx] = prev.copy(
+                preferredType = normalizedType,
+                preferredCategoryId = correctedCategoryId,
+                preferredAccountHint = correctedAccountHint.ifBlank { prev.preferredAccountHint },
+                preferredTags = if (cleanTags.isNotEmpty()) cleanTags else prev.preferredTags,
+                hitCount = prev.hitCount + 1,
+                updatedAt = now
+            )
+        } else {
+            mutable.add(
+                0,
+                LearnedCorrectionRule(
+                    pattern = key,
+                    preferredType = normalizedType,
+                    preferredCategoryId = correctedCategoryId,
+                    preferredAccountHint = correctedAccountHint,
+                    preferredTags = cleanTags,
+                    hitCount = 1,
+                    updatedAt = now
+                )
+            )
+        }
+        return mutable
+            .sortedWith(compareByDescending<LearnedCorrectionRule> { it.hitCount }.thenByDescending { it.updatedAt })
+            .take(MAX_RULES)
+    }
+
+    /**
+     * Finds the best matching learned rule for an input clause or merchant string.
+     */
+    fun findBestMatch(text: String, rules: List<LearnedCorrectionRule>): LearnedCorrectionRule? {
+        if (text.isBlank() || rules.isEmpty()) return null
+        val lower = text.lowercase()
+        return rules
+            .filter { rule -> rule.pattern.length >= 2 && lower.contains(rule.pattern.lowercase()) }
+            .maxWithOrNull(compareBy<LearnedCorrectionRule> { it.pattern.length }.thenBy { it.hitCount })
+    }
+
+    /**
+     * Detects clear Chinese directional income vs expense polarity from raw user text.
+     * Returns "INCOME", "EXPENSE", or null if genuinely ambiguous.
+     */
+    fun detectStrongDirectionalType(rawText: String): String? {
+        if (rawText.isBlank()) return null
+        if (rawText.contains("待报销") || rawText.contains("需要报销") || rawText.contains("垫付")) {
+            return "EXPENSE"
+        }
+        // Check outgoing first when phrasing like "给妈妈转500" / "我转给朋友100" appears
+        if (STRONG_OUTGOING_TRANSFER_REGEX.containsMatchIn(rawText)) {
+            return "EXPENSE"
+        }
+        if (STRONG_INCOMING_TRANSFER_REGEX.containsMatchIn(rawText)) {
+            return "INCOME"
+        }
+        return null
+    }
+
+    /**
+     * Post-processes any draft (from rules, OCR, local LLM, or cloud LLM) using:
+     * 1. User's personal learned correction rules (highest priority, including preferredTags!)
+     * 2. Hard Chinese directional income/expense guard
+     * 3. Category validation against built-in + user custom categories
+     * 4. Deterministic SmartTaggingEngine enrichment (e.g. "中午吃黄焖鸡" -> ["吃饭", "午餐"])
+     */
+    fun applyGuardAndPersonalMemory(
+        draft: ParsedTransactionDraft,
+        rawClause: String,
+        learnedRules: List<LearnedCorrectionRule>
+    ): ParsedTransactionDraft {
+        val contextText = "$rawClause ${draft.note}".trim()
+        var resolvedType = draft.type
+        var resolvedCatId = draft.categoryId
+        var resolvedAccount = draft.accountHint
+
+        // 1. Apply personal learned rule if matched
+        val learned = findBestMatch(contextText, learnedRules)
+        if (learned != null) {
+            resolvedType = learned.preferredType
+            resolvedCatId = learned.preferredCategoryId
+            if (resolvedAccount.isBlank() && learned.preferredAccountHint.isNotBlank()) {
+                resolvedAccount = learned.preferredAccountHint
+            }
+        } else {
+            // 2. Apply hard Chinese directional polarity guard
+            val strongDirection = detectStrongDirectionalType(rawClause)
+            if (strongDirection != null && strongDirection != resolvedType) {
+                resolvedType = strongDirection
+                resolvedCatId = FinanceCatalog.guessCategory(contextText, resolvedType).id
+            } else if (resolvedCatId == "other_exp" || resolvedCatId == "other_inc") {
+                val better = FinanceCatalog.guessCategory(contextText, resolvedType)
+                if (better.id != resolvedCatId) {
+                    resolvedCatId = better.id
+                }
+            }
+        }
+
+        // 3. Ensure category matches resolvedType & exists in built-in or custom catalog
+        val catObj = FinanceCatalog.findCategoryOrNull(resolvedCatId)
+        if (catObj == null || catObj.type != resolvedType) {
+            resolvedCatId = FinanceCatalog.guessCategory(contextText, resolvedType).id
+        }
+
+        // 4. Enrich with precision smart tags + learned user tag preferences
+        val enrichedTags = SmartTaggingEngine.inferTags(
+            rawText = contextText,
+            categoryId = resolvedCatId,
+            type = resolvedType,
+            existingTags = draft.tags,
+            learnedTags = learned?.preferredTags.orEmpty()
+        )
+
+        return draft.copy(
+            type = resolvedType,
+            categoryId = resolvedCatId,
+            accountHint = resolvedAccount,
+            tags = enrichedTags
+        )
+    }
+
+    /**
+     * Batch overload: guards an entire list of parsed drafts against small-LLM misclassification
+     * and applies personal learned rules + auto-tagging to every item.
+     */
+    fun applyGuardAndPersonalMemory(
+        drafts: List<ParsedTransactionDraft>,
+        sourceText: String,
+        learnedRules: List<LearnedCorrectionRule>
+    ): List<ParsedTransactionDraft> {
+        if (drafts.isEmpty()) return drafts
+        val singleClauseMode = drafts.size == 1
+        return drafts.map { draft ->
+            // In multi-item batches, prefer draft.note so morning/lunch/dinner tags don't bleed across clauses
+            val clauseContext = if (singleClauseMode) sourceText else draft.note.ifBlank { sourceText.take(120) }
+            applyGuardAndPersonalMemory(
+                draft = draft,
+                rawClause = clauseContext,
+                learnedRules = learnedRules
+            )
+        }
+    }
+
+    /**
+     * Builds a compact few-shot personalization snippet injected into AI prompts
+     * so cloud & on-device LLMs reflect the user's past corrections & preferred tags.
+     */
+    fun buildFewShotPromptHints(
+        inputText: String,
+        learnedRules: List<LearnedCorrectionRule>,
+        maxExamples: Int = 5
+    ): String {
+        if (learnedRules.isEmpty()) return ""
+        val lower = inputText.lowercase()
+        val matched = learnedRules.filter { lower.contains(it.pattern.lowercase()) }
+        val topFrequent = learnedRules.filterNot { it in matched }
+        val selected = (matched + topFrequent).take(maxExamples)
+        if (selected.isEmpty()) return ""
+        return "用户习惯：" + selected.joinToString("；") { r ->
+            val catName = FinanceCatalog.findCategory(r.preferredCategoryId).name
+            val dir = if (r.preferredType == "INCOME") "INCOME" else "EXPENSE"
+            val tagStr = if (r.preferredTags.isNotEmpty()) r.preferredTags.joinToString(",", prefix = " #") else ""
+            "「${r.pattern}」->$dir/$catName(${r.preferredCategoryId})$tagStr"
+        }
+    }
+
+    fun toJson(rules: List<LearnedCorrectionRule>): String {
+        val arr = JSONArray()
+        rules.forEach { r ->
+            arr.put(JSONObject().apply {
+                put("id", r.id)
+                put("pattern", r.pattern)
+                put("preferredType", r.preferredType)
+                put("preferredCategoryId", r.preferredCategoryId)
+                put("preferredAccountHint", r.preferredAccountHint)
+                put("preferredTags", JSONArray(r.preferredTags))
+                put("hitCount", r.hitCount)
+                put("updatedAt", r.updatedAt)
+            })
+        }
+        return arr.toString()
+    }
+
+    fun fromJson(json: String?): List<LearnedCorrectionRule> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            (0 until arr.length()).mapNotNull { i ->
+                val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                val pattern = obj.optString("pattern").trim()
+                if (pattern.length < 2) return@mapNotNull null
+                val tagsArr = obj.optJSONArray("preferredTags")
+                val tags = buildList {
+                    if (tagsArr != null) {
+                        for (t in 0 until tagsArr.length()) {
+                            val clean = tagsArr.optString(t, "").trim()
+                            if (clean.isNotBlank() && clean !in this) add(clean)
+                        }
+                    }
+                }
+                LearnedCorrectionRule(
+                    id = obj.optString("id").ifBlank { UUID.randomUUID().toString().take(10) },
+                    pattern = pattern,
+                    preferredType = if (obj.optString("preferredType").equals("INCOME", true)) "INCOME" else "EXPENSE",
+                    preferredCategoryId = obj.optString("preferredCategoryId", "other_exp"),
+                    preferredAccountHint = obj.optString("preferredAccountHint", ""),
+                    preferredTags = tags,
+                    hitCount = obj.optInt("hitCount", 1).coerceAtLeast(1),
+                    updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun serializeRules(rules: List<LearnedCorrectionRule>): String = toJson(rules)
+
+    fun deserializeRules(json: String?): List<LearnedCorrectionRule> = fromJson(json)
+}

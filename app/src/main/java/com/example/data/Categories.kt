@@ -2,18 +2,82 @@ package com.example.data
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.example.ui.components.LumaIcons
+import org.json.JSONArray
+import org.json.JSONObject
 
+@Immutable
 data class CategoryInfo(
     val id: String,
     val name: String,
     val type: String, // "EXPENSE" or "INCOME"
     val icon: ImageVector,
     val color: Color,
-    val keywords: List<String>
+    val keywords: List<String>,
+    val isCustom: Boolean = false,
+    val iconKey: String = ""
 )
+
+@Immutable
+data class CustomCategorySpec(
+    val id: String,
+    val name: String,
+    val type: String, // "EXPENSE" or "INCOME"
+    val iconKey: String,
+    val colorHex: Long
+) {
+    fun toCategoryInfo(): CategoryInfo = CategoryInfo(
+        id = id,
+        name = name,
+        type = type,
+        icon = LumaIcons.categoryIconByKey(iconKey),
+        color = Color(colorHex),
+        keywords = listOf(name),
+        isCustom = true,
+        iconKey = iconKey
+    )
+
+    companion object {
+        fun serializeList(list: List<CustomCategorySpec>): String {
+            val arr = JSONArray()
+            list.forEach { c ->
+                arr.put(JSONObject().apply {
+                    put("id", c.id)
+                    put("name", c.name)
+                    put("type", c.type)
+                    put("iconKey", c.iconKey)
+                    put("colorHex", c.colorHex)
+                })
+            }
+            return arr.toString()
+        }
+
+        fun deserializeList(json: String?): List<CustomCategorySpec> {
+            if (json.isNullOrBlank()) return emptyList()
+            return try {
+                val arr = JSONArray(json)
+                (0 until arr.length()).mapNotNull { i ->
+                    val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                    val id = o.optString("id", "").trim()
+                    val name = o.optString("name", "").trim()
+                    if (id.isBlank() || name.isBlank()) return@mapNotNull null
+                    CustomCategorySpec(
+                        id = id,
+                        name = name,
+                        type = if (o.optString("type").equals("INCOME", true)) "INCOME" else "EXPENSE",
+                        iconKey = o.optString("iconKey", "star"),
+                        colorHex = o.optLong("colorHex", 0xFF4A6580L)
+                    )
+                }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
+    }
+}
 
 data class CurrencyInfo(
     val code: String,
@@ -31,40 +95,199 @@ data class AchievementBadge(
 )
 
 object FinanceCatalog {
-    val expenseCategories = listOf(
-        CategoryInfo("food", "餐饮美食", "EXPENSE", LumaIcons.Restaurant, Color(0xFFB85A4A), listOf("餐", "饭", "外卖", "美团", "饿了么", "火锅", "拉面", "包子", "早饭", "午饭", "晚饭", "夜宵", "烤肉", "麦当劳", "肯德基", "超市", "买菜", "水果")),
-        CategoryInfo("drink", "咖啡饮品", "EXPENSE", LumaIcons.Coffee, Color(0xFFB37D3B), listOf("咖啡", "星巴克", "瑞幸", "奶茶", "喜茶", "霸王茶姬", "蜜雪", "饮料", "拿铁", "下午茶", "茶")),
-        CategoryInfo("transport", "交通出行", "EXPENSE", LumaIcons.DirectionsBus, Color(0xFF4A6580), listOf("地铁", "公交", "打车", "滴滴", "出租", "高铁", "火车", "机票", "加油", "停车", "高速", "共享单车", "通行")),
-        CategoryInfo("shopping", "购物消费", "EXPENSE", LumaIcons.ShoppingBag, Color(0xFF9E5668), listOf("淘宝", "京东", "拼多多", "抖音", "衣服", "鞋", "包", "数码", "耳机", "手机", "日用", "化妆品", "护肤", "购物", "商场", "便利店")),
-        CategoryInfo("housing", "居家账单", "EXPENSE", Icons.Rounded.Home, Color(0xFF575B7D), listOf("房租", "水电", "物业", "宽带", "话费", "燃气", "家具", "家电", "维修", "装修", "房贷")),
-        CategoryInfo("entertainment", "娱乐会员", "EXPENSE", LumaIcons.SportsEsports, Color(0xFF7A5C7E), listOf("电影", "游戏", "会员", "视频", "音乐", "演出", "演唱会", "KTV", "剧本杀", "健身", "iCloud", "Netflix", "Spotify", "订阅")),
-        CategoryInfo("travel", "旅行住宿", "EXPENSE", LumaIcons.Flight, Color(0xFF3F7378), listOf("酒店", "民宿", "景点", "门票", "旅游", "旅行", "签证", "航空", "免税")),
-        CategoryInfo("medical", "医疗健康", "EXPENSE", LumaIcons.LocalHospital, Color(0xFF3E7859), listOf("医院", "买药", "药店", "体检", "牙科", "挂号", "医疗", "保健")),
-        CategoryInfo("study", "学习成长", "EXPENSE", LumaIcons.School, Color(0xFF4B7888), listOf("书", "课程", "学费", "培训", "考试", "文具", "AI", "会员课")),
-        CategoryInfo("social", "人情礼金", "EXPENSE", LumaIcons.CardGiftcard, Color(0xFFA65564), listOf("红包", "礼物", "请客", "聚餐", "随份子", "孝敬", "转账")),
-        CategoryInfo("other_exp", "其他支出", "EXPENSE", LumaIcons.ReceiptLong, Color(0xFF7D7A74), emptyList())
+    /**
+     * Curated low-saturation architectural Morandi palette for custom categories.
+     */
+    val customColorPalette: List<Long> = listOf(
+        0xFFB85A4AL, // 暖陶红
+        0xFFB37D3BL, // 琥珀金
+        0xFF3E7859L, // 苍松绿
+        0xFF3F7378L, // 青瓷青
+        0xFF4A6580L, // 雾岚蓝
+        0xFF575B7DL, // 暮山紫
+        0xFF7A5C7EL, // 梅子紫
+        0xFF9E5668L, // 绛莓红
+        0xFF8C6B4FL, // 焦糖棕
+        0xFF5F6A6AL  // 磐石灰
     )
 
-    val incomeCategories = listOf(
-        CategoryInfo("salary", "工资薪水", "INCOME", LumaIcons.Work, Color(0xFF287050), listOf("工资", "发薪", "薪资", "底薪", "月薪")),
-        CategoryInfo("bonus", "奖金分红", "INCOME", LumaIcons.AutoAwesome, Color(0xFF9A7B4F), listOf("奖金", "年终奖", "绩效", "提成", "分红", "稿费", "兼职")),
-        CategoryInfo("invest", "理财收益", "INCOME", LumaIcons.TrendingUp, Color(0xFF4A6580), listOf("理财", "基金", "股票", "利息", "分红", "收益", "余额宝")),
-        CategoryInfo("reimburse_in", "报销回款", "INCOME", LumaIcons.Payments, Color(0xFF3A6B6E), listOf("报销", "AA", "回款", "退款", "返现", "还钱")),
-        CategoryInfo("gift_in", "礼金红包", "INCOME", LumaIcons.CardGiftcard, Color(0xFF9E5668), listOf("收到红包", "礼金", "收款", "中奖")),
+    val builtInExpenseCategories: List<CategoryInfo> = listOf(
+        CategoryInfo(
+            "food", "餐饮", "EXPENSE", LumaIcons.Restaurant, Color(0xFFB85A4A),
+            listOf(
+                "餐饮", "餐", "饭", "吃饭", "吃", "外卖", "美团", "饿了么", "火锅", "拉面", "面条", "米线", "米粉",
+                "黄焖鸡", "米饭", "盖浇饭", "炒菜", "快餐", "盒饭", "便当", "包子", "早饭", "早餐", "午饭", "午餐",
+                "晚饭", "晚餐", "夜宵", "宵夜", "烧烤", "烤肉", "麻辣烫", "冒菜", "炸鸡", "汉堡", "披萨", "寿司",
+                "麦当劳", "肯德基", "汉堡王", "必胜客", "沙县", "兰州拉面", "食堂", "买菜", "菜市场", "生鲜", "农鲜"
+            )
+        ),
+        CategoryInfo(
+            "drink", "咖啡奶茶", "EXPENSE", LumaIcons.MilkTea, Color(0xFFB37D3B),
+            listOf(
+                "奶茶", "咖啡", "星巴克", "瑞幸", "库迪", "喜茶", "霸王茶姬", "奈雪", "蜜雪", "蜜雪冰城",
+                "古茗", "茶百道", "一点点", "沪上阿姨", "书亦", "益禾堂", "茶颜悦色", "CoCo", "饮料", "拿铁",
+                "美式", "生椰", "果茶", "柠檬水", "下午茶", "饮品", "冰美式"
+            )
+        ),
+        CategoryInfo(
+            "snacks", "零食", "EXPENSE", LumaIcons.Cookie, Color(0xFFC28246),
+            listOf("零食", "薯片", "面包", "蛋糕", "甜品", "糖果", "巧克力", "饼干", "冰淇淋", "雪糕", "良品铺子", "三只松鼠", "好利来", "烘焙", "糕点")
+        ),
+        CategoryInfo(
+            "fruit", "水果", "EXPENSE", LumaIcons.AppleFruit, Color(0xFF5B8A4E),
+            listOf("水果", "苹果", "香蕉", "西瓜", "草莓", "葡萄", "芒果", "车厘子", "百果园", "鲜丰水果", "橘子", "橙子", "榴莲")
+        ),
+        CategoryInfo(
+            "transport", "交通", "EXPENSE", LumaIcons.DirectionsBus, Color(0xFF4A6580),
+            listOf("地铁", "公交", "打车", "滴滴", "高德打车", "网约车", "出租", "高铁", "火车", "12306", "机票", "加油", "停车", "高速", "ETC", "共享单车", "哈啰", "通行", "充电桩", "洗车")
+        ),
+        CategoryInfo(
+            "daily", "日用", "EXPENSE", LumaIcons.ShoppingCart, Color(0xFF557A74),
+            listOf("日用", "超市", "便利店", "711", "全家", "罗森", "纸巾", "洗衣液", "牙膏", "洗发水", "沐浴露", "抽纸", "垃圾袋", "盒马", "山姆", "沃尔玛", "永辉", "胖东来")
+        ),
+        CategoryInfo(
+            "shopping", "购物", "EXPENSE", LumaIcons.ShoppingBag, Color(0xFF9E5668),
+            listOf("淘宝", "天猫", "京东", "拼多多", "抖音", "得物", "小红书", "购物", "商场", "网购", "快递", "百货", "义乌", "名创优品")
+        ),
+        CategoryInfo(
+            "clothes", "服饰", "EXPENSE", LumaIcons.Checkroom, Color(0xFF8C5873),
+            listOf("衣服", "裤子", "外套", "T恤", "卫衣", "裙子", "鞋", "球鞋", "运动鞋", "袜子", "内衣", "包", "背包", "优衣库", "ZARA", "服饰", "穿搭")
+        ),
+        CategoryInfo(
+            "beauty", "美妆", "EXPENSE", LumaIcons.SparkleFace, Color(0xFFB5697A),
+            listOf("化妆品", "护肤", "面膜", "防晒", "洗面奶", "口红", "粉底", "理发", "剪头", "美甲", "美发", "美容", "香水")
+        ),
+        CategoryInfo(
+            "digital", "数码", "EXPENSE", LumaIcons.Smartphone, Color(0xFF4B627A),
+            listOf("数码", "手机", "耳机", "电脑", "平板", "iPad", "键盘", "鼠标", "充电器", "数据线", "手机壳", "贴膜", "显卡", "相机", "Apple")
+        ),
+        CategoryInfo(
+            "housing", "居家", "EXPENSE", Icons.Rounded.Home, Color(0xFF575B7D),
+            listOf("房租", "房贷", "物业", "家具", "家电", "维修", "装修", "保洁", "家政", "床上用品", "宜家")
+        ),
+        CategoryInfo(
+            "utilities", "水电通讯", "EXPENSE", LumaIcons.Bolt, Color(0xFF5C748C),
+            listOf("水电", "电费", "水费", "燃气", "煤气", "宽带", "网费", "话费", "流量", "充话费", "移动", "联通", "电信", "暖气")
+        ),
+        CategoryInfo(
+            "entertainment", "娱乐", "EXPENSE", LumaIcons.SportsEsports, Color(0xFF7A5C7E),
+            listOf("电影", "游戏", "充值", "Steam", "王者", "原神", "会员", "视频", "B站", "爱奇艺", "腾讯视频", "音乐", "网易云", "QQ音乐", "演出", "演唱会", "KTV", "剧本杀", "密室", "iCloud", "Netflix", "Spotify", "订阅")
+        ),
+        CategoryInfo(
+            "sport", "运动", "EXPENSE", LumaIcons.FitnessCenter, Color(0xFF3E7A65),
+            listOf("健身", "健身房", "游泳", "羽毛球", "篮球", "乒乓球", "跑步", "瑜伽", "球拍", "蛋白粉", "运动")
+        ),
+        CategoryInfo(
+            "pet", "宠物", "EXPENSE", LumaIcons.Pets, Color(0xFF9C7248),
+            listOf("宠物", "猫粮", "狗粮", "猫砂", "铲屎", "宠物医院", "洗澡", "驱虫", "猫咪", "小狗")
+        ),
+        CategoryInfo(
+            "medical", "医疗", "EXPENSE", LumaIcons.LocalHospital, Color(0xFF3E7859),
+            listOf("医院", "买药", "药店", "药房", "体检", "牙科", "挂号", "医疗", "保健", "门诊", "看病", "感冒药", "维生素")
+        ),
+        CategoryInfo(
+            "study", "学习", "EXPENSE", LumaIcons.School, Color(0xFF4B7888),
+            listOf("书", "买书", "课程", "学费", "培训", "考试", "报名费", "文具", "打印", "复印", "资料", "AI会员", "会员课")
+        ),
+        CategoryInfo(
+            "travel", "旅行", "EXPENSE", LumaIcons.Flight, Color(0xFF3F7378),
+            listOf("酒店", "民宿", "景点", "门票", "旅游", "旅行", "签证", "航空", "免税", "携程", "去哪儿", "飞猪")
+        ),
+        CategoryInfo(
+            "social", "人情", "EXPENSE", LumaIcons.CardGiftcard, Color(0xFFA65564),
+            listOf("发红包", "送礼", "礼物", "请客", "聚餐", "随份子", "份子钱", "孝敬", "给爸妈", "转给")
+        ),
+        CategoryInfo("other_exp", "其他", "EXPENSE", LumaIcons.ReceiptLong, Color(0xFF7D7A74), emptyList())
+    )
+
+    val builtInIncomeCategories: List<CategoryInfo> = listOf(
+        CategoryInfo(
+            "salary", "工资", "INCOME", LumaIcons.Work, Color(0xFF287050),
+            listOf("工资", "发薪", "发工资", "薪资", "底薪", "月薪", "薪水")
+        ),
+        CategoryInfo(
+            "bonus", "奖金", "INCOME", LumaIcons.AutoAwesome, Color(0xFF9A7B4F),
+            listOf("奖金", "年终奖", "绩效", "提成", "津贴", "补贴", "奖学金")
+        ),
+        CategoryInfo(
+            "part_time", "兼职", "INCOME", LumaIcons.Star, Color(0xFF3F7378),
+            listOf("兼职", "副业", "外包", "私活", "稿费", "打赏", "家教", "劳务")
+        ),
+        CategoryInfo(
+            "allowance", "生活费", "INCOME", LumaIcons.Favorite, Color(0xFFB3685A),
+            listOf("生活费", "零花钱", "爸爸转", "妈妈转", "爸转", "妈转", "家里转", "父母转", "家长转")
+        ),
+        CategoryInfo(
+            "gift_in", "红包转账", "INCOME", LumaIcons.CardGiftcard, Color(0xFF9E5668),
+            listOf("收到红包", "领红包", "收红包", "礼金", "收款", "收转账", "转给我", "给我转", "中奖", "压岁钱", "红包")
+        ),
+        CategoryInfo(
+            "reimburse_in", "报销退款", "INCOME", LumaIcons.Payments, Color(0xFF3A6B6E),
+            listOf("报销", "AA", "回款", "退款", "退货", "返现", "还钱", "赔付", "退费")
+        ),
+        CategoryInfo(
+            "invest", "理财", "INCOME", LumaIcons.TrendingUp, Color(0xFF4A6580),
+            listOf("理财", "基金", "股票", "利息", "分红", "收益", "余额宝", "定存")
+        ),
+        CategoryInfo(
+            "secondhand", "闲置", "INCOME", LumaIcons.Storefront, Color(0xFF6B7B58),
+            listOf("闲鱼", "转转", "闲置", "卖掉", "二手", "回血")
+        ),
         CategoryInfo("other_inc", "其他收入", "INCOME", LumaIcons.Savings, Color(0xFF575B7D), emptyList())
     )
 
-    val allCategories = expenseCategories + incomeCategories
+    @Volatile
+    private var dynamicCustomCategories: List<CategoryInfo> = emptyList()
+
+    fun setCustomCategories(specs: List<CustomCategorySpec>) {
+        dynamicCustomCategories = specs.map { it.toCategoryInfo() }
+    }
+
+    val expenseCategories: List<CategoryInfo>
+        get() {
+            val customExp = dynamicCustomCategories.filter { it.type == "EXPENSE" }
+            val fallback = builtInExpenseCategories.last()
+            return builtInExpenseCategories.dropLast(1) + customExp + fallback
+        }
+
+    val incomeCategories: List<CategoryInfo>
+        get() {
+            val customInc = dynamicCustomCategories.filter { it.type == "INCOME" }
+            val fallback = builtInIncomeCategories.last()
+            return builtInIncomeCategories.dropLast(1) + customInc + fallback
+        }
+
+    val allCategories: List<CategoryInfo>
+        get() = expenseCategories + incomeCategories
+
+    fun findCategoryOrNull(id: String): CategoryInfo? =
+        allCategories.firstOrNull { it.id == id }
 
     fun findCategory(id: String): CategoryInfo =
-        allCategories.firstOrNull { it.id == id } ?: expenseCategories.last()
+        findCategoryOrNull(id) ?: builtInExpenseCategories.last()
 
     fun guessCategory(text: String, type: String): CategoryInfo {
         val list = if (type == "INCOME") incomeCategories else expenseCategories
         val lower = text.lowercase()
-        return list.firstOrNull { cat ->
-            cat.keywords.any { kw -> lower.contains(kw.lowercase()) }
-        } ?: list.last()
+        // Check custom categories first so user-created categories immediately match their own names
+        val customMatch = dynamicCustomCategories
+            .filter { it.type == type }
+            .firstOrNull { cat -> cat.keywords.any { kw -> kw.isNotBlank() && lower.contains(kw.lowercase()) } }
+        if (customMatch != null) return customMatch
+
+        // Score built-in categories by longest matched keyword so "黄焖鸡" / "霸王茶姬" beat short 1-char fallbacks
+        var bestCat: CategoryInfo? = null
+        var bestLen = 0
+        for (cat in list) {
+            if (cat.isCustom) continue
+            for (kw in cat.keywords) {
+                if (kw.isNotBlank() && lower.contains(kw.lowercase()) && kw.length > bestLen) {
+                    bestLen = kw.length
+                    bestCat = cat
+                }
+            }
+        }
+        return bestCat ?: list.last()
     }
 
     val currencies = listOf(

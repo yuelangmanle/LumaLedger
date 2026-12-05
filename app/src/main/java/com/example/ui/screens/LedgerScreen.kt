@@ -117,7 +117,9 @@ fun LedgerScreen(
     onBulkDeleteTransactions: (Set<Long>) -> Unit,
     onSettleReimburse: (TransactionEntity, Long) -> Unit,
     onConfirmAutoRecord: (Long) -> Unit,
+    onConfirmAllAutoRecords: () -> Unit = {},
     onDismissAutoRecord: (Long) -> Unit,
+    backgroundParseRunningCount: Int = 0,
     onSimulateAutoNotify: () -> Unit,
     onOpenStrokePad: () -> Unit,
     onBatchModeChanged: (Boolean) -> Unit = {}
@@ -334,7 +336,52 @@ fun LedgerScreen(
                 }
             }
 
-            // 2. Pending Auto-Bookkeeping Confirmation Queue
+            // 2. Background AI Progress & Pending Auto-Bookkeeping Review Queue
+            if (backgroundParseRunningCount > 0) {
+                item(key = "bg_ai_running") {
+                    LumaGlassCard(cornerRadius = 18.dp, contentPadding = 12.dp) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(LumaIcons.AutoAwesome, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "AI 后台正在识别 $backgroundParseRunningCount 项账单，完成后将自动出现在待审核区…",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.textPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+            if (state.pendingAutoRecords.size >= 2) {
+                item(key = "pending_review_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "待审核自动 / AI 账单（${state.pendingAutoRecords.size} 笔）",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = luma.champagne,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = onConfirmAllAutoRecords,
+                            modifier = Modifier.testTag("confirm_all_pending_records_btn")
+                        ) {
+                            Icon(LumaIcons.DoneAll, contentDescription = null, tint = luma.incomeGreen, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("全部一键通过", color = luma.incomeGreen, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
             items(state.pendingAutoRecords, key = { "auto_${it.id}" }) { pending ->
                 PendingAutoRecordBanner(
                     record = pending,
@@ -779,7 +826,7 @@ fun LedgerScreen(
                                 val isSelected = tx.id in selectedTxIds
                                 TransactionRowItem(
                                     tx = tx,
-                                    accountName = accountsMap[tx.accountId]?.name ?: "默认账户",
+                                    accountName = if (tx.accountId <= 0L) "不记账户" else (accountsMap[tx.accountId]?.name ?: "其他账户"),
                                     timeLabel = timeFormat.format(Date(tx.timestamp)),
                                     privacyMask = state.prefs.privacyMask,
                                     batchMode = batchMode,
@@ -832,7 +879,7 @@ fun LedgerScreen(
     // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal (Liquid Glass)
     inspectingTx?.let { tx ->
         val cat = FinanceCatalog.findCategory(tx.categoryId)
-        val accName = accountsMap[tx.accountId]?.name ?: "默认账户"
+        val accName = if (tx.accountId <= 0L) "不记账户" else (accountsMap[tx.accountId]?.name ?: "其他账户")
         val isPendingReimburse = tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA"
         LumaGlassDialog(
             title = tx.note.ifBlank { cat.name },

@@ -17,8 +17,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.AiEngineType
 import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
+import com.example.ai.LearnedCorrectionRule
 import com.example.ai.ScenarioRouting
-import com.example.auto.BackTapSensitivity
+import com.example.ai.UserLearningEngine
 import com.example.auto.CustomGestureConfig
 import com.example.auto.GestureAction
 import com.example.auto.GestureTrigger
@@ -61,7 +62,11 @@ data class UserPreferencesState(
     val routing: ScenarioRouting = ScenarioRouting(),
     val updateRepoSlug: String = LocalSecureStore.DEFAULT_UPDATE_REPO_SLUG,
     val paydayStartDay: Int = 1,
-    val budgetRolloverEnabled: Boolean = false
+    val budgetRolloverEnabled: Boolean = false,
+    val ruleFirstEnabled: Boolean = true,
+    val customCategories: List<CustomCategorySpec> = emptyList(),
+    val customTags: List<String> = emptyList(),
+    val learnedRules: List<LearnedCorrectionRule> = emptyList()
 )
 
 fun defaultApiProfiles(): List<ApiProfile> = listOf(
@@ -82,7 +87,7 @@ fun defaultApiProfiles(): List<ApiProfile> = listOf(
         name = "端侧本地大模型（LiteRT-LM 离线商店）",
         engineType = AiEngineType.LOCAL_LITERT_LM,
         baseUrl = "local://litert-lm",
-        modelName = "Gemma 4 E2B 多模态 / Qwen3.5 4B",
+        modelName = "当前激活端侧模型",
         encryptedApiKey = "",
         enableThinking = false,
         supportsVision = true,
@@ -97,16 +102,17 @@ class LocalSecureStore(private val context: Context) {
         val DARK_MODE = booleanPreferencesKey("dark_mode")
         val PRIVACY_MASK = booleanPreferencesKey("privacy_mask")
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
-        val BACK_TAP_ENABLED = booleanPreferencesKey("back_tap_enabled")
         val SCREEN_GESTURES_ENABLED = booleanPreferencesKey("screen_gestures_enabled")
-        val BACK_TAP_SENSITIVITY = stringPreferencesKey("back_tap_sensitivity")
-        val ACTION_BACK_DOUBLE = stringPreferencesKey("action_back_double")
-        val ACTION_BACK_TRIPLE = stringPreferencesKey("action_back_triple")
         val ACTION_TWO_FINGER_DOWN = stringPreferencesKey("action_two_finger_down")
         val ACTION_TWO_FINGER_UP = stringPreferencesKey("action_two_finger_up")
         val ACTION_STROKE_Z = stringPreferencesKey("action_stroke_z")
         val ACTION_STROKE_V = stringPreferencesKey("action_stroke_v")
         val ACTION_STROKE_O = stringPreferencesKey("action_stroke_o")
+        val ACTION_STROKE_C = stringPreferencesKey("action_stroke_c")
+        val ACTION_STROKE_M = stringPreferencesKey("action_stroke_m")
+        val ACTION_STROKE_S = stringPreferencesKey("action_stroke_s")
+        val SMART_BLOCK_GAMES_VIDEO = booleanPreferencesKey("smart_block_games_video")
+        val BLOCKED_APP_PACKAGES_CSV = stringPreferencesKey("blocked_app_packages_csv")
         val LISTEN_WECHAT = booleanPreferencesKey("listen_wechat")
         val LISTEN_ALIPAY = booleanPreferencesKey("listen_alipay")
         val LISTEN_BANK = booleanPreferencesKey("listen_bank")
@@ -130,6 +136,10 @@ class LocalSecureStore(private val context: Context) {
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
         val PAYDAY_START_DAY = intPreferencesKey("payday_start_day")
         val BUDGET_ROLLOVER_ENABLED = booleanPreferencesKey("budget_rollover_enabled")
+        val RULE_FIRST_ENABLED = booleanPreferencesKey("rule_first_enabled")
+        val CUSTOM_CATEGORIES_JSON = stringPreferencesKey("custom_categories_json")
+        val CUSTOM_TAGS_CSV = stringPreferencesKey("custom_tags_csv")
+        val LEARNED_RULES_JSON = stringPreferencesKey("learned_rules_json")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -138,63 +148,144 @@ class LocalSecureStore(private val context: Context) {
             emit(emptyPreferences())
         }
         .map { prefs ->
-        val customProfiles = parseCustomProfiles(prefs[Keys.API_PROFILES_JSON])
-        val allProfiles = defaultApiProfiles() + customProfiles
-        val defaultGesture = CustomGestureConfig()
-        UserPreferencesState(
-            darkMode = prefs[Keys.DARK_MODE] ?: false,
-            privacyMask = prefs[Keys.PRIVACY_MASK] ?: false,
-            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
-            gestureConfig = CustomGestureConfig(
-                backTapEnabled = prefs[Keys.BACK_TAP_ENABLED] ?: defaultGesture.backTapEnabled,
-                screenGesturesEnabled = prefs[Keys.SCREEN_GESTURES_ENABLED] ?: defaultGesture.screenGesturesEnabled,
-                backTapSensitivity = BackTapSensitivity.fromKey(prefs[Keys.BACK_TAP_SENSITIVITY]),
-                backDoubleTapAction = prefs[Keys.ACTION_BACK_DOUBLE]?.let { GestureAction.fromKey(it) }
-                    ?: defaultGesture.backDoubleTapAction,
-                backTripleTapAction = prefs[Keys.ACTION_BACK_TRIPLE]?.let { GestureAction.fromKey(it) }
-                    ?: defaultGesture.backTripleTapAction,
-                twoFingerDownAction = prefs[Keys.ACTION_TWO_FINGER_DOWN]?.let { GestureAction.fromKey(it) }
-                    ?: defaultGesture.twoFingerDownAction,
-                twoFingerUpAction = prefs[Keys.ACTION_TWO_FINGER_UP]?.let { GestureAction.fromKey(it) }
-                    ?: defaultGesture.twoFingerUpAction,
-                strokeZAction = prefs[Keys.ACTION_STROKE_Z]?.let { GestureAction.fromKey(it) }
-                    ?: defaultGesture.strokeZAction,
-                strokeVAction = prefs[Keys.ACTION_STROKE_V]?.let { GestureAction.fromKey(it) }
-                    ?: defaultGesture.strokeVAction,
-                strokeOAction = prefs[Keys.ACTION_STROKE_O]?.let { GestureAction.fromKey(it) }
-                    ?: defaultGesture.strokeOAction
-            ),
-            autoListenWeChat = prefs[Keys.LISTEN_WECHAT] ?: true,
-            autoListenAlipay = prefs[Keys.LISTEN_ALIPAY] ?: true,
-            autoListenBank = prefs[Keys.LISTEN_BANK] ?: true,
-            autoListenAllApps = prefs[Keys.LISTEN_ALL_APPS] ?: true,
-            autoBookImmediately = prefs[Keys.AUTO_BOOK_IMMEDIATELY] ?: false,
-            currentStreak = prefs[Keys.CURRENT_STREAK] ?: 0,
-            bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
-            lastRecordDate = prefs[Keys.LAST_RECORD_DATE] ?: "",
-            recentCheckInDates = (prefs[Keys.RECENT_DATES_CSV] ?: "")
-                .split(",").filter { it.isNotBlank() }.toSet(),
-            unlockedBadges = (prefs[Keys.BADGES_CSV] ?: "")
-                .split(",").filter { it.isNotBlank() }.toSet(),
-            localModelPath = prefs[Keys.LOCAL_MODEL_PATH] ?: "",
-            localModelName = prefs[Keys.LOCAL_MODEL_NAME] ?: "",
-            localModelUseGpu = prefs[Keys.LOCAL_MODEL_GPU] ?: false,
-            localModelSupportsVision = prefs[Keys.LOCAL_MODEL_VISION] ?: false,
-            modelStorageTreeUri = prefs[Keys.MODEL_STORAGE_TREE_URI] ?: "",
-            apiProfiles = allProfiles,
-            routing = ScenarioRouting(
-                advisorProfileId = prefs[Keys.ROUTING_ADVISOR] ?: ApiProfile.BUILTIN_GEMINI_ID,
-                batchParseProfileId = prefs[Keys.ROUTING_BATCH] ?: ApiProfile.BUILTIN_GEMINI_ID,
-                receiptOcrProfileId = prefs[Keys.ROUTING_RECEIPT] ?: ApiProfile.BUILTIN_GEMINI_ID,
-                autoNotifyProfileId = prefs[Keys.ROUTING_NOTIFY] ?: ApiProfile.LOCAL_LLM_ID
-            ),
-            updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATE_REPO_SLUG,
-            paydayStartDay = (prefs[Keys.PAYDAY_START_DAY] ?: 1).coerceIn(1, 28),
-            budgetRolloverEnabled = prefs[Keys.BUDGET_ROLLOVER_ENABLED] ?: false
-        )
-    }
+            val customProfiles = parseCustomProfiles(prefs[Keys.API_PROFILES_JSON])
+            val allProfiles = defaultApiProfiles() + customProfiles
+            val defaultGesture = CustomGestureConfig()
+            val customCats = CustomCategorySpec.deserializeList(prefs[Keys.CUSTOM_CATEGORIES_JSON])
+            val customTags = (prefs[Keys.CUSTOM_TAGS_CSV] ?: "")
+                .split(",")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            val learnedRules = UserLearningEngine.deserializeRules(prefs[Keys.LEARNED_RULES_JSON])
+            UserPreferencesState(
+                darkMode = prefs[Keys.DARK_MODE] ?: false,
+                privacyMask = prefs[Keys.PRIVACY_MASK] ?: false,
+                biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK] ?: false,
+                gestureConfig = CustomGestureConfig(
+                    screenGesturesEnabled = prefs[Keys.SCREEN_GESTURES_ENABLED] ?: defaultGesture.screenGesturesEnabled,
+                    twoFingerDownAction = prefs[Keys.ACTION_TWO_FINGER_DOWN]?.let { GestureAction.fromKey(it) }
+                        ?: defaultGesture.twoFingerDownAction,
+                    twoFingerUpAction = prefs[Keys.ACTION_TWO_FINGER_UP]?.let { GestureAction.fromKey(it) }
+                        ?: defaultGesture.twoFingerUpAction,
+                    strokeZAction = prefs[Keys.ACTION_STROKE_Z]?.let { GestureAction.fromKey(it) }
+                        ?: defaultGesture.strokeZAction,
+                    strokeVAction = prefs[Keys.ACTION_STROKE_V]?.let { GestureAction.fromKey(it) }
+                        ?: defaultGesture.strokeVAction,
+                    strokeOAction = prefs[Keys.ACTION_STROKE_O]?.let { GestureAction.fromKey(it) }
+                        ?: defaultGesture.strokeOAction,
+                    strokeCAction = prefs[Keys.ACTION_STROKE_C]?.let { GestureAction.fromKey(it) }
+                        ?: defaultGesture.strokeCAction,
+                    strokeMAction = prefs[Keys.ACTION_STROKE_M]?.let { GestureAction.fromKey(it) }
+                        ?: defaultGesture.strokeMAction,
+                    strokeSAction = prefs[Keys.ACTION_STROKE_S]?.let { GestureAction.fromKey(it) }
+                        ?: defaultGesture.strokeSAction,
+                    smartBlockGamesAndVideo = prefs[Keys.SMART_BLOCK_GAMES_VIDEO] ?: defaultGesture.smartBlockGamesAndVideo,
+                    blockedAppPackages = (prefs[Keys.BLOCKED_APP_PACKAGES_CSV] ?: "")
+                        .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+                ),
+                autoListenWeChat = prefs[Keys.LISTEN_WECHAT] ?: true,
+                autoListenAlipay = prefs[Keys.LISTEN_ALIPAY] ?: true,
+                autoListenBank = prefs[Keys.LISTEN_BANK] ?: true,
+                autoListenAllApps = prefs[Keys.LISTEN_ALL_APPS] ?: true,
+                autoBookImmediately = prefs[Keys.AUTO_BOOK_IMMEDIATELY] ?: false,
+                currentStreak = prefs[Keys.CURRENT_STREAK] ?: 0,
+                bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
+                lastRecordDate = prefs[Keys.LAST_RECORD_DATE] ?: "",
+                recentCheckInDates = (prefs[Keys.RECENT_DATES_CSV] ?: "")
+                    .split(",").filter { it.isNotBlank() }.toSet(),
+                unlockedBadges = (prefs[Keys.BADGES_CSV] ?: "")
+                    .split(",").filter { it.isNotBlank() }.toSet(),
+                localModelPath = prefs[Keys.LOCAL_MODEL_PATH] ?: "",
+                localModelName = prefs[Keys.LOCAL_MODEL_NAME] ?: "",
+                localModelUseGpu = prefs[Keys.LOCAL_MODEL_GPU] ?: false,
+                localModelSupportsVision = prefs[Keys.LOCAL_MODEL_VISION] ?: false,
+                modelStorageTreeUri = prefs[Keys.MODEL_STORAGE_TREE_URI] ?: "",
+                apiProfiles = allProfiles,
+                routing = ScenarioRouting(
+                    advisorProfileId = prefs[Keys.ROUTING_ADVISOR] ?: ApiProfile.BUILTIN_GEMINI_ID,
+                    batchParseProfileId = prefs[Keys.ROUTING_BATCH] ?: ApiProfile.LOCAL_LLM_ID,
+                    receiptOcrProfileId = prefs[Keys.ROUTING_RECEIPT] ?: ApiProfile.MLKIT_OFFLINE_OCR_ID,
+                    autoNotifyProfileId = prefs[Keys.ROUTING_NOTIFY] ?: ApiProfile.LOCAL_LLM_ID
+                ),
+                updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATE_REPO_SLUG,
+                paydayStartDay = (prefs[Keys.PAYDAY_START_DAY] ?: 1).coerceIn(1, 28),
+                budgetRolloverEnabled = prefs[Keys.BUDGET_ROLLOVER_ENABLED] ?: false,
+                ruleFirstEnabled = prefs[Keys.RULE_FIRST_ENABLED] ?: true,
+                customCategories = customCats,
+                customTags = customTags,
+                learnedRules = learnedRules
+            )
+        }
 
     suspend fun getPreferencesOnce(): UserPreferencesState = preferencesFlow.first()
+
+    suspend fun setRuleFirstEnabled(enabled: Boolean) {
+        context.lumaDataStore.edit { it[Keys.RULE_FIRST_ENABLED] = enabled }
+    }
+
+    suspend fun saveCustomCategory(spec: CustomCategorySpec) {
+        context.lumaDataStore.edit { prefs ->
+            val current = CustomCategorySpec.deserializeList(prefs[Keys.CUSTOM_CATEGORIES_JSON]).toMutableList()
+            val idx = current.indexOfFirst { it.id == spec.id }
+            if (idx >= 0) current[idx] = spec else current.add(spec)
+            prefs[Keys.CUSTOM_CATEGORIES_JSON] = CustomCategorySpec.serializeList(current)
+        }
+    }
+
+    suspend fun deleteCustomCategory(categoryId: String) {
+        context.lumaDataStore.edit { prefs ->
+            val updated = CustomCategorySpec.deserializeList(prefs[Keys.CUSTOM_CATEGORIES_JSON])
+                .filterNot { it.id == categoryId }
+            prefs[Keys.CUSTOM_CATEGORIES_JSON] = CustomCategorySpec.serializeList(updated)
+        }
+    }
+
+    suspend fun addCustomTags(tags: List<String>) {
+        val clean = tags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() && it.length <= 16 }
+        if (clean.isEmpty()) return
+        context.lumaDataStore.edit { prefs ->
+            val current = (prefs[Keys.CUSTOM_TAGS_CSV] ?: "")
+                .split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableList()
+            clean.forEach { t -> if (t !in current) current.add(t) }
+            prefs[Keys.CUSTOM_TAGS_CSV] = current.takeLast(40).joinToString(",")
+        }
+    }
+
+    suspend fun recordLearnedCorrection(
+        sourceText: String,
+        correctedType: String,
+        correctedCategoryId: String,
+        correctedAccountHint: String = "",
+        correctedTags: List<String> = emptyList()
+    ) {
+        context.lumaDataStore.edit { prefs ->
+            val existing = UserLearningEngine.deserializeRules(prefs[Keys.LEARNED_RULES_JSON])
+            val updated = UserLearningEngine.upsertRule(
+                existing = existing,
+                sourceText = sourceText,
+                correctedType = correctedType,
+                correctedCategoryId = correctedCategoryId,
+                correctedAccountHint = correctedAccountHint,
+                correctedTags = correctedTags
+            )
+            prefs[Keys.LEARNED_RULES_JSON] = UserLearningEngine.serializeRules(updated)
+        }
+    }
+
+    suspend fun deleteLearnedRule(patternKey: String) {
+        context.lumaDataStore.edit { prefs ->
+            val updated = UserLearningEngine.deserializeRules(prefs[Keys.LEARNED_RULES_JSON])
+                .filterNot { it.patternKey == patternKey }
+            prefs[Keys.LEARNED_RULES_JSON] = UserLearningEngine.serializeRules(updated)
+        }
+    }
+
+    suspend fun clearAllLearnedRules() {
+        context.lumaDataStore.edit { prefs ->
+            prefs[Keys.LEARNED_RULES_JSON] = "[]"
+        }
+    }
 
     suspend fun setPaydayStartDay(day: Int) {
         context.lumaDataStore.edit { it[Keys.PAYDAY_START_DAY] = day.coerceIn(1, 28) }
@@ -216,28 +307,47 @@ class LocalSecureStore(private val context: Context) {
         context.lumaDataStore.edit { it[Keys.BIOMETRIC_LOCK] = enabled }
     }
 
-    suspend fun setBackTapEnabled(enabled: Boolean) {
-        context.lumaDataStore.edit { it[Keys.BACK_TAP_ENABLED] = enabled }
-    }
-
     suspend fun setScreenGesturesEnabled(enabled: Boolean) {
         context.lumaDataStore.edit { it[Keys.SCREEN_GESTURES_ENABLED] = enabled }
     }
 
-    suspend fun setBackTapSensitivity(sensitivity: BackTapSensitivity) {
-        context.lumaDataStore.edit { it[Keys.BACK_TAP_SENSITIVITY] = sensitivity.name }
+    suspend fun setSmartBlockGamesAndVideo(enabled: Boolean) {
+        context.lumaDataStore.edit { it[Keys.SMART_BLOCK_GAMES_VIDEO] = enabled }
+    }
+
+    suspend fun toggleBlockedAppPackage(pkg: String) {
+        val clean = pkg.trim()
+        if (clean.isBlank()) return
+        context.lumaDataStore.edit { prefs ->
+            val current = (prefs[Keys.BLOCKED_APP_PACKAGES_CSV] ?: "")
+                .split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            if (!current.remove(clean)) current.add(clean)
+            prefs[Keys.BLOCKED_APP_PACKAGES_CSV] = current.joinToString(",")
+        }
+    }
+
+    suspend fun addBlockedAppPackage(pkg: String) {
+        val clean = pkg.trim()
+        if (clean.isBlank()) return
+        context.lumaDataStore.edit { prefs ->
+            val current = (prefs[Keys.BLOCKED_APP_PACKAGES_CSV] ?: "")
+                .split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            current.add(clean)
+            prefs[Keys.BLOCKED_APP_PACKAGES_CSV] = current.joinToString(",")
+        }
     }
 
     suspend fun setGestureBinding(trigger: GestureTrigger, action: GestureAction) {
         context.lumaDataStore.edit { prefs ->
             when (trigger) {
-                GestureTrigger.BACK_DOUBLE_TAP -> prefs[Keys.ACTION_BACK_DOUBLE] = action.name
-                GestureTrigger.BACK_TRIPLE_TAP -> prefs[Keys.ACTION_BACK_TRIPLE] = action.name
                 GestureTrigger.TWO_FINGER_SWIPE_DOWN -> prefs[Keys.ACTION_TWO_FINGER_DOWN] = action.name
                 GestureTrigger.TWO_FINGER_SWIPE_UP -> prefs[Keys.ACTION_TWO_FINGER_UP] = action.name
                 GestureTrigger.STROKE_Z -> prefs[Keys.ACTION_STROKE_Z] = action.name
                 GestureTrigger.STROKE_V -> prefs[Keys.ACTION_STROKE_V] = action.name
                 GestureTrigger.STROKE_O -> prefs[Keys.ACTION_STROKE_O] = action.name
+                GestureTrigger.STROKE_C -> prefs[Keys.ACTION_STROKE_C] = action.name
+                GestureTrigger.STROKE_M -> prefs[Keys.ACTION_STROKE_M] = action.name
+                GestureTrigger.STROKE_S -> prefs[Keys.ACTION_STROKE_S] = action.name
             }
         }
     }
@@ -316,9 +426,141 @@ class LocalSecureStore(private val context: Context) {
             existingIdx >= 0 -> current[existingIdx].encryptedApiKey
             else -> profile.encryptedApiKey
         }
-        val updated = profile.copy(encryptedApiKey = finalEncryptedKey, isBuiltIn = false)
+        val normalizedModels = profile.effectiveModels
+        val normalizedVision = profile.visionModels
+            .filter { it.isNotBlank() }
+            .toMutableSet()
+            .apply {
+                if (profile.supportsVision && profile.modelName.isNotBlank()) add(profile.modelName.trim())
+                normalizedModels.forEach { m -> if (ApiProfile.inferModelSupportsVision(m)) add(m) }
+            }
+        val updated = profile.copy(
+            models = normalizedModels,
+            visionModels = normalizedVision,
+            supportsVision = profile.supportsVision || normalizedVision.isNotEmpty(),
+            encryptedApiKey = finalEncryptedKey,
+            isBuiltIn = false
+        )
         if (existingIdx >= 0) current[existingIdx] = updated else current.add(updated)
         persistCustomProfiles(current)
+    }
+
+    suspend fun setProfileDefaultModel(profileId: String, newDefaultModel: String) {
+        val cleanModel = newDefaultModel.trim()
+        if (cleanModel.isBlank()) return
+        val current = getPreferencesOnce().apiProfiles.filter { !it.isBuiltIn }.map { p ->
+            if (p.id == profileId) {
+                val mergedModels = buildList {
+                    add(cleanModel)
+                    p.effectiveModels.forEach { m -> if (m != cleanModel) add(m) }
+                }
+                p.copy(
+                    modelName = cleanModel,
+                    models = mergedModels,
+                    supportsVision = p.modelSupportsVision(cleanModel)
+                )
+            } else p
+        }
+        persistCustomProfiles(current)
+    }
+
+    suspend fun updateProfileModels(
+        profileId: String,
+        models: List<String>,
+        visionModels: Set<String>
+    ) {
+        val cleanModels = models.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        if (cleanModels.isEmpty()) return
+        val current = getPreferencesOnce().apiProfiles.filter { !it.isBuiltIn }.map { p ->
+            if (p.id == profileId) {
+                val nextPrimary = if (p.modelName in cleanModels) p.modelName else cleanModels.first()
+                val nextVision = visionModels.filter { it in cleanModels }.toMutableSet().apply {
+                    cleanModels.forEach { m -> if (ApiProfile.inferModelSupportsVision(m)) add(m) }
+                }
+                p.copy(
+                    modelName = nextPrimary,
+                    models = cleanModels,
+                    visionModels = nextVision,
+                    supportsVision = nextVision.isNotEmpty()
+                )
+            } else p
+        }
+        persistCustomProfiles(current)
+    }
+
+    /**
+     * Imports user-confirmed Apilot profiles. Merges by normalized Base URL when [mergeByBaseUrl] is true,
+     * preserving existing local encrypted API keys if Apilot intentionally omitted the key for security.
+     * Returns `(addedCount, updatedCount)`.
+     */
+    suspend fun importApilotProfiles(
+        incoming: List<com.example.ai.ApilotTransferProfile>,
+        mergeByBaseUrl: Boolean = true
+    ): Pair<Int, Int> {
+        val selected = incoming.filter { it.selectedForImport && it.baseUrl.isNotBlank() }
+        if (selected.isEmpty()) return 0 to 0
+
+        val current = getPreferencesOnce().apiProfiles.filter { !it.isBuiltIn }.toMutableList()
+        var added = 0
+        var updated = 0
+
+        selected.forEach { item ->
+            val cleanUrl = item.baseUrl.trim().trimEnd('/')
+            val matchIdx = if (mergeByBaseUrl) {
+                current.indexOfFirst { it.baseUrl.trim().trimEnd('/').equals(cleanUrl, ignoreCase = true) }
+            } else {
+                current.indexOfFirst { it.id == item.id }
+            }
+
+            if (matchIdx >= 0) {
+                val prev = current[matchIdx]
+                val mergedModels = LinkedHashSet<String>().apply {
+                    addAll(item.effectiveModels)
+                    addAll(prev.effectiveModels)
+                }.toList()
+                val mergedVision = (prev.visionModels + item.visionModels).toMutableSet().apply {
+                    mergedModels.forEach { m -> if (ApiProfile.inferModelSupportsVision(m)) add(m) }
+                }
+                val nextKey = if (item.rawApiKey.isNotBlank()) encryptSecret(item.rawApiKey.trim()) else prev.encryptedApiKey
+                current[matchIdx] = prev.copy(
+                    name = item.name.ifBlank { prev.name },
+                    baseUrl = item.baseUrl.trim(),
+                    modelName = item.defaultModel.ifBlank { prev.modelName },
+                    models = mergedModels,
+                    visionModels = mergedVision,
+                    providerType = item.providerType.ifBlank { prev.providerType },
+                    sourceTag = item.sourceTag,
+                    encryptedApiKey = nextKey,
+                    supportsVision = item.supportsVision || mergedVision.isNotEmpty()
+                )
+                updated++
+            } else {
+                val models = item.effectiveModels
+                val vision = item.visionModels.toMutableSet().apply {
+                    models.forEach { m -> if (ApiProfile.inferModelSupportsVision(m)) add(m) }
+                }
+                val newId = if (current.none { it.id == item.id }) item.id else "apilot_${java.util.UUID.randomUUID().toString().take(8)}"
+                current.add(
+                    ApiProfile(
+                        id = newId,
+                        name = item.name.trim(),
+                        engineType = AiEngineType.CUSTOM_CLOUD_API,
+                        baseUrl = item.baseUrl.trim(),
+                        modelName = item.defaultModel.trim(),
+                        models = models,
+                        visionModels = vision,
+                        providerType = item.providerType,
+                        sourceTag = item.sourceTag,
+                        encryptedApiKey = if (item.rawApiKey.isNotBlank()) encryptSecret(item.rawApiKey.trim()) else "",
+                        supportsVision = item.supportsVision || vision.isNotEmpty(),
+                        isBuiltIn = false
+                    )
+                )
+                added++
+            }
+        }
+        persistCustomProfiles(current)
+        return added to updated
     }
 
     suspend fun updateProfileLatency(profileId: String, latencyMs: Long) {
@@ -331,11 +573,15 @@ class LocalSecureStore(private val context: Context) {
     suspend fun deleteCustomProfile(profileId: String) {
         val current = getPreferencesOnce().apiProfiles.filter { !it.isBuiltIn && it.id != profileId }
         persistCustomProfiles(current)
+        val cloudPrefix = "${ApiProfile.CLOUD_MODEL_PREFIX}$profileId::"
+        fun matchesDeleted(routeId: String?): Boolean =
+            routeId == profileId || (routeId != null && routeId.startsWith(cloudPrefix))
+
         context.lumaDataStore.edit { prefs ->
-            if (prefs[Keys.ROUTING_ADVISOR] == profileId) prefs[Keys.ROUTING_ADVISOR] = ApiProfile.BUILTIN_GEMINI_ID
-            if (prefs[Keys.ROUTING_BATCH] == profileId) prefs[Keys.ROUTING_BATCH] = ApiProfile.BUILTIN_GEMINI_ID
-            if (prefs[Keys.ROUTING_RECEIPT] == profileId) prefs[Keys.ROUTING_RECEIPT] = ApiProfile.BUILTIN_GEMINI_ID
-            if (prefs[Keys.ROUTING_NOTIFY] == profileId) prefs[Keys.ROUTING_NOTIFY] = ApiProfile.LOCAL_LLM_ID
+            if (matchesDeleted(prefs[Keys.ROUTING_ADVISOR])) prefs[Keys.ROUTING_ADVISOR] = ApiProfile.BUILTIN_GEMINI_ID
+            if (matchesDeleted(prefs[Keys.ROUTING_BATCH])) prefs[Keys.ROUTING_BATCH] = ApiProfile.LOCAL_LLM_ID
+            if (matchesDeleted(prefs[Keys.ROUTING_RECEIPT])) prefs[Keys.ROUTING_RECEIPT] = ApiProfile.MLKIT_OFFLINE_OCR_ID
+            if (matchesDeleted(prefs[Keys.ROUTING_NOTIFY])) prefs[Keys.ROUTING_NOTIFY] = ApiProfile.LOCAL_LLM_ID
         }
     }
 
@@ -400,6 +646,10 @@ class LocalSecureStore(private val context: Context) {
                 put("name", p.name)
                 put("baseUrl", p.baseUrl)
                 put("modelName", p.modelName)
+                put("models", JSONArray(p.effectiveModels))
+                put("visionModels", JSONArray(p.visionModels.toList()))
+                put("providerType", p.providerType)
+                put("sourceTag", p.sourceTag)
                 put("encryptedApiKey", p.encryptedApiKey)
                 put("enableThinking", p.enableThinking)
                 put("supportsVision", p.supportsVision)
@@ -415,15 +665,41 @@ class LocalSecureStore(private val context: Context) {
             val arr = JSONArray(jsonStr)
             (0 until arr.length()).map { i ->
                 val obj = arr.getJSONObject(i)
+                val primaryModel = obj.getString("modelName")
+                val modelsArr = obj.optJSONArray("models")
+                val modelsList = buildList {
+                    if (modelsArr != null) {
+                        for (m in 0 until modelsArr.length()) {
+                            val id = modelsArr.optString(m, "").trim()
+                            if (id.isNotBlank() && id !in this) add(id)
+                        }
+                    }
+                    if (primaryModel.isNotBlank() && primaryModel !in this) add(0, primaryModel)
+                }
+                val visionArr = obj.optJSONArray("visionModels")
+                val visionSet = mutableSetOf<String>()
+                if (visionArr != null) {
+                    for (v in 0 until visionArr.length()) {
+                        val vm = visionArr.optString(v, "").trim()
+                        if (vm.isNotBlank()) visionSet.add(vm)
+                    }
+                }
+                val supportsVision = obj.optBoolean("supportsVision", false)
+                if (supportsVision && primaryModel.isNotBlank()) visionSet.add(primaryModel)
+
                 ApiProfile(
                     id = obj.getString("id"),
                     name = obj.getString("name"),
                     engineType = AiEngineType.CUSTOM_CLOUD_API,
                     baseUrl = obj.getString("baseUrl"),
-                    modelName = obj.getString("modelName"),
+                    modelName = primaryModel,
+                    models = modelsList,
+                    visionModels = visionSet,
+                    providerType = obj.optString("providerType", "custom"),
+                    sourceTag = obj.optString("sourceTag", ApiProfile.SOURCE_LOCAL),
                     encryptedApiKey = obj.optString("encryptedApiKey", ""),
                     enableThinking = obj.optBoolean("enableThinking", false),
-                    supportsVision = obj.optBoolean("supportsVision", false),
+                    supportsVision = supportsVision || visionSet.isNotEmpty(),
                     lastLatencyMs = if (obj.has("lastLatencyMs")) obj.optLong("lastLatencyMs") else null,
                     isBuiltIn = false
                 )
