@@ -567,4 +567,79 @@ object LumaIcons {
             circlePath(12f, 16.3f, 0.5f)
         }
     }
+
+    // ---- v2.2.0 Heavy-User Workflow Icons (Zero DEX bloat) ----
+    val Label: ImageVector by lazy {
+        strokeIcon("Label") {
+            moveTo(4f, 6.5f); lineTo(14.5f, 6.5f); lineTo(20.5f, 12f)
+            lineTo(14.5f, 17.5f); lineTo(4f, 17.5f); close()
+            circlePath(8f, 12f, 1.1f)
+        }
+    }
+    val FilterList: ImageVector by lazy {
+        strokeIcon("FilterList") {
+            moveTo(4f, 6.5f); lineTo(20f, 6.5f)
+            moveTo(7f, 12f); lineTo(17f, 12f)
+            moveTo(10f, 17.5f); lineTo(14f, 17.5f)
+        }
+    }
+    val Undo: ImageVector by lazy {
+        strokeIcon("Undo") {
+            moveTo(8.5f, 7.5f); lineTo(4.5f, 11.5f); lineTo(8.5f, 15.5f)
+            moveTo(5f, 11.5f); lineTo(14.5f, 11.5f)
+            arcTo(4.5f, 4.5f, 0f, true, true, 14.5f, 20.5f)
+            lineTo(11f, 20.5f)
+        }
+    }
+    val DoneAll: ImageVector by lazy {
+        strokeIcon("DoneAll") {
+            moveTo(3.5f, 12.5f); lineTo(7.2f, 16.2f); lineTo(14.5f, 8.2f)
+            moveTo(10.5f, 14.5f); lineTo(12.2f, 16.2f); lineTo(20.5f, 7.5f)
+        }
+    }
+    val DriveFileMove: ImageVector by lazy {
+        strokeIcon("DriveFileMove") {
+            moveTo(3.5f, 6.5f); lineTo(9.5f, 6.5f); lineTo(11.5f, 8.8f); lineTo(20.5f, 8.8f)
+            lineTo(20.5f, 18.5f); lineTo(3.5f, 18.5f); close()
+            moveTo(9f, 13.5f); lineTo(15f, 13.5f)
+            moveTo(12.6f, 11.2f); lineTo(15.2f, 13.5f); lineTo(12.6f, 15.8f)
+        }
+    }
+    val CalendarMonth: ImageVector by lazy {
+        strokeIcon("CalendarMonth") {
+            roundRectPath(4f, 5.5f, 20f, 20f, 2.5f)
+            moveTo(8f, 3.5f); lineTo(8f, 7f)
+            moveTo(16f, 3.5f); lineTo(16f, 7f)
+            moveTo(4f, 10f); lineTo(20f, 10f)
+            circlePath(8.5f, 13.5f, 0.7f); circlePath(12f, 13.5f, 0.7f); circlePath(15.5f, 13.5f, 0.7f)
+            circlePath(8.5f, 16.8f, 0.7f); circlePath(12f, 16.8f, 0.7f)
+        }
+    }
+    val BookmarkAdd: ImageVector by lazy {
+        strokeIcon("BookmarkAdd") {
+            moveTo(6.5f, 4.5f); lineTo(17.5f, 4.5f); lineTo(17.5f, 20f)
+            lineTo(12f, 16.2f); lineTo(6.5f, 20f); close()
+            moveTo(12f, 8f); lineTo(12f, 12.6f)
+            moveTo(9.7f, 10.3f); lineTo(14.3f, 10.3f)
+        }
+    }
+    val Close: ImageVector by lazy {
+        strokeIcon("Close") {
+            moveTo(6.5f, 6.5f); lineTo(17.5f, 17.5f)
+            moveTo(17.5f, 6.5f); lineTo(6.5f, 17.5f)
+        }
+    }
+    val Edit: ImageVector by lazy {
+        strokeIcon("Edit") {
+            moveTo(4.5f, 19.5f); lineTo(8.8f, 18.6f); lineTo(19f, 8.4f)
+            lineTo(15.6f, 5f); lineTo(5.4f, 15.2f); close()
+            moveTo(13.5f, 7.1f); lineTo(16.9f, 10.5f)
+        }
+    }
+    val Search: ImageVector by lazy {
+        strokeIcon("Search") {
+            circlePath(10.8f, 10.8f, 6.2f)
+            moveTo(15.4f, 15.4f); lineTo(19.8f, 19.8f)
+        }
+    }
 }

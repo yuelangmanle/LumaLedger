@@ -51,7 +51,9 @@ data class UserPreferencesState(
     val localModelUseGpu: Boolean = false,
     val apiProfiles: List<ApiProfile> = defaultApiProfiles(),
     val routing: ScenarioRouting = ScenarioRouting(),
-    val updateRepoSlug: String = LocalSecureStore.DEFAULT_UPDATE_REPO_SLUG
+    val updateRepoSlug: String = LocalSecureStore.DEFAULT_UPDATE_REPO_SLUG,
+    val paydayStartDay: Int = 1,
+    val budgetRolloverEnabled: Boolean = false
 )
 
 fun defaultApiProfiles(): List<ApiProfile> = listOf(
@@ -114,6 +116,8 @@ class LocalSecureStore(private val context: Context) {
         val ROUTING_RECEIPT = stringPreferencesKey("routing_receipt")
         val ROUTING_NOTIFY = stringPreferencesKey("routing_notify")
         val UPDATE_REPO_SLUG = stringPreferencesKey("update_repo_slug")
+        val PAYDAY_START_DAY = intPreferencesKey("payday_start_day")
+        val BUDGET_ROLLOVER_ENABLED = booleanPreferencesKey("budget_rollover_enabled")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data.map { prefs ->
@@ -163,11 +167,21 @@ class LocalSecureStore(private val context: Context) {
                 receiptOcrProfileId = prefs[Keys.ROUTING_RECEIPT] ?: ApiProfile.BUILTIN_GEMINI_ID,
                 autoNotifyProfileId = prefs[Keys.ROUTING_NOTIFY] ?: ApiProfile.LOCAL_LLM_ID
             ),
-            updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATE_REPO_SLUG
+            updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATE_REPO_SLUG,
+            paydayStartDay = (prefs[Keys.PAYDAY_START_DAY] ?: 1).coerceIn(1, 28),
+            budgetRolloverEnabled = prefs[Keys.BUDGET_ROLLOVER_ENABLED] ?: false
         )
     }
 
     suspend fun getPreferencesOnce(): UserPreferencesState = preferencesFlow.first()
+
+    suspend fun setPaydayStartDay(day: Int) {
+        context.lumaDataStore.edit { it[Keys.PAYDAY_START_DAY] = day.coerceIn(1, 28) }
+    }
+
+    suspend fun setBudgetRolloverEnabled(enabled: Boolean) {
+        context.lumaDataStore.edit { it[Keys.BUDGET_ROLLOVER_ENABLED] = enabled }
+    }
 
     suspend fun setDarkMode(enabled: Boolean) {
         context.lumaDataStore.edit { it[Keys.DARK_MODE] = enabled }

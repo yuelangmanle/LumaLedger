@@ -1,0 +1,44 @@
+name: 🐛 Bug 反馈 / Bug Report
+description: 反馈闪退、UI 错位、账务金额异常或手势识别问题
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: 感谢反馈！请提供尽量完整的信息以便我们快速复现并修复。
+  - type: input
+    id: app_version
+    attributes:
+      label: 应用版本 / App Version
+      description: 可在「我的 → 更新日志」顶部查看
+      placeholder: 例如 v2.2.0 (Build 4)
+    validations:
+      required: true
+  - type: input
+    id: device_os
+    attributes:
+      label: 设备型号与系统版本
+      placeholder: 例如 Pixel 8 Pro / Android 15 (或小米 14 / HyperOS 2)
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰描述发生了什么异常，以及你原本预期的结果。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开「统计」页面
+        2. 点击环形图某个扇区...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 截图或异常日志（可选）
+      render: text

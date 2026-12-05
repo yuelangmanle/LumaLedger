@@ -54,6 +54,7 @@ import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.lumaFrostedGlass
+import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.AiUiState
 import com.example.viewmodel.FinanceDashboardState
@@ -165,7 +166,7 @@ fun AiAdvisorScreen(
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "实时读取「${state.selectedLedger?.name ?: "日常账本"}」${state.monthKey} 现金流、预算与净资产快照",
+                        text = "实时读取「${state.selectedLedger?.name ?: "日常账本"}」${state.activeCycle.displayTitle} 现金流、预算与净资产快照",
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.68f)
                     )
@@ -178,7 +179,7 @@ fun AiAdvisorScreen(
                     items(quickPrompts) { (label, prompt) ->
                         Box(
                             modifier = Modifier
-                                .lumaFrostedGlass(shape = RoundedCornerShape(15.dp), elevation = 2.dp)
+                                .lumaLiquidGlass(shape = RoundedCornerShape(15.dp), elevation = 2.dp)
                                 .clickable(enabled = !aiState.isAdvisorStreaming) { onSendPrompt(prompt) }
                                 .padding(horizontal = 13.dp, vertical = 9.dp)
                         ) {

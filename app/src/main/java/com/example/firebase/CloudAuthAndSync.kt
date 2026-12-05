@@ -13,6 +13,7 @@ import com.example.R
 import com.example.data.AccountEntity
 import com.example.data.BudgetEntity
 import com.example.data.LedgerEntity
+import com.example.data.QuickTemplateEntity
 import com.example.data.SavingsGoalEntity
 import com.example.data.TransactionEntity
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
@@ -244,6 +245,9 @@ data class CloudTransaction(
     val entrySource: String = "MANUAL",
     val reimburseStatus: String = "NONE",
     val splitAmount: Double = 0.0,
+    val tagsCsv: String = "",
+    val refundTargetTxId: Long? = null,
+    val refundedAmountCny: Double = 0.0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -274,6 +278,27 @@ data class CloudBudget(
     val monthKey: String = "2026-12",
     val categoryId: String = "ALL",
     val limitAmount: Double = 3000.0,
+    val rolloverEnabled: Boolean = false,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class CloudQuickTemplate(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val localId: Long = 0L,
+    val title: String = "",
+    val ledgerId: Long = 1L,
+    val accountId: Long = 1L,
+    val type: String = "EXPENSE",
+    val amount: Double = 10.0,
+    val currencyCode: String = "CNY",
+    val categoryId: String = "food",
+    val tagsCsv: String = "",
+    val note: String = "",
+    val useCount: Int = 0,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -283,7 +308,8 @@ data class CloudSnapshotBundle(
     val accounts: List<CloudAccount>,
     val transactions: List<CloudTransaction>,
     val savingsGoals: List<CloudSavingsGoal>,
-    val budgets: List<CloudBudget>
+    val budgets: List<CloudBudget>,
+    val quickTemplates: List<CloudQuickTemplate> = emptyList()
 )
 
 data class CloudSyncSummary(
@@ -291,7 +317,8 @@ data class CloudSyncSummary(
     val accountsSynced: Int,
     val transactionsSynced: Int,
     val goalsSynced: Int,
-    val budgetsSynced: Int
+    val budgetsSynced: Int,
+    val templatesSynced: Int = 0
 )
 
 sealed interface CloudLiveStatus {
@@ -355,7 +382,8 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
         accounts: List<AccountEntity>,
         transactions: List<TransactionEntity>,
         goals: List<SavingsGoalEntity>,
-        budgets: List<BudgetEntity>
+        budgets: List<BudgetEntity>,
+        quickTemplates: List<QuickTemplateEntity> = emptyList()
     ): Result<CloudSyncSummary> {
         var currentPath = "users/unauthenticated"
         return try {
@@ -440,7 +468,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                 val docId = "tx_${t.id}"
                 val ref = userDoc.collection("transactions").document(docId)
                 currentPath = ref.path
-                val safeType = if (t.type in setOf("EXPENSE", "INCOME", "TRANSFER")) t.type else "EXPENSE"
+                val safeType = if (t.type in setOf("EXPENSE", "INCOME", "TRANSFER", "REFUND")) t.type else "EXPENSE"
                 val safeCurrency = sanitizeCurrency(t.currencyCode)
                 val safeReimburse = if (t.reimburseStatus in setOf("NONE", "PENDING_REIMBURSE", "REIMBURSED", "PENDING_AA", "AA_SETTLED")) {
                     t.reimburseStatus
@@ -460,6 +488,9 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                     "entrySource" to t.entrySource.ifBlank { "MANUAL" }.take(32),
                     "reimburseStatus" to safeReimburse,
                     "splitAmount" to t.splitAmount.coerceAtLeast(0.0),
+                    "tagsCsv" to t.tagsCsv.take(160),
+                    "refundTargetTxId" to t.refundTargetTxId?.takeIf { safeType == "REFUND" && it > 0L },
+                    "refundedAmountCny" to t.refundedAmountCny.coerceAtLeast(0.0),
                     "updatedAt" to FieldValue.serverTimestamp()
                 ).filterValues { it != null }
 
@@ -525,6 +556,7 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                             "monthKey" to safeMonth,
                             "categoryId" to b.categoryId.ifBlank { "ALL" }.take(40),
                             "limitAmount" to b.limitAmount.coerceAtLeast(1.0),
+                            "rolloverEnabled" to b.rolloverEnabled,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
@@ -537,6 +569,53 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                             "monthKey" to safeMonth,
                             "categoryId" to b.categoryId.ifBlank { "ALL" }.take(40),
                             "limitAmount" to b.limitAmount.coerceAtLeast(1.0),
+                            "rolloverEnabled" to b.rolloverEnabled,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            for (qt in quickTemplates) {
+                val docId = "template_${qt.id}"
+                val ref = userDoc.collection("quickTemplates").document(docId)
+                currentPath = ref.path
+                val safeTitle = qt.title.trim().ifBlank { "常用模板" }.take(32)
+                val safeType = if (qt.type == "INCOME") "INCOME" else "EXPENSE"
+                val safeCurrency = sanitizeCurrency(qt.currencyCode)
+                val exists = ref.get().await().exists()
+                if (exists) {
+                    ref.update(
+                        mapOf(
+                            "title" to safeTitle,
+                            "ledgerId" to qt.ledgerId.coerceAtLeast(1L),
+                            "accountId" to qt.accountId.coerceAtLeast(1L),
+                            "type" to safeType,
+                            "amount" to qt.amount.coerceAtLeast(0.01),
+                            "currencyCode" to safeCurrency,
+                            "categoryId" to qt.categoryId.ifBlank { "other_exp" }.take(40),
+                            "tagsCsv" to qt.tagsCsv.take(160),
+                            "note" to qt.note.take(120),
+                            "useCount" to qt.useCount.coerceAtLeast(0),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                } else {
+                    ref.set(
+                        mapOf(
+                            "userId" to uid,
+                            "localId" to qt.id.coerceAtLeast(1L),
+                            "title" to safeTitle,
+                            "ledgerId" to qt.ledgerId.coerceAtLeast(1L),
+                            "accountId" to qt.accountId.coerceAtLeast(1L),
+                            "type" to safeType,
+                            "amount" to qt.amount.coerceAtLeast(0.01),
+                            "currencyCode" to safeCurrency,
+                            "categoryId" to qt.categoryId.ifBlank { "other_exp" }.take(40),
+                            "tagsCsv" to qt.tagsCsv.take(160),
+                            "note" to qt.note.take(120),
+                            "useCount" to qt.useCount.coerceAtLeast(0),
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -550,7 +629,8 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
                     accountsSynced = accounts.size,
                     transactionsSynced = transactions.size,
                     goalsSynced = goals.size,
-                    budgetsSynced = budgets.size
+                    budgetsSynced = budgets.size,
+                    templatesSynced = quickTemplates.size
                 )
             )
         } catch (e: CancellationException) {
@@ -588,7 +668,11 @@ class CloudSyncRepository(private val db: FirebaseFirestore) {
             val budgets = userDoc.collection("budgets").get().await()
                 .toObjects(CloudBudget::class.java, behavior)
 
-            Result.success(CloudSnapshotBundle(ledgers, accounts, transactions, goals, budgets))
+            currentPath = "users/$uid/quickTemplates"
+            val templates = userDoc.collection("quickTemplates").get().await()
+                .toObjects(CloudQuickTemplate::class.java, behavior)
+
+            Result.success(CloudSnapshotBundle(ledgers, accounts, transactions, goals, budgets, templates))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

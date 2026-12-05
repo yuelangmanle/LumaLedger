@@ -1,17 +1,17 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,11 +28,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -43,12 +41,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,7 +55,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -66,7 +66,12 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.FinanceCatalog
 import com.example.data.PendingAutoRecordEntity
+import com.example.data.QuickTemplateEntity
 import com.example.data.TransactionEntity
+import com.example.domain.LedgerFilterCriteria
+import com.example.domain.LedgerSortOrder
+import com.example.domain.LedgerTypeFilter
+import com.example.domain.MultiFilterEngine
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
@@ -75,7 +80,14 @@ import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.RollingMoneyText
 import com.example.ui.components.formatMoney
-import com.example.ui.components.lumaFrostedGlass
+import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.sheets.BatchActionFloatingDock
+import com.example.ui.sheets.BulkCategoryDialog
+import com.example.ui.sheets.BulkMoveAccountDialog
+import com.example.ui.sheets.BulkTagDialog
+import com.example.ui.sheets.MultiFilterBottomSheet
+import com.example.ui.sheets.QuickTemplateManagerSheet
+import com.example.ui.sheets.RefundOffsetDialog
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
 import com.example.ui.theme.LumaMoneySmallStyle
@@ -85,13 +97,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private enum class LedgerFilter(val label: String) {
-    ALL("全部"),
-    EXPENSE("仅支出"),
-    INCOME("仅收入"),
-    REIMBURSE("待报销/AA")
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LedgerScreen(
     state: FinanceDashboardState,
@@ -99,524 +105,730 @@ fun LedgerScreen(
     onShiftMonth: (Int) -> Unit,
     onTogglePrivacy: () -> Unit,
     onOpenQuickEntry: (QuickEntryTab, TransactionEntity?) -> Unit,
+    onExecuteQuickTemplate: (QuickTemplateEntity) -> Unit,
+    onSaveQuickTemplate: (String, String, Double, String, String, Long, String, String) -> Unit,
+    onDeleteQuickTemplate: (QuickTemplateEntity) -> Unit,
     onDeleteTx: (TransactionEntity) -> Unit,
+    onRefundOffset: (TransactionEntity, Double, Long, String) -> Unit,
+    onBulkUpdateCategory: (Set<Long>, String) -> Unit,
+    onBulkMoveAccount: (Set<Long>, Long) -> Unit,
+    onBulkAddTags: (Set<Long>, List<String>) -> Unit,
+    onBulkDeleteTransactions: (Set<Long>) -> Unit,
     onSettleReimburse: (TransactionEntity, Long) -> Unit,
     onConfirmAutoRecord: (Long) -> Unit,
     onDismissAutoRecord: (Long) -> Unit,
     onSimulateAutoNotify: () -> Unit,
-    onOpenStrokePad: () -> Unit
+    onOpenStrokePad: () -> Unit,
+    onBatchModeChanged: (Boolean) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
+    val haptic = LocalHapticFeedback.current
+
     var ledgerMenuOpen by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
-    var activeFilter by remember { mutableStateOf(LedgerFilter.ALL) }
+    var filterCriteria by remember { mutableStateOf(LedgerFilterCriteria()) }
+    var showMultiFilterSheet by remember { mutableStateOf(false) }
+    var showTemplateManager by remember { mutableStateOf(false) }
+
     var inspectingTx by remember { mutableStateOf<TransactionEntity?>(null) }
+    var refundTargetTx by remember { mutableStateOf<TransactionEntity?>(null) }
+
+    // Long-press multi-select batch mode
+    var batchMode by remember { mutableStateOf(false) }
+    var selectedTxIds by remember { mutableStateOf(emptySet<Long>()) }
+    var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var showBulkMoveDialog by remember { mutableStateOf(false) }
+    var showBulkTagDialog by remember { mutableStateOf(false) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+
+    LaunchedEffect(batchMode) {
+        onBatchModeChanged(batchMode)
+        if (!batchMode) selectedTxIds = emptySet()
+    }
+
+    BackHandler(enabled = batchMode) {
+        batchMode = false
+    }
 
     val accountsMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
 
-    val filteredTransactions = remember(state.monthTransactions, searchQuery, activeFilter) {
-        state.monthTransactions.filter { tx ->
-            val matchesFilter = when (activeFilter) {
-                LedgerFilter.ALL -> true
-                LedgerFilter.EXPENSE -> tx.type == "EXPENSE"
-                LedgerFilter.INCOME -> tx.type == "INCOME"
-                LedgerFilter.REIMBURSE -> tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA"
-            }
-            val q = searchQuery.trim()
-            val matchesQuery = q.isBlank() ||
-                tx.note.contains(q, ignoreCase = true) ||
-                FinanceCatalog.findCategory(tx.categoryId).name.contains(q, ignoreCase = true)
-            matchesFilter && matchesQuery
-        }
+    val filterResult = remember(state.cycleTransactions, filterCriteria) {
+        MultiFilterEngine.filterAndSort(state.cycleTransactions, filterCriteria)
     }
+    val filteredTransactions = filterResult.transactions
 
     val dayFormat = remember { SimpleDateFormat("M月d日 EEEE", Locale.CHINA) }
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    val groupedByDay = remember(filteredTransactions) {
-        filteredTransactions.groupBy { tx -> dayFormat.format(Date(tx.timestamp)) }
+    val groupedByDay = remember(filteredTransactions, filterCriteria.sortOrder) {
+        if (filterCriteria.sortOrder == LedgerSortOrder.TIME_DESC || filterCriteria.sortOrder == LedgerSortOrder.TIME_ASC) {
+            filteredTransactions.groupBy { tx -> dayFormat.format(Date(tx.timestamp)) }
+        } else {
+            mapOf("按金额排序结果 (${filteredTransactions.size} 笔)" to filteredTransactions)
+        }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 162.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        // 1. Unified Editorial Header + Frosted Ledger Controls
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                LumaScreenHeader(
-                    eyebrow = "LUMALEDGER · ${state.selectedYear}.${String.format(Locale.US, "%02d", state.selectedMonth)}",
-                    title = "账本明细",
-                    trailing = {
-                        Box(
-                            modifier = Modifier
-                                .testTag("ledger_stroke_pad_button")
-                                .size(38.dp)
-                                .lumaFrostedGlass(shape = CircleShape, elevation = 3.dp)
-                                .clickable { onOpenStrokePad() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = LumaIcons.Gesture,
-                                contentDescription = "打开屏幕手势画板",
-                                tint = luma.champagne,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .testTag("privacy_mask_toggle")
-                                .size(38.dp)
-                                .lumaFrostedGlass(shape = CircleShape, elevation = 3.dp)
-                                .clickable { onTogglePrivacy() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (state.prefs.privacyMask) LumaIcons.VisibilityOff else LumaIcons.Visibility,
-                                contentDescription = "隐私隐藏金额",
-                                tint = if (state.prefs.privacyMask) luma.champagne else luma.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(luma.champagne.copy(alpha = 0.14f))
-                                .border(0.65.dp, luma.champagne.copy(alpha = 0.34f), RoundedCornerShape(18.dp))
-                                .padding(horizontal = 9.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = LumaIcons.LocalFireDepartment,
-                                contentDescription = "连续打卡",
-                                tint = luma.champagne,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = "${state.prefs.currentStreak}天",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = luma.champagne,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Box {
-                        val ledger = state.selectedLedger
-                        val ledgerColor = Color(ledger?.accentHex ?: 0xFF9A7B4F)
-                        Row(
-                            modifier = Modifier
-                                .testTag("ledger_switcher_button")
-                                .lumaFrostedGlass(shape = RoundedCornerShape(18.dp), elevation = 3.dp)
-                                .clickable { ledgerMenuOpen = true }
-                                .padding(horizontal = 13.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 166.dp),
+            verticalArrangement = Arrangement.spacedBy(13.dp)
+        ) {
+            // 1. Unified Editorial Header + Frosted Ledger Controls
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    LumaScreenHeader(
+                        eyebrow = "LUMALEDGER · ${state.activeCycle.shortRangeLabel}",
+                        title = "账本明细",
+                        trailing = {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(ledgerColor)
-                            )
-                            Spacer(Modifier.width(7.dp))
+                                    .testTag("ledger_stroke_pad_button")
+                                    .size(38.dp)
+                                    .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
+                                    .clickable { onOpenStrokePad() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = LumaIcons.Gesture,
+                                    contentDescription = "打开屏幕手势画板",
+                                    tint = luma.champagne,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .testTag("privacy_mask_toggle")
+                                    .size(38.dp)
+                                    .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
+                                    .clickable { onTogglePrivacy() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (state.prefs.privacyMask) LumaIcons.VisibilityOff else LumaIcons.Visibility,
+                                    contentDescription = "隐私隐藏金额",
+                                    tint = if (state.prefs.privacyMask) luma.champagne else luma.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(luma.champagne.copy(alpha = 0.14f))
+                                    .border(0.65.dp, luma.champagne.copy(alpha = 0.34f), RoundedCornerShape(18.dp))
+                                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = LumaIcons.LocalFireDepartment,
+                                    contentDescription = "连续打卡",
+                                    tint = luma.champagne,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "${state.prefs.currentStreak}天",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = luma.champagne,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box {
+                            val ledger = state.selectedLedger
+                            val ledgerColor = Color(ledger?.accentHex ?: 0xFF9A7B4F)
+                            Row(
+                                modifier = Modifier
+                                    .testTag("ledger_switcher_button")
+                                    .lumaLiquidGlass(shape = RoundedCornerShape(18.dp), elevation = 3.dp)
+                                    .clickable { ledgerMenuOpen = true }
+                                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(ledgerColor)
+                                )
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = ledger?.name ?: "日常账本",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = luma.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "切换账本",
+                                    tint = luma.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = ledgerMenuOpen,
+                                onDismissRequest = { ledgerMenuOpen = false }
+                            ) {
+                                state.ledgers.forEach { item ->
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Box(
+                                                    Modifier
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(item.accentHex))
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("${item.name} (${item.defaultCurrency})")
+                                            }
+                                        },
+                                        onClick = {
+                                            onSelectLedger(item.id)
+                                            ledgerMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .lumaLiquidGlass(shape = RoundedCornerShape(18.dp), elevation = 3.dp)
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { onShiftMonth(-1) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(LumaIcons.ChevronLeft, contentDescription = "上个周期", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
+                            }
                             Text(
-                                text = ledger?.name ?: "日常账本",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = state.activeCycle.displayTitle,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = luma.textPrimary,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "切换账本",
-                                tint = luma.textSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = ledgerMenuOpen,
-                            onDismissRequest = { ledgerMenuOpen = false }
-                        ) {
-                            state.ledgers.forEach { item ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Box(
-                                                Modifier
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(Color(item.accentHex))
-                                            )
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("${item.name} (${item.defaultCurrency})")
-                                        }
-                                    },
-                                    onClick = {
-                                        onSelectLedger(item.id)
-                                        ledgerMenuOpen = false
-                                    }
-                                )
+                            IconButton(
+                                onClick = { onShiftMonth(1) },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(LumaIcons.ChevronRight, contentDescription = "下个周期", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
                             }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .lumaFrostedGlass(shape = RoundedCornerShape(18.dp), elevation = 3.dp)
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = { onShiftMonth(-1) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(LumaIcons.ChevronLeft, contentDescription = "上个月", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
-                        }
-                        Text(
-                            text = "${state.selectedYear}年${state.selectedMonth}月",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                            color = luma.textPrimary,
-                            fontWeight = FontWeight.Medium
-                        )
-                        IconButton(
-                            onClick = { onShiftMonth(1) },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(LumaIcons.ChevronRight, contentDescription = "下个月", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
             }
-        }
 
-        // 2. Pending Auto-Bookkeeping Confirmation Queue (1-tap confirm!)
-        items(state.pendingAutoRecords, key = { "auto_${it.id}" }) { pending ->
-            PendingAutoRecordBanner(
-                record = pending,
-                privacyMask = state.prefs.privacyMask,
-                onConfirm = { onConfirmAutoRecord(pending.id) },
-                onDismiss = { onDismissAutoRecord(pending.id) }
-            )
-        }
-
-        // 3. Monthly Luminous Optical Hero Card
-        item {
-            val ledgerAccent = Color(state.selectedLedger?.accentHex ?: 0xFF9A7B4F)
-            LumaAuroraHeroCard(
-                accentPrimary = ledgerAccent,
-                accentSecondary = luma.indigo,
-                accentTertiary = luma.cyan
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${state.selectedMonth}月结余 (${state.selectedLedger?.name ?: "日常账本"})",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.85f)
-                    )
-                    if (state.pendingReimburseTotal > 0.0) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color.White.copy(alpha = 0.2f))
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "待收/报销 ${formatMoney(state.pendingReimburseTotal, state.prefs.privacyMask)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                RollingMoneyText(
-                    amount = state.monthlyBalance,
+            // 2. Pending Auto-Bookkeeping Confirmation Queue
+            items(state.pendingAutoRecords, key = { "auto_${it.id}" }) { pending ->
+                PendingAutoRecordBanner(
+                    record = pending,
                     privacyMask = state.prefs.privacyMask,
-                    style = LumaMoneyLargeStyle,
-                    color = Color.White
+                    onConfirm = { onConfirmAutoRecord(pending.id) },
+                    onDismiss = { onDismissAutoRecord(pending.id) }
                 )
-                Spacer(Modifier.height(14.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text("本月支出", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
-                        Spacer(Modifier.height(2.dp))
-                        RollingMoneyText(
-                            amount = state.monthlyExpense,
-                            privacyMask = state.prefs.privacyMask,
-                            style = LumaMoneySmallStyle,
-                            color = Color.White
-                        )
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Text("本月收入", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
-                        Spacer(Modifier.height(2.dp))
-                        RollingMoneyText(
-                            amount = state.monthlyIncome,
-                            privacyMask = state.prefs.privacyMask,
-                            style = LumaMoneySmallStyle,
-                            color = Color.White
-                        )
-                    }
-                }
+            }
 
-                // Overall Monthly Budget Traffic Light Bar
-                val overallBudget = state.overallMonthlyBudget
-                if (overallBudget != null && overallBudget > 0) {
-                    Spacer(Modifier.height(14.dp))
-                    val ratio = (state.monthlyExpense / overallBudget).toFloat().coerceIn(0f, 1.2f)
-                    val statusColor = when {
-                        ratio >= 0.95f -> Color(0xFFE06D5E)
-                        ratio >= 0.75f -> Color(0xFFDAA44A)
-                        else -> Color(0xFF4BA87D)
-                    }
-                    val statusLabel = when {
-                        ratio >= 0.95f -> "红灯超支"
-                        ratio >= 0.75f -> "黄灯预警"
-                        else -> "绿灯健康"
-                    }
+            // 3. Cycle Hero Card with Daily Safe-to-Spend Allowance & Rollover Badge
+            item {
+                val ledgerAccent = Color(state.selectedLedger?.accentHex ?: 0xFF9A7B4F)
+                LumaAuroraHeroCard(
+                    accentPrimary = ledgerAccent,
+                    accentSecondary = luma.indigo,
+                    accentTertiary = luma.cyan
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "总预算 ${formatMoney(overallBudget, state.prefs.privacyMask)} · 已用 ${(ratio * 100).toInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.88f)
+                            text = "${state.activeCycle.displayTitle} 结余 (${state.selectedLedger?.name ?: "日常账本"})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
-                        Text(
-                            text = statusLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = statusColor,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    LinearProgressIndicator(
-                        progress = { ratio.coerceIn(0f, 1f) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(4.dp)),
-                        color = statusColor,
-                        trackColor = Color.White.copy(alpha = 0.22f)
-                    )
-                }
-            }
-        }
-
-        // 4. Search & Quick Filter Row + Quick Batch AI Organizer Pill
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    placeholder = { Text("搜索商户、备注或分类…", color = luma.textTertiary) },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = luma.textSecondary) },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Rounded.Close, contentDescription = "清除", tint = luma.textSecondary)
+                        if (state.pendingReimburseTotal > 0.0) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.2f))
+                                    .padding(horizontal = 9.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "待收/报销 ${formatMoney(state.pendingReimburseTotal, state.prefs.privacyMask)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = luma.glassSurface,
-                        unfocusedContainerColor = luma.glassSurface,
-                        focusedBorderColor = luma.sapphire.copy(alpha = 0.6f),
-                        unfocusedBorderColor = luma.glassBorderSubtle
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(LedgerFilter.entries) { filter ->
-                        val active = activeFilter == filter
-                        Box(
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    RollingMoneyText(
+                        amount = state.monthlyBalance,
+                        privacyMask = state.prefs.privacyMask,
+                        style = LumaMoneyLargeStyle,
+                        color = Color.White
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(
                             modifier = Modifier
-                                .then(
-                                    if (active) {
-                                        Modifier
-                                            .clip(RoundedCornerShape(15.dp))
-                                            .background(luma.fabContainer)
-                                    } else {
-                                        Modifier.lumaFrostedGlass(shape = RoundedCornerShape(15.dp), elevation = 2.dp)
-                                    }
-                                )
-                                .clickable { activeFilter = filter }
-                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
                         ) {
+                            Text("周期净支出", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+                            Spacer(Modifier.height(2.dp))
+                            RollingMoneyText(
+                                amount = state.monthlyExpense,
+                                privacyMask = state.prefs.privacyMask,
+                                style = LumaMoneySmallStyle,
+                                color = Color.White
+                            )
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Text("周期收入", style = MaterialTheme.typography.labelMedium, color = Color.White.copy(alpha = 0.8f))
+                            Spacer(Modifier.height(2.dp))
+                            RollingMoneyText(
+                                amount = state.monthlyIncome,
+                                privacyMask = state.prefs.privacyMask,
+                                style = LumaMoneySmallStyle,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    // Dynamic Daily Allowance + Budget Rollover Bar
+                    state.dailyAllowance?.let { allowance ->
+                        if (allowance.effectiveBudget > 0.0) {
+                            Spacer(Modifier.height(14.dp))
+                            val ratio = (allowance.currentSpent / allowance.effectiveBudget).toFloat().coerceIn(0f, 1.2f)
+                            val statusColor = when {
+                                allowance.isOverBudget || ratio >= 0.95f -> Color(0xFFE06D5E)
+                                ratio >= 0.75f -> Color(0xFFDAA44A)
+                                else -> Color(0xFF4BA87D)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (allowance.isOverBudget) {
+                                        "已超出预算 ${formatMoney(-allowance.remainingBudget, state.prefs.privacyMask)}"
+                                    } else {
+                                        "今日剩余可花 ${formatMoney(allowance.dailyAllowance, state.prefs.privacyMask)}/天 · 剩 ${allowance.remainingDays} 天"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = if (allowance.isOverBudget) Color(0xFFFFB2A6) else Color(0xFFF3D59B),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${(ratio * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = statusColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (allowance.rolloverActive && allowance.carryInRollover != 0.0) {
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = if (allowance.carryInRollover > 0) {
+                                        "含上周期结余结转 +${formatMoney(allowance.carryInRollover, state.prefs.privacyMask)}（有效预算 ${formatMoney(allowance.effectiveBudget, state.prefs.privacyMask)}）"
+                                    } else {
+                                        "已抵扣上周期超支 ${formatMoney(allowance.carryInRollover, state.prefs.privacyMask)}（有效预算 ${formatMoney(allowance.effectiveBudget, state.prefs.privacyMask)}）"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.74f)
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { ratio.coerceIn(0f, 1f) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(4.dp)),
+                                color = statusColor,
+                                trackColor = Color.White.copy(alpha = 0.22f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. 2-Second Quick Templates Horizontal Rail
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(state.quickTemplates, key = { "qt_${it.id}" }) { tpl ->
+                        val cat = FinanceCatalog.findCategory(tpl.categoryId)
+                        Row(
+                            modifier = Modifier
+                                .testTag("quick_template_chip_${tpl.id}")
+                                .lumaLiquidGlass(
+                                    shape = RoundedCornerShape(16.dp),
+                                    elevation = 2.dp,
+                                    tintAlpha = if (luma.isDark) 0.68f else 0.84f,
+                                    borderWidth = 0.7.dp
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onExecuteQuickTemplate(tpl)
+                                }
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(cat.icon, contentDescription = null, tint = cat.color, modifier = Modifier.size(15.dp))
                             Text(
-                                text = filter.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (active) luma.fabContent else luma.textSecondary,
-                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                text = tpl.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.textPrimary,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = formatMoney(tpl.amount, state.prefs.privacyMask),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = luma.champagne,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
                     item {
                         Row(
                             modifier = Modifier
-                                .testTag("quick_batch_organize_chip")
+                                .testTag("manage_quick_templates_chip")
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(luma.champagne.copy(alpha = 0.12f))
+                                .background(luma.champagne.copy(alpha = 0.13f))
                                 .border(0.65.dp, luma.champagne.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                                .clickable { onOpenQuickEntry(QuickEntryTab.AI_BATCH, null) }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                .clickable { showTemplateManager = true }
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(LumaIcons.AutoAwesome, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(14.dp))
-                            Text(
-                                text = "一段话批量整理",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = luma.champagne
-                            )
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(14.dp))
+                            Text("速记模板", style = MaterialTheme.typography.labelMedium, color = luma.champagne, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             }
-        }
 
-        // 5. Empty State or Daily Grouped Glass Cards
-        if (groupedByDay.isEmpty()) {
+            // 5. Search, Type Filter Pills, Multi-Filter Sheet Trigger & Filtered Net Summary
             item {
-                LumaGlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = 22.dp
-                ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_empty_ledger_1796430618036),
-                            contentDescription = "空账单插画",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(165.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            text = "本月账单轻如羽翼",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = luma.textPrimary
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "点下方「+ 记一笔」手写、一句话批量整理、轻敲手机背面两下或双指下滑，也可模拟支付通知体验自动记账。",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = luma.textSecondary
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            LumaPrimaryButton(
-                                text = "一段话整理记账",
-                                onClick = { onOpenQuickEntry(QuickEntryTab.AI_BATCH, null) },
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    OutlinedTextField(
+                        value = filterCriteria.searchQuery,
+                        onValueChange = { filterCriteria = filterCriteria.copy(searchQuery = it) },
+                        placeholder = { Text("搜索商户、备注、分类或 #标签…", color = luma.textTertiary) },
+                        leadingIcon = { Icon(LumaIcons.Search, contentDescription = null, tint = luma.textSecondary, modifier = Modifier.size(19.dp)) },
+                        trailingIcon = {
+                            if (filterCriteria.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { filterCriteria = filterCriteria.copy(searchQuery = "") }) {
+                                    Icon(LumaIcons.Close, contentDescription = "清除", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = luma.glassSurface,
+                            unfocusedContainerColor = luma.glassSurface,
+                            focusedBorderColor = luma.champagne.copy(alpha = 0.65f),
+                            unfocusedBorderColor = luma.glassBorderSubtle
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(LedgerTypeFilter.entries) { filter ->
+                            val active = filterCriteria.typeFilter == filter
+                            Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("empty_batch_ai_button")
-                            )
-                            LumaFrostedButton(
-                                text = "模拟支付通知",
-                                onClick = onSimulateAutoNotify,
+                                    .then(
+                                        if (active) {
+                                            Modifier
+                                                .clip(RoundedCornerShape(15.dp))
+                                                .background(luma.fabContainer)
+                                        } else {
+                                            Modifier.lumaLiquidGlass(
+                                                shape = RoundedCornerShape(15.dp),
+                                                elevation = 2.dp,
+                                                borderWidth = 0.65.dp
+                                            )
+                                        }
+                                    )
+                                    .clickable { filterCriteria = filterCriteria.copy(typeFilter = filter) }
+                                    .padding(horizontal = 13.dp, vertical = 8.dp)
+                            ) {
+                                Text(
+                                    text = filter.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (active) luma.fabContent else luma.textSecondary,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                )
+                            }
+                        }
+
+                        item {
+                            val dimCount = filterCriteria.activeDimensionCount
+                            Row(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("empty_sim_auto_button")
-                            )
+                                    .testTag("open_multi_filter_button")
+                                    .then(
+                                        if (dimCount > 0) {
+                                            Modifier
+                                                .clip(RoundedCornerShape(15.dp))
+                                                .background(luma.sapphire)
+                                        } else {
+                                            Modifier.lumaLiquidGlass(
+                                                shape = RoundedCornerShape(15.dp),
+                                                elevation = 2.dp,
+                                                borderWidth = 0.65.dp
+                                            )
+                                        }
+                                    )
+                                    .clickable { showMultiFilterSheet = true }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    LumaIcons.FilterList,
+                                    contentDescription = null,
+                                    tint = if (dimCount > 0) Color.White else luma.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = if (dimCount > 0) "多维筛选($dimCount)" else "多维筛选",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (dimCount > 0) Color.White else luma.textSecondary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .testTag("quick_batch_organize_chip")
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(luma.champagne.copy(alpha = 0.12f))
+                                    .border(0.65.dp, luma.champagne.copy(alpha = 0.35f), RoundedCornerShape(15.dp))
+                                    .clickable { onOpenQuickEntry(QuickEntryTab.AI_BATCH, null) }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(LumaIcons.AutoAwesome, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(14.dp))
+                                Text("一段话整理", style = MaterialTheme.typography.labelMedium, color = luma.champagne)
+                            }
                         }
                     }
-                }
-            }
-        } else {
-            groupedByDay.forEach { (dayLabel, dayList) ->
-                item(key = "day_$dayLabel") {
-                    val dayExp = dayList.filter { it.type == "EXPENSE" }.sumOf { it.amountCny }
-                    val dayInc = dayList.filter { it.type == "INCOME" }.sumOf { it.amountCny }
-                    LumaGlassCard(contentPadding = 14.dp) {
+
+                    if (filterCriteria.activeDimensionCount > 0 || filterCriteria.searchQuery.isNotBlank() || filterCriteria.typeFilter != LedgerTypeFilter.ALL) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(luma.sapphire.copy(alpha = 0.09f))
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = dayLabel,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = luma.textSecondary
+                                text = "命中 ${filteredTransactions.size} 笔 · 净支出 ${formatMoney(filterResult.netExpense, state.prefs.privacyMask)} · 收入 ${formatMoney(filterResult.totalIncome, state.prefs.privacyMask)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = luma.textSecondary,
+                                modifier = Modifier.weight(1f)
                             )
                             Text(
-                                text = buildString {
-                                    if (dayExp > 0) append("支 ${formatMoney(dayExp, state.prefs.privacyMask)} ")
-                                    if (dayInc > 0) append("收 ${formatMoney(dayInc, state.prefs.privacyMask)}")
-                                }.trim(),
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = luma.textTertiary
-                            )
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        dayList.forEachIndexed { idx, tx ->
-                            if (idx > 0) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 52.dp, top = 4.dp, bottom = 4.dp),
-                                    thickness = 0.5.dp,
-                                    color = luma.hairline
-                                )
-                            }
-                            TransactionRowItem(
-                                tx = tx,
-                                accountName = accountsMap[tx.accountId]?.name ?: "默认账户",
-                                timeLabel = timeFormat.format(Date(tx.timestamp)),
-                                privacyMask = state.prefs.privacyMask,
-                                onClick = { inspectingTx = tx }
+                                text = "重置",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.sapphire,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable { filterCriteria = LedgerFilterCriteria() }
                             )
                         }
                     }
                 }
             }
+
+            // 6. Empty State or Daily Grouped Glass Cards (Long-Press Multi-Select Supported)
+            if (groupedByDay.isEmpty()) {
+                item {
+                    LumaGlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = 22.dp
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.img_empty_ledger_1796430618036),
+                                contentDescription = "空账单插画",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(165.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Text(
+                                text = "当前周期账单轻如羽翼",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = luma.textPrimary
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "点上方速记模板 2 秒入账、点击下方「+ 记一笔」，或长按任意历史账单进入批量整理模式。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = luma.textSecondary
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                LumaPrimaryButton(
+                                    text = "一段话整理记账",
+                                    onClick = { onOpenQuickEntry(QuickEntryTab.AI_BATCH, null) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("empty_batch_ai_button")
+                                )
+                                LumaFrostedButton(
+                                    text = "模拟支付通知",
+                                    onClick = onSimulateAutoNotify,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("empty_sim_auto_button")
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                groupedByDay.forEach { (dayLabel, dayList) ->
+                    item(key = "day_$dayLabel") {
+                        val dayNetExp = dayList.sumOf { it.netExpenseCny }
+                        val dayInc = dayList.filter { it.type == "INCOME" }.sumOf { it.amountCny }
+                        LumaGlassCard(contentPadding = 14.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = dayLabel,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = luma.textSecondary
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (dayNetExp > 0) append("净支 ${formatMoney(dayNetExp, state.prefs.privacyMask)} ")
+                                        if (dayInc > 0) append("收 ${formatMoney(dayInc, state.prefs.privacyMask)}")
+                                    }.trim(),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = luma.textTertiary
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            dayList.forEachIndexed { idx, tx ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 52.dp, top = 4.dp, bottom = 4.dp),
+                                        thickness = 0.5.dp,
+                                        color = luma.hairline
+                                    )
+                                }
+                                val isSelected = tx.id in selectedTxIds
+                                TransactionRowItem(
+                                    tx = tx,
+                                    accountName = accountsMap[tx.accountId]?.name ?: "默认账户",
+                                    timeLabel = timeFormat.format(Date(tx.timestamp)),
+                                    privacyMask = state.prefs.privacyMask,
+                                    batchMode = batchMode,
+                                    isSelected = isSelected,
+                                    onClick = {
+                                        if (batchMode) {
+                                            selectedTxIds = if (isSelected) selectedTxIds - tx.id else selectedTxIds + tx.id
+                                        } else {
+                                            inspectingTx = tx
+                                        }
+                                    },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        if (!batchMode) {
+                                            batchMode = true
+                                            selectedTxIds = setOf(tx.id)
+                                        } else {
+                                            selectedTxIds = if (isSelected) selectedTxIds - tx.id else selectedTxIds + tx.id
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
+
+        // Batch Multi-Select Action Dock
+        BatchActionFloatingDock(
+            visible = batchMode,
+            selectedCount = selectedTxIds.size,
+            allSelected = filteredTransactions.isNotEmpty() && selectedTxIds.size >= filteredTransactions.size,
+            onToggleSelectAll = {
+                selectedTxIds = if (selectedTxIds.size >= filteredTransactions.size) {
+                    emptySet()
+                } else {
+                    filteredTransactions.map { it.id }.toSet()
+                }
+            },
+            onEditCategory = { showBulkCategoryDialog = true },
+            onMoveAccount = { showBulkMoveDialog = true },
+            onAddTag = { showBulkTagDialog = true },
+            onDeleteSelected = { confirmBulkDelete = true },
+            onExit = { batchMode = false },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 
-    // Transaction Detail / Edit / Delete / Settle Reimbursement Modal
+    // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal
     inspectingTx?.let { tx ->
         val cat = FinanceCatalog.findCategory(tx.categoryId)
         val accName = accountsMap[tx.accountId]?.name ?: "默认账户"
@@ -633,12 +845,33 @@ fun LedgerScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "金额：${formatMoney(tx.amountCny, state.prefs.privacyMask)}" +
-                            if (tx.currencyCode != "CNY") "（原币 ${tx.currencyCode} ${String.format(Locale.US, "%.2f", tx.originalAmount)}）" else "",
+                        text = when (tx.type) {
+                            "REFUND" -> "退款冲抵：+${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                            "EXPENSE" -> if (tx.refundedAmountCny > 0.0) {
+                                "原支出 ${formatMoney(tx.amountCny, state.prefs.privacyMask)} · 已退 ${formatMoney(tx.refundedAmountCny, state.prefs.privacyMask)} · 净支 ${formatMoney(tx.netExpenseCny, state.prefs.privacyMask)}"
+                            } else {
+                                "金额：${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                            }
+                            else -> "金额：${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                        } + if (tx.currencyCode != "CNY") "（原币 ${tx.currencyCode} ${String.format(Locale.US, "%.2f", tx.originalAmount)}）" else "",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text("分类：${cat.name} · 账户：$accName", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
                     Text("记录方式：${entrySourceLabel(tx.entrySource)}", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
+                    if (tx.parsedTags.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            tx.parsedTags.forEach { t ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(luma.champagne.copy(alpha = 0.14f))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("#$t", style = MaterialTheme.typography.labelSmall, color = luma.champagne)
+                                }
+                            }
+                        }
+                    }
                     if (isPendingReimburse) {
                         val pendingAmt = if (tx.splitAmount > 0) tx.splitAmount else tx.amountCny
                         Text(
@@ -650,7 +883,7 @@ fun LedgerScreen(
                 }
             },
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (isPendingReimburse) {
                         Button(
                             onClick = {
@@ -658,16 +891,24 @@ fun LedgerScreen(
                                 inspectingTx = null
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = luma.incomeGreen)
-                        ) {
-                            Text("一键核销回款")
+                        ) { Text("核销回款") }
+                    }
+                    if (tx.type == "EXPENSE" && tx.netExpenseCny > 0.0) {
+                        TextButton(onClick = {
+                            inspectingTx = null
+                            refundTargetTx = tx
+                        }) {
+                            Icon(LumaIcons.Undo, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("退款冲抵", color = luma.champagne)
                         }
                     }
                     TextButton(onClick = {
                         inspectingTx = null
                         onOpenQuickEntry(QuickEntryTab.MANUAL, tx)
                     }) {
-                        Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
+                        Icon(LumaIcons.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(3.dp))
                         Text("编辑")
                     }
                 }
@@ -681,10 +922,97 @@ fun LedgerScreen(
                     colors = ButtonDefaults.textButtonColors(contentColor = luma.expenseCoral)
                 ) {
                     Icon(LumaIcons.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(3.dp))
                     Text("删除")
                 }
             }
+        )
+    }
+
+    // Auxiliary Heavy-User Modals & Sheets
+    if (showMultiFilterSheet) {
+        MultiFilterBottomSheet(
+            criteria = filterCriteria,
+            accounts = state.accounts,
+            knownTags = state.allKnownTags,
+            onApply = { filterCriteria = it },
+            onDismiss = { showMultiFilterSheet = false }
+        )
+    }
+
+    if (showTemplateManager) {
+        QuickTemplateManagerSheet(
+            templates = state.quickTemplates,
+            accounts = state.accounts,
+            privacyMask = state.prefs.privacyMask,
+            onCreateTemplate = onSaveQuickTemplate,
+            onDeleteTemplate = onDeleteQuickTemplate,
+            onExecuteTemplate = onExecuteQuickTemplate,
+            onDismiss = { showTemplateManager = false }
+        )
+    }
+
+    refundTargetTx?.let { expTx ->
+        RefundOffsetDialog(
+            expenseTx = expTx,
+            accounts = state.accounts,
+            privacyMask = state.prefs.privacyMask,
+            onConfirmRefund = { amt, accId, noteStr -> onRefundOffset(expTx, amt, accId, noteStr) },
+            onDismiss = { refundTargetTx = null }
+        )
+    }
+
+    if (showBulkCategoryDialog) {
+        BulkCategoryDialog(
+            selectedCount = selectedTxIds.size,
+            onConfirm = { catId ->
+                onBulkUpdateCategory(selectedTxIds, catId)
+                batchMode = false
+            },
+            onDismiss = { showBulkCategoryDialog = false }
+        )
+    }
+
+    if (showBulkMoveDialog) {
+        BulkMoveAccountDialog(
+            selectedCount = selectedTxIds.size,
+            accounts = state.accounts,
+            onConfirm = { accId ->
+                onBulkMoveAccount(selectedTxIds, accId)
+                batchMode = false
+            },
+            onDismiss = { showBulkMoveDialog = false }
+        )
+    }
+
+    if (showBulkTagDialog) {
+        BulkTagDialog(
+            selectedCount = selectedTxIds.size,
+            knownTags = state.allKnownTags,
+            onConfirm = { tags ->
+                onBulkAddTags(selectedTxIds, tags)
+                batchMode = false
+            },
+            onDismiss = { showBulkTagDialog = false }
+        )
+    }
+
+    if (confirmBulkDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text("确认批量删除 ${selectedTxIds.size} 笔账单？") },
+            text = { Text("删除后将自动回滚所选账单对应的账户余额与关联退款冲抵状态，操作不可恢复。") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onBulkDeleteTransactions(selectedTxIds)
+                        confirmBulkDelete = false
+                        batchMode = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = luma.expenseCoral, contentColor = Color.White)
+                ) { Text("确认删除") }
+            },
+            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("取消") } }
         )
     }
 }
@@ -771,37 +1099,63 @@ private fun PendingAutoRecordBanner(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun TransactionRowItem(
     tx: TransactionEntity,
     accountName: String,
     timeLabel: String,
     privacyMask: Boolean,
-    onClick: () -> Unit
+    batchMode: Boolean,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
 ) {
     val luma = LocalLumaColors.current
     val cat = FinanceCatalog.findCategory(tx.categoryId)
     val isIncome = tx.type == "INCOME"
     val isTransfer = tx.type == "TRANSFER"
+    val isRefund = tx.type == "REFUND"
     val amountColor = when {
-        isIncome -> luma.incomeGreen
+        isIncome || isRefund -> luma.incomeGreen
         isTransfer -> luma.sapphire
         else -> luma.textPrimary
     }
     val sign = when {
-        isIncome -> "+"
+        isIncome || isRefund -> "+"
         isTransfer -> "⇄"
         else -> "-"
     }
+    val displayAmount = if (tx.type == "EXPENSE" && tx.refundedAmountCny > 0.0) tx.netExpenseCny else tx.amountCny
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .clickable { onClick() }
+            .background(if (isSelected) luma.champagne.copy(alpha = 0.12f) else Color.Transparent)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(vertical = 8.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (batchMode) {
+            Box(
+                modifier = Modifier
+                    .padding(end = 10.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) luma.champagne else luma.hairline)
+                    .border(1.dp, if (isSelected) luma.champagne else luma.textTertiary, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(Icons.Rounded.Check, contentDescription = "已选中", tint = Color.White, modifier = Modifier.size(14.dp))
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .size(42.dp)
@@ -819,35 +1173,15 @@ private fun TransactionRowItem(
                     style = MaterialTheme.typography.titleMedium,
                     color = luma.textPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-                if (tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA") {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(luma.warningAmber.copy(alpha = 0.16f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = if (tx.reimburseStatus == "PENDING_AA") "AA待收" else "待报销",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = luma.warningAmber,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
+                if (isRefund) {
+                    MiniBadge("退款冲抵", luma.incomeGreen)
+                } else if (tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA") {
+                    MiniBadge(if (tx.reimburseStatus == "PENDING_AA") "AA待收" else "待报销", luma.warningAmber)
                 } else if (tx.reimburseStatus == "REIMBURSED" || tx.reimburseStatus == "AA_SETTLED") {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(luma.incomeGreen.copy(alpha = 0.15f))
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = "已核销",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = luma.incomeGreen
-                        )
-                    }
+                    MiniBadge("已核销", luma.incomeGreen)
                 }
             }
             Spacer(Modifier.height(2.dp))
@@ -859,15 +1193,35 @@ private fun TransactionRowItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (tx.refundedAmountCny > 0.0 || tx.parsedTags.isNotEmpty()) {
+                Spacer(Modifier.height(4.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (tx.refundedAmountCny > 0.0) {
+                        MiniBadge("已退 ${formatMoney(tx.refundedAmountCny, privacyMask)}", luma.incomeGreen)
+                    }
+                    tx.parsedTags.take(3).forEach { tag ->
+                        MiniBadge("#$tag", luma.champagne)
+                    }
+                }
+            }
         }
         Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
-                text = "$sign${formatMoney(tx.amountCny, privacyMask)}",
+                text = "$sign${formatMoney(displayAmount, privacyMask)}",
                 style = LumaMoneySmallStyle,
                 color = amountColor
             )
-            if (tx.currencyCode != "CNY") {
+            if (tx.type == "EXPENSE" && tx.refundedAmountCny > 0.0) {
+                Text(
+                    text = "原 ${formatMoney(tx.amountCny, privacyMask)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textTertiary
+                )
+            } else if (tx.currencyCode != "CNY") {
                 val cur = FinanceCatalog.findCurrency(tx.currencyCode)
                 Text(
                     text = "${cur.symbol}${String.format(Locale.US, "%.1f", tx.originalAmount)} ${cur.code}",
@@ -876,6 +1230,23 @@ private fun TransactionRowItem(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun MiniBadge(label: String, color: Color) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.14f))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }
 
@@ -888,5 +1259,7 @@ private fun entrySourceLabel(source: String): String = when (source) {
     "AI_BATCH" -> "批量整理"
     "RECURRING" -> "周期自动"
     "REIMBURSE_SETTLE" -> "报销核销"
+    "TEMPLATE" -> "模板速记"
+    "REFUND_OFFSET" -> "退款冲抵"
     else -> "手动记账"
 }

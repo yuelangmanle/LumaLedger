@@ -45,7 +45,7 @@
         "ledgerId": { "type": "integer", "description": "Associated ledger ID" },
         "accountId": { "type": "integer", "description": "Associated account ID" },
         "targetAccountId": { "type": "integer", "description": "Optional target account for transfers" },
-        "type": { "type": "string", "enum": ["EXPENSE", "INCOME", "TRANSFER"] },
+        "type": { "type": "string", "enum": ["EXPENSE", "INCOME", "TRANSFER", "REFUND"] },
         "amountCny": { "type": "number", "description": "Converted CNY amount" },
         "originalAmount": { "type": "number", "description": "Original currency amount" },
         "currencyCode": { "type": "string", "enum": ["CNY", "USD", "JPY", "EUR", "HKD", "GBP"] },
@@ -56,6 +56,9 @@
         "entrySource": { "type": "string", "description": "Record source tag" },
         "reimburseStatus": { "type": "string", "enum": ["NONE", "PENDING_REIMBURSE", "REIMBURSED", "PENDING_AA", "AA_SETTLED"] },
         "splitAmount": { "type": "number", "description": "Pending collectible split/reimbursement amount" },
+        "tagsCsv": { "type": "string", "description": "Comma-separated tags without # prefix" },
+        "refundTargetTxId": { "type": "integer", "description": "Optional linked original expense local ID for REFUND" },
+        "refundedAmountCny": { "type": "number", "description": "Total CNY refunded against an EXPENSE" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
       },
@@ -90,10 +93,33 @@
         "monthKey": { "type": "string", "description": "YYYY-MM month key" },
         "categoryId": { "type": "string", "description": "Category ID or ALL" },
         "limitAmount": { "type": "number", "description": "Monthly budget limit (> 0)" },
+        "rolloverEnabled": { "type": "boolean", "description": "Whether unspent surplus/deficit carries into next cycle" },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
       },
       "required": ["userId", "localId", "ledgerId", "monthKey", "categoryId", "limitAmount", "createdAt", "updatedAt"]
+    },
+    "CloudQuickTemplate": {
+      "title": "CloudQuickTemplate",
+      "description": "User-owned 1-tap quick bookkeeping template synced to Firestore.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "localId": { "type": "integer", "description": "Room local primary key" },
+        "title": { "type": "string", "description": "Template name (1-32 chars)" },
+        "ledgerId": { "type": "integer", "description": "Ledger ID" },
+        "accountId": { "type": "integer", "description": "Account ID" },
+        "type": { "type": "string", "enum": ["EXPENSE", "INCOME"] },
+        "amount": { "type": "number", "description": "Template amount (> 0)" },
+        "currencyCode": { "type": "string", "enum": ["CNY", "USD", "JPY", "EUR", "HKD", "GBP"] },
+        "categoryId": { "type": "string", "description": "Category ID" },
+        "tagsCsv": { "type": "string", "description": "Comma-separated tags" },
+        "note": { "type": "string", "description": "Template note (0-120 chars)" },
+        "useCount": { "type": "integer", "description": "Usage counter (>= 0)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "localId", "title", "ledgerId", "accountId", "type", "amount", "currencyCode", "categoryId", "tagsCsv", "note", "useCount", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -116,6 +142,10 @@
     "/users/{userId}/budgets/{budgetId}": {
       "schema": { "$ref": "#/entities/CloudBudget" },
       "description": "Per-user monthly budget caps"
+    },
+    "/users/{userId}/quickTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/CloudQuickTemplate" },
+      "description": "Per-user one-tap bookkeeping templates"
     }
   }
 }

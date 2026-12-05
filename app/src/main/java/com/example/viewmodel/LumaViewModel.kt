@@ -34,12 +34,20 @@ import com.example.data.FinanceCatalog
 import com.example.data.FinanceRepository
 import com.example.data.LedgerEntity
 import com.example.data.LocalSecureStore
+import com.example.data.MoneyMath
 import com.example.data.PendingAutoRecordEntity
+import com.example.data.QuickTemplateEntity
 import com.example.data.RecurringRuleEntity
 import com.example.data.SavingsChallengeEntity
 import com.example.data.SavingsGoalEntity
 import com.example.data.TransactionEntity
 import com.example.data.UserPreferencesState
+import com.example.data.normalizeTagsCsv
+import com.example.data.normalizeTagsList
+import com.example.domain.BillingCycleEngine
+import com.example.domain.BillingCycleRange
+import com.example.domain.BudgetRolloverEngine
+import com.example.domain.DailyBudgetAllowance
 import com.example.update.AppUpdateChecker
 import com.example.update.ReleaseInfo
 import com.example.update.UpdateCheckResult
@@ -80,7 +88,9 @@ enum class QuickEntryTab(val title: String) {
 data class ToastBanner(
     val id: String = UUID.randomUUID().toString(),
     val message: String,
-    val isWarning: Boolean = false
+    val isWarning: Boolean = false,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null
 )
 
 data class FinanceDashboardState(
@@ -95,44 +105,41 @@ data class FinanceDashboardState(
     val savingsGoals: List<SavingsGoalEntity> = emptyList(),
     val savingsChallenges: List<SavingsChallengeEntity> = emptyList(),
     val pendingAutoRecords: List<PendingAutoRecordEntity> = emptyList(),
+    val quickTemplates: List<QuickTemplateEntity> = emptyList(),
     val prefs: UserPreferencesState = UserPreferencesState()
 ) {
     val selectedLedger: LedgerEntity?
         get() = ledgers.firstOrNull { it.id == selectedLedgerId } ?: ledgers.firstOrNull()
 
+    val activeCycle: BillingCycleRange
+        get() = BillingCycleEngine.cycleFor(selectedYear, selectedMonth, prefs.paydayStartDay)
+
     val monthKey: String
-        get() = String.format(Locale.US, "%04d-%02d", selectedYear, selectedMonth)
+        get() = activeCycle.cycleKey
+
+    val cycleTransactions: List<TransactionEntity>
+        get() {
+            val targetLedgerId = selectedLedger?.id ?: return emptyList()
+            return BillingCycleEngine.filterTransactionsInCycle(allTransactions, targetLedgerId, activeCycle)
+        }
 
     val monthTransactions: List<TransactionEntity>
-        get() {
-            val cal = Calendar.getInstance()
-            val targetLedgerId = selectedLedger?.id ?: return emptyList()
-            return allTransactions.filter { tx ->
-                cal.timeInMillis = tx.timestamp
-                tx.ledgerId == targetLedgerId &&
-                    cal.get(Calendar.YEAR) == selectedYear &&
-                    (cal.get(Calendar.MONTH) + 1) == selectedMonth
-            }
-        }
+        get() = cycleTransactions
 
     val yearTransactions: List<TransactionEntity>
         get() {
-            val cal = Calendar.getInstance()
             val targetLedgerId = selectedLedger?.id ?: return emptyList()
-            return allTransactions.filter { tx ->
-                cal.timeInMillis = tx.timestamp
-                tx.ledgerId == targetLedgerId && cal.get(Calendar.YEAR) == selectedYear
-            }
+            return BillingCycleEngine.filterTransactionsInYear(allTransactions, targetLedgerId, selectedYear)
         }
 
     val monthlyExpense: Double
-        get() = monthTransactions.filter { it.type == "EXPENSE" }.sumOf { it.amountCny }
+        get() = MoneyMath.roundCents(cycleTransactions.sumOf { it.netExpenseCny })
 
     val monthlyIncome: Double
-        get() = monthTransactions.filter { it.type == "INCOME" }.sumOf { it.amountCny }
+        get() = MoneyMath.roundCents(cycleTransactions.filter { it.type == "INCOME" }.sumOf { it.amountCny })
 
     val monthlyBalance: Double
-        get() = monthlyIncome - monthlyExpense
+        get() = MoneyMath.roundCents(monthlyIncome - monthlyExpense)
 
     val pendingReimburseTotal: Double
         get() = allTransactions
@@ -148,16 +155,38 @@ data class FinanceDashboardState(
     val netWorth: Double
         get() = totalAssets - totalLiabilities
 
+    val dailyAllowance: DailyBudgetAllowance?
+        get() {
+            val targetLedgerId = selectedLedger?.id ?: return null
+            return BudgetRolloverEngine.calculateDailyAllowance(
+                allTransactions = allTransactions,
+                budgets = budgets,
+                ledgerId = targetLedgerId,
+                currentCycle = activeCycle,
+                globalRolloverEnabled = prefs.budgetRolloverEnabled
+            )
+        }
+
     val overallMonthlyBudget: Double?
         get() {
             val targetLedgerId = selectedLedger?.id ?: return null
-            return budgets.firstOrNull {
+            return dailyAllowance?.effectiveBudget ?: budgets.firstOrNull {
                 it.ledgerId == targetLedgerId && it.monthKey == monthKey && it.categoryId == "ALL"
             }?.limitAmount
         }
 
+    val allKnownTags: List<String>
+        get() {
+            val defaults = listOf("出差", "报销", "装修", "通勤", "周末", "固定开支", "聚餐")
+            val fromTx = allTransactions.flatMap { it.parsedTags }
+            val fromTemplates = quickTemplates.flatMap { normalizeTagsList(it.tagsCsv) }
+            return (fromTx + fromTemplates + defaults).distinct()
+        }
+
     fun spentForCategoryInMonth(categoryId: String): Double =
-        monthTransactions.filter { it.type == "EXPENSE" && it.categoryId == categoryId }.sumOf { it.amountCny }
+        MoneyMath.roundCents(
+            cycleTransactions.filter { it.type == "EXPENSE" && it.categoryId == categoryId }.sumOf { it.netExpenseCny }
+        )
 
     fun activeProfileFor(scenario: AiScenario): ApiProfile {
         val id = prefs.routing.profileIdFor(scenario)
@@ -251,9 +280,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         financeRepo.savingsGoals,
         financeRepo.savingsChallenges,
         financeRepo.pendingAutoRecords,
+        financeRepo.quickTemplates,
         financeRepo.preferences
-    ) { goals, challenges, pending, prefs ->
-        ExtraBundle(goals, challenges, pending, prefs)
+    ) { goals, challenges, pending, templates, prefs ->
+        ExtraBundle(goals, challenges, pending, templates, prefs)
     }
 
     val dashboard: StateFlow<FinanceDashboardState> = combine(
@@ -276,6 +306,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             savingsGoals = extra.goals,
             savingsChallenges = extra.challenges,
             pendingAutoRecords = extra.pending,
+            quickTemplates = extra.templates,
             prefs = extra.prefs
         )
     }.stateIn(
@@ -292,6 +323,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 showToast("已自动执行 $executed 笔到期周期固定账单")
             }
             val prefs = secureStore.getPreferencesOnce()
+            _selectedYearMonth.value = BillingCycleEngine.currentCycleAnchor(
+                System.currentTimeMillis(),
+                prefs.paydayStartDay
+            )
             if (prefs.localModelPath.isNotBlank()) {
                 aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, prefs.localModelUseGpu)
             }
@@ -308,13 +343,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun shiftMonth(delta: Int) {
         val (y, m) = _selectedYearMonth.value
-        val cal = Calendar.getInstance().apply {
-            set(Calendar.YEAR, y)
-            set(Calendar.MONTH, m - 1)
-            set(Calendar.DAY_OF_MONTH, 1)
-            add(Calendar.MONTH, delta)
-        }
-        _selectedYearMonth.value = cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1)
+        _selectedYearMonth.value = BillingCycleEngine.shiftAnchor(y, m, delta)
     }
 
     fun openQuickEntry(tab: QuickEntryTab = QuickEntryTab.MANUAL, editTx: TransactionEntity? = null) {
@@ -392,8 +421,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun showToast(message: String, isWarning: Boolean = false) {
-        _toast.value = ToastBanner(message = message, isWarning = isWarning)
+    fun showToast(
+        message: String,
+        isWarning: Boolean = false,
+        actionLabel: String? = null,
+        onAction: (() -> Unit)? = null
+    ) {
+        _toast.value = ToastBanner(
+            message = message,
+            isWarning = isWarning,
+            actionLabel = actionLabel,
+            onAction = onAction
+        )
     }
 
     fun clearToast() {
@@ -411,15 +450,20 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 financeRepo.updateTransaction(originalIfEditing, tx)
                 showToast("已更新账单并同步账户余额")
             } else {
-                val (streak, newBadges) = financeRepo.addTransaction(tx)
-                checkBudgetAlertAfterExpense(tx)
+                val (inserted, streakPair) = financeRepo.addTransaction(tx)
+                val (streak, newBadges) = streakPair
+                checkBudgetAlertAfterExpense(inserted)
                 val badgeMsg = newBadges.firstOrNull()?.let { id ->
                     FinanceCatalog.badges.firstOrNull { it.id == id }?.title
                 }
                 if (badgeMsg != null) {
                     showToast("记账成功 · 解锁新勋章「$badgeMsg」")
                 } else {
-                    showToast("已入账 · 连续打卡第 $streak 天")
+                    showToast(
+                        message = "已入账 · 连续打卡第 $streak 天",
+                        actionLabel = "撤回",
+                        onAction = { deleteTransaction(inserted, silent = true) }
+                    )
                 }
             }
             closeQuickEntry()
@@ -467,10 +511,127 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun deleteTransaction(tx: TransactionEntity) {
+    fun deleteTransaction(tx: TransactionEntity, silent: Boolean = false) {
         viewModelScope.launch {
             financeRepo.deleteTransaction(tx)
-            showToast("已删除账单并回滚账户余额")
+            showToast(if (silent) "已撤回该笔记录并回滚账户余额" else "已删除账单并回滚账户余额")
+        }
+    }
+
+    fun recordRefundOffset(
+        originalExpense: TransactionEntity,
+        refundAmount: Double,
+        receiveAccountId: Long,
+        note: String = ""
+    ) {
+        if (refundAmount <= 0.0) {
+            showToast("退款金额必须大于 0", isWarning = true)
+            return
+        }
+        viewModelScope.launch {
+            val created = financeRepo.recordRefundOffset(
+                originalExpenseId = originalExpense.id,
+                refundAmountCny = refundAmount,
+                receiveAccountId = receiveAccountId,
+                note = note
+            )
+            if (created != null) {
+                showToast(
+                    message = "已冲抵原支出 ¥${String.format(Locale.US, "%.2f", created.amountCny)}（不虚增收支）",
+                    actionLabel = "撤回",
+                    onAction = { deleteTransaction(created, silent = true) }
+                )
+            } else {
+                showToast("可冲抵金额不足或账单类型不支持退款冲抵", isWarning = true)
+            }
+        }
+    }
+
+    // --- Quick Templates (2-Second One-Tap Recording) ---
+    fun executeQuickTemplate(template: QuickTemplateEntity) {
+        viewModelScope.launch {
+            val state = dashboard.value
+            val ledgerId = state.selectedLedger?.id ?: template.ledgerId
+            val result = financeRepo.executeQuickTemplate(template, ledgerId)
+            if (result != null) {
+                val (createdTx, _) = result
+                showToast(
+                    message = "极速入账「${template.title}」¥${String.format(Locale.US, "%.2f", createdTx.amountCny)}",
+                    actionLabel = "撤回",
+                    onAction = { deleteTransaction(createdTx, silent = true) }
+                )
+            }
+        }
+    }
+
+    fun saveQuickTemplate(
+        title: String,
+        type: String,
+        amount: Double,
+        currencyCode: String,
+        categoryId: String,
+        accountId: Long,
+        tagsCsv: String,
+        note: String
+    ) {
+        if (amount <= 0.0) return
+        viewModelScope.launch {
+            val state = dashboard.value
+            financeRepo.addQuickTemplate(
+                QuickTemplateEntity(
+                    title = title.ifBlank { FinanceCatalog.findCategory(categoryId).name },
+                    ledgerId = state.selectedLedger?.id ?: 1L,
+                    accountId = accountId,
+                    type = type,
+                    amount = amount,
+                    currencyCode = currencyCode,
+                    categoryId = categoryId,
+                    tagsCsv = normalizeTagsCsv(tagsCsv),
+                    note = note
+                )
+            )
+            showToast("已保存常用速记模板「${title.ifBlank { FinanceCatalog.findCategory(categoryId).name }}」")
+        }
+    }
+
+    fun deleteQuickTemplate(template: QuickTemplateEntity) {
+        viewModelScope.launch {
+            financeRepo.deleteQuickTemplate(template)
+            showToast("已删除速记模板「${template.title}」")
+        }
+    }
+
+    // --- Heavy-User Batch Operations ---
+    fun bulkUpdateCategory(txIds: Set<Long>, categoryId: String) {
+        if (txIds.isEmpty()) return
+        viewModelScope.launch {
+            val updated = financeRepo.bulkUpdateCategory(txIds.toList(), categoryId)
+            showToast("已批量修改 $updated 笔账单分类为「${FinanceCatalog.findCategory(categoryId).name}」")
+        }
+    }
+
+    fun bulkMoveAccount(txIds: Set<Long>, accountId: Long) {
+        if (txIds.isEmpty()) return
+        viewModelScope.launch {
+            val accName = dashboard.value.accounts.firstOrNull { it.id == accountId }?.name ?: "目标账户"
+            val updated = financeRepo.bulkMoveAccount(txIds.toList(), accountId)
+            showToast("已批量迁移 $updated 笔账单至「$accName」并重算余额")
+        }
+    }
+
+    fun bulkAddTags(txIds: Set<Long>, tags: List<String>) {
+        if (txIds.isEmpty() || tags.isEmpty()) return
+        viewModelScope.launch {
+            val updated = financeRepo.bulkAddTags(txIds.toList(), tags)
+            showToast("已为 $updated 笔账单添加标签 ${tags.joinToString(" ") { "#$it" }}")
+        }
+    }
+
+    fun bulkDeleteTransactions(txIds: Set<Long>) {
+        if (txIds.isEmpty()) return
+        viewModelScope.launch {
+            val deleted = financeRepo.bulkDeleteTransactions(txIds.toList())
+            showToast("已批量删除 $deleted 笔账单并回滚账户余额")
         }
     }
 
@@ -583,7 +744,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveBudget(categoryId: String, limitAmount: Double) {
+    fun saveBudget(categoryId: String, limitAmount: Double, rolloverEnabled: Boolean = false) {
         if (limitAmount <= 0.0) return
         viewModelScope.launch {
             val state = dashboard.value
@@ -591,10 +752,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 ledgerId = state.selectedLedger?.id ?: 1L,
                 monthKey = state.monthKey,
                 categoryId = categoryId,
-                limitAmount = limitAmount
+                limitAmount = limitAmount,
+                rolloverEnabled = rolloverEnabled
             )
             if (unlocked) showToast("预算已设定 · 解锁勋章「预算守门员」")
-            else showToast("月度预算已更新")
+            else showToast("周期预算已更新")
         }
     }
 
@@ -719,6 +881,16 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun setAutoListenSources(wechat: Boolean, alipay: Boolean, bank: Boolean) = viewModelScope.launch {
         secureStore.setAutoListenSources(wechat, alipay, bank)
     }
+    fun setPaydayStartDay(day: Int) = viewModelScope.launch {
+        val safeDay = day.coerceIn(1, 28)
+        secureStore.setPaydayStartDay(safeDay)
+        _selectedYearMonth.value = BillingCycleEngine.currentCycleAnchor(System.currentTimeMillis(), safeDay)
+        showToast(if (safeDay == 1) "已恢复自然月周期（每月 1 日起算）" else "已将发薪日周期设为每月 ${safeDay} 日起算")
+    }
+    fun setBudgetRolloverEnabled(enabled: Boolean) = viewModelScope.launch {
+        secureStore.setBudgetRolloverEnabled(enabled)
+        showToast(if (enabled) "已开启跨周期预算结转（上周期余缺自动结入）" else "已关闭预算结转")
+    }
 
     // --- GitHub Releases Live Update Checker & One-Tap Download ---
     fun checkForAppUpdate(repoSlugOverride: String? = null) {
@@ -780,11 +952,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 accounts = state.accounts,
                 transactions = state.allTransactions,
                 goals = state.savingsGoals,
-                budgets = state.budgets
+                budgets = state.budgets,
+                quickTemplates = state.quickTemplates
             )
             _isCloudSyncing.value = false
             result.onSuccess { summary ->
-                showToast("云端备份完成 · ${summary.transactionsSynced} 笔账单与 ${summary.accountsSynced} 个账户已同步")
+                showToast("云端备份完成 · ${summary.transactionsSynced} 笔账单与 ${summary.templatesSynced} 个模板已同步")
             }.onFailure { err ->
                 showToast("云端同步失败：${err.localizedMessage ?: "请先登录 Google 账号"}", isWarning = true)
             }
@@ -1096,10 +1269,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun buildLedgerSummaryContext(state: FinanceDashboardState): String {
         val ledgerName = state.selectedLedger?.name ?: "日常账本"
-        val topCats = state.monthTransactions
+        val topCats = state.cycleTransactions
             .filter { it.type == "EXPENSE" }
             .groupBy { it.categoryId }
-            .mapValues { (_, list) -> list.sumOf { it.amountCny } }
+            .mapValues { (_, list) -> list.sumOf { it.netExpenseCny } }
             .entries.sortedByDescending { it.value }
             .take(5)
             .joinToString("；") { (catId, sum) ->
@@ -1108,10 +1281,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val goalsText = state.savingsGoals.take(3).joinToString("；") { g ->
             "${g.title}(${String.format(Locale.US, "%.0f", g.currentAmount)}/${String.format(Locale.US, "%.0f", g.targetAmount)})"
         }.ifBlank { "暂无心愿罐" }
+        val dailyTip = state.dailyAllowance?.let { d ->
+            "- 剩余预算日均可用：¥${String.format(Locale.US, "%.2f", d.dailyAllowance)}/天（剩 ${d.remainingDays} 天）"
+        }.orEmpty()
 
         return """
-            - 当前账本：$ledgerName（${state.monthKey}）
-            - 本月支出：¥${String.format(Locale.US, "%.2f", state.monthlyExpense)}，本月收入：¥${String.format(Locale.US, "%.2f", state.monthlyIncome)}，月结余：¥${String.format(Locale.US, "%.2f", state.monthlyBalance)}
+            - 当前账本：$ledgerName（${state.activeCycle.displayTitle}）
+            - 本周期净支出：¥${String.format(Locale.US, "%.2f", state.monthlyExpense)}，收入：¥${String.format(Locale.US, "%.2f", state.monthlyIncome)}，结余：¥${String.format(Locale.US, "%.2f", state.monthlyBalance)}
+            $dailyTip
             - 账户净资产：¥${String.format(Locale.US, "%.2f", state.netWorth)}（总资产 ¥${String.format(Locale.US, "%.2f", state.totalAssets)}，负债 ¥${String.format(Locale.US, "%.2f", state.totalLiabilities)}）
             - 待报销/AA待收：¥${String.format(Locale.US, "%.2f", state.pendingReimburseTotal)}
             - Top 支出分类：$topCats
@@ -1136,6 +1313,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         val goals: List<SavingsGoalEntity>,
         val challenges: List<SavingsChallengeEntity>,
         val pending: List<PendingAutoRecordEntity>,
+        val templates: List<QuickTemplateEntity>,
         val prefs: UserPreferencesState
     )
 }

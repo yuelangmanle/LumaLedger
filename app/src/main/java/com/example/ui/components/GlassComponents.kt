@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,7 +54,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,14 +71,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.MainTab
@@ -81,6 +90,8 @@ import com.example.viewmodel.ToastBanner
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 fun formatMoney(
@@ -94,10 +105,6 @@ fun formatMoney(
 
 /**
  * Quiet-Luxury Studio Optical Backdrop.
- *
- * Renders an architectural Warm Porcelain / Brushed Obsidian base layered with a
- * hardware-blurred ([lumaBackdropBlur]) champagne & mineral-slate ambient light plane
- * so translucent frosted glass cards visibly refract soft depth — with zero neon AI clutter.
  */
 @Composable
 fun LumaAmbientBackdrop(
@@ -110,8 +117,6 @@ fun LumaAmbientBackdrop(
             .fillMaxSize()
             .background(luma.canvasBackground)
     ) {
-        // Soft radial-gradient optical ambient plane behind frosted surfaces
-        // (Avoids redundant full-screen 72dp RenderEffect convolution that stalls software emulators)
         Canvas(
             modifier = Modifier.fillMaxSize()
         ) {
@@ -165,7 +170,6 @@ fun LumaAmbientBackdrop(
 
 /**
  * Unified Apple Editorial Screen Header used across ALL 5 main tabs.
- * Enforces consistent eyebrow metadata, display title, spacing, and trailing controls.
  */
 @Composable
 fun LumaScreenHeader(
@@ -221,7 +225,7 @@ fun LumaScreenHeader(
 }
 
 /**
- * Unified Monochrome Ink Primary Action Pill (consistent across every screen & modal).
+ * Unified Monochrome Ink Primary Action Pill.
  */
 @Composable
 fun LumaPrimaryButton(
@@ -274,7 +278,7 @@ fun LumaPrimaryButton(
 }
 
 /**
- * Unified Frosted Glass Secondary Action Pill.
+ * Unified Liquid Frosted Glass Secondary Action Pill.
  */
 @Composable
 fun LumaFrostedButton(
@@ -293,8 +297,13 @@ fun LumaFrostedButton(
     Row(
         modifier = modifier
             .lumaTactilePress(interactionSource, pressedScale = 0.97f)
+            .lumaLiquidGlass(
+                shape = shape,
+                elevation = 3.dp,
+                tintAlpha = if (luma.isDark) 0.72f else 0.78f,
+                borderWidth = 0.75.dp
+            )
             .height(48.dp)
-            .lumaFrostedGlass(shape = shape, elevation = 2.dp, tintAlpha = if (luma.isDark) 0.72f else 0.78f)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -372,7 +381,6 @@ fun LumaGlassCard(
 
 /**
  * Matte Obsidian Architectural Hero Card (Private-Bank Black Card Aesthetic).
- * Subtle brushed sheen + champagne specular rim + thin accent vignette.
  */
 @Composable
 fun LumaAuroraHeroCard(
@@ -417,7 +425,7 @@ fun LumaAuroraHeroCard(
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentPrimary.copy(alpha = 0.20f), Color.Transparent),
+                        colors = listOf(accentPrimary.copy(alpha = 0.22f), Color.Transparent),
                         center = Offset(size.width * 0.92f, size.height * 0.08f),
                         radius = size.width * 0.56f
                     ),
@@ -473,7 +481,7 @@ fun RollingMoneyText(
 }
 
 /**
- * Frosted glass segmented control with spring-gliding capsule indicator.
+ * Apple iOS 26 Liquid Glass Segmented Control supporting BOTH tap AND horizontal finger slide!
  */
 @Composable
 fun LumaSegmentedControl(
@@ -484,60 +492,127 @@ fun LumaSegmentedControl(
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(15.dp)
+    val density = LocalDensity.current
+    val shape = RoundedCornerShape(16.dp)
+    val count = items.size.coerceAtLeast(1)
+
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPos by remember(selectedIndex, count) { mutableFloatStateOf(selectedIndex.toFloat()) }
+    var lastHapticIdx by remember(selectedIndex) { mutableIntStateOf(selectedIndex) }
+
+    val targetPos = if (isDragging) dragPos else selectedIndex.toFloat()
+    val animatedPos by animateFloatAsState(
+        targetValue = targetPos.coerceIn(0f, (count - 1).toFloat()),
+        animationSpec = if (isDragging) {
+            spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessHigh)
+        } else {
+            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+        },
+        label = "seg_liquid_pos"
+    )
+    val lensStretch by animateFloatAsState(
+        targetValue = if (isDragging) 1.07f else 1f,
+        animationSpec = spring(dampingRatio = 0.70f, stiffness = Spring.StiffnessMedium),
+        label = "seg_stretch"
+    )
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
-            .clip(shape)
-            .background(if (luma.isDark) Color(0xB81E1E24) else Color(0xBFE7E3DB))
-            .border(0.6.dp, luma.glassBorderSubtle, shape)
+            .lumaLiquidGlass(
+                shape = shape,
+                elevation = 2.dp,
+                tintAlpha = if (luma.isDark) 0.58f else 0.52f,
+                borderWidth = 0.65.dp,
+                highlightBias = if (count > 1) animatedPos / (count - 1) else 0.5f
+            )
             .padding(3.dp)
     ) {
-        val count = items.size.coerceAtLeast(1)
+        val segmentWidthPx = with(density) { (maxWidth / count).toPx().coerceAtLeast(1f) }
         val segmentWidth = maxWidth / count
-        val offsetX by animateDpAsState(
-            targetValue = segmentWidth * selectedIndex.coerceIn(0, count - 1),
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-            label = "segment_slide"
-        )
+
+        // Drag-to-slide across the track
         Box(
             modifier = Modifier
-                .offset(x = offsetX)
-                .width(segmentWidth)
-                .fillMaxHeight()
-                .lumaFrostedGlass(
-                    shape = RoundedCornerShape(12.dp),
-                    elevation = 2.dp,
-                    tintAlpha = if (luma.isDark) 0.92f else 0.96f,
-                    borderWidth = 0.6.dp,
-                    elevated = true
-                )
-        )
-        Row(modifier = Modifier.fillMaxSize()) {
-            items.forEachIndexed { idx, label ->
-                val active = idx == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable {
-                            if (!active) {
+                .fillMaxSize()
+                .pointerInput(count) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            isDragging = true
+                            val idxPos = (offset.x / segmentWidthPx - 0.5f).coerceIn(0f, (count - 1).toFloat())
+                            dragPos = idxPos
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            val nextPos = (dragPos + dragAmount / segmentWidthPx).coerceIn(0f, (count - 1).toFloat())
+                            dragPos = nextPos
+                            val nearest = nextPos.roundToInt().coerceIn(0, count - 1)
+                            if (nearest != lastHapticIdx) {
+                                lastHapticIdx = nearest
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSelect(idx)
+                                onSelect(nearest)
                             }
                         },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (active) luma.textPrimary else luma.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        onDragEnd = {
+                            isDragging = false
+                            val finalIdx = dragPos.roundToInt().coerceIn(0, count - 1)
+                            if (finalIdx != selectedIndex) onSelect(finalIdx)
+                        },
+                        onDragCancel = { isDragging = false }
                     )
+                }
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((animatedPos * segmentWidthPx).roundToInt(), 0) }
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .lumaLiquidGlass(
+                        shape = RoundedCornerShape(13.dp),
+                        elevation = 4.dp,
+                        tintAlpha = if (luma.isDark) 0.52f else 0.92f,
+                        borderWidth = 0.8.dp,
+                        stretchX = lensStretch,
+                        stretchY = if (isDragging) 1.03f else 1f,
+                        highlightBias = if (count > 1) animatedPos / (count - 1) else 0.5f,
+                        isActiveLens = true
+                    )
+            )
+            Row(modifier = Modifier.fillMaxSize()) {
+                items.forEachIndexed { idx, label ->
+                    val proximity = (1f - abs(animatedPos - idx)).coerceIn(0f, 1f)
+                    val active = idx == selectedIndex
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(13.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (!active) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelect(idx)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (proximity > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
+                            color = if (proximity > 0.5f) luma.textPrimary else luma.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.graphicsLayer {
+                                val s = 0.98f + 0.04f * proximity
+                                scaleX = s
+                                scaleY = s
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -545,8 +620,7 @@ fun LumaSegmentedControl(
 }
 
 /**
- * Monochrome Sculpted Quick-Add Capsule with specular champagne rim & tactile press.
- * Tap -> Quick Entry Sheet; Long-press -> Instant Clipboard / Smart Batch Parse.
+ * Monochrome Sculpted Liquid Glass Quick-Add Capsule.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -566,18 +640,32 @@ fun LumaQuickAddOrb(
             .lumaTactilePress(interactionSource, pressedScale = 0.94f)
             .height(48.dp)
             .shadow(
-                elevation = 12.dp,
+                elevation = 14.dp,
                 shape = shape,
-                ambientColor = Color(0x30000000),
-                spotColor = Color(0x30000000)
+                ambientColor = Color(0x36000000),
+                spotColor = Color(0x36000000)
             )
             .clip(shape)
             .background(luma.fabContainer)
+            .drawBehind {
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = if (luma.isDark) 0.48f else 0.28f),
+                            Color.Transparent
+                        )
+                    ),
+                    start = Offset(size.width * 0.16f, 1.5f),
+                    end = Offset(size.width * 0.84f, 1.5f),
+                    strokeWidth = 2f
+                )
+            }
             .border(
-                width = 0.85.dp,
+                width = 0.9.dp,
                 brush = Brush.verticalGradient(
-                    if (luma.isDark) listOf(Color(0x50FFFFFF), Color(0x18FFFFFF))
-                    else listOf(Color(0x55D4B98C), Color(0x18FFFFFF))
+                    if (luma.isDark) listOf(Color(0x66FFFFFF), Color(0x18FFFFFF))
+                    else listOf(Color(0x70D4B98C), Color(0x22FFFFFF))
                 ),
                 shape = shape
             )
@@ -613,19 +701,51 @@ fun LumaQuickAddOrb(
 }
 
 /**
- * Elevated iOS Frosted Glass 5-Tab Floating Dock with spring-gliding indicator and haptics.
+ * Apple iOS 26 Liquid Glass 5-Tab Floating Dock ("液态玻璃导航栏"):
+ * - Synchronized 1:1 with HorizontalPager fractional scroll [dockPosition]
+ * - Supports direct horizontal finger scrubbing right over the dock bar
+ * - Refracting optical glass lens capsule stretches fluidly with velocity, lifts slightly,
+ *   magnifies hovered icons/labels smoothly, and triggers micro-haptics at tab crossings.
  */
 @Composable
 fun LumaFloatingDock(
     selectedTab: MainTab,
+    dockPosition: Float,
+    onScrubPosition: (Float) -> Unit,
     onSelectTab: (MainTab) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDragStateChanged: (Boolean) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val tabs = MainTab.entries
-    val selectedIdx = tabs.indexOf(selectedTab).coerceAtLeast(0)
-    val dockShape = RoundedCornerShape(28.dp)
+    val maxIdx = (tabs.size - 1).coerceAtLeast(1)
+    val dockShape = RoundedCornerShape(30.dp)
+
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPos by remember { mutableFloatStateOf(dockPosition) }
+    var scrubVelocityStretch by remember { mutableFloatStateOf(0f) }
+    var lastHapticTabIdx by remember { mutableIntStateOf(tabs.indexOf(selectedTab).coerceAtLeast(0)) }
+
+    LaunchedEffect(dockPosition, isScrubbing) {
+        if (!isScrubbing) {
+            scrubPos = dockPosition
+            lastHapticTabIdx = dockPosition.roundToInt().coerceIn(0, maxIdx)
+        }
+    }
+
+    val effectivePos = (if (isScrubbing) scrubPos else dockPosition).coerceIn(0f, maxIdx.toFloat())
+    val animatedStretchX by animateFloatAsState(
+        targetValue = if (isScrubbing) (1.06f + scrubVelocityStretch.coerceIn(0f, 0.14f)) else 1f,
+        animationSpec = spring(dampingRatio = 0.66f, stiffness = Spring.StiffnessMedium),
+        label = "liquid_lens_stretch_x"
+    )
+    val animatedStretchY by animateFloatAsState(
+        targetValue = if (isScrubbing) 1.08f else 1f,
+        animationSpec = spring(dampingRatio = 0.66f, stiffness = Spring.StiffnessMedium),
+        label = "liquid_lens_stretch_y"
+    )
 
     Box(
         modifier = modifier
@@ -638,78 +758,136 @@ fun LumaFloatingDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
-                .height(64.dp)
-                .lumaFrostedGlass(
+                .height(66.dp)
+                .lumaLiquidGlass(
                     shape = dockShape,
-                    elevation = 14.dp,
-                    tintAlpha = if (luma.isDark) 0.86f else 0.88f,
-                    borderWidth = 0.85.dp,
-                    elevated = true
+                    elevation = 16.dp,
+                    highlightBias = effectivePos / maxIdx.toFloat(),
+                    tintAlpha = if (luma.isDark) 0.80f else 0.84f,
+                    borderWidth = 0.95.dp
                 )
                 .padding(4.dp)
         ) {
             val itemWidth = maxWidth / tabs.size
-            val pillOffset by animateDpAsState(
-                targetValue = itemWidth * selectedIdx,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-                label = "dock_pill_slide"
-            )
+            val itemWidthPx = with(density) { itemWidth.toPx().coerceAtLeast(1f) }
 
             Box(
                 modifier = Modifier
-                    .offset(x = pillOffset)
-                    .width(itemWidth)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(
-                        if (luma.isDark) Color(0x22FFFFFF) else Color(0x10141413)
-                    )
-                    .border(
-                        width = 0.5.dp,
-                        color = if (luma.isDark) Color(0x20FFFFFF) else Color(0x12141413),
-                        shape = RoundedCornerShape(24.dp)
-                    )
-            )
+                    .fillMaxSize()
+                    .pointerInput(tabs.size) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                isScrubbing = true
+                                onDragStateChanged(true)
+                                val touchedIdx = (startOffset.x / itemWidthPx - 0.5f).coerceIn(0f, maxIdx.toFloat())
+                                scrubPos = touchedIdx
+                                scrubVelocityStretch = 0.06f
+                                onScrubPosition(touchedIdx)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val next = (scrubPos + dragAmount / itemWidthPx).coerceIn(0f, maxIdx.toFloat())
+                                scrubPos = next
+                                scrubVelocityStretch = (abs(dragAmount) / 28f).coerceIn(0f, 0.14f)
+                                onScrubPosition(next)
 
-            Row(modifier = Modifier.fillMaxSize()) {
-                tabs.forEach { tab ->
-                    val active = tab == selectedTab
-                    val icon = when (tab) {
-                        MainTab.LEDGER -> if (active) LumaIcons.ReceiptLong else LumaIcons.ReceiptLongOutlined
-                        MainTab.STATS -> if (active) LumaIcons.PieChart else LumaIcons.PieChartOutlined
-                        MainTab.AI_ADVISOR -> if (active) LumaIcons.Insights else LumaIcons.InsightsOutlined
-                        MainTab.SAVINGS -> if (active) LumaIcons.Savings else LumaIcons.SavingsOutlined
-                        MainTab.PROFILE -> if (active) LumaIcons.Tune else LumaIcons.TuneOutlined
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .testTag("nav_tab_${tab.name.lowercase()}")
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable {
-                                if (!active) {
+                                val crossedIdx = next.roundToInt().coerceIn(0, maxIdx)
+                                if (crossedIdx != lastHapticTabIdx) {
+                                    lastHapticTabIdx = crossedIdx
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectTab(tab)
                                 }
                             },
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = tab.title,
-                            tint = if (active) luma.textPrimary else luma.textTertiary,
-                            modifier = Modifier.size(21.dp)
+                            onDragEnd = {
+                                val targetTabIdx = scrubPos.roundToInt().coerceIn(0, maxIdx)
+                                isScrubbing = false
+                                scrubVelocityStretch = 0f
+                                onDragStateChanged(false)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectTab(tabs[targetTabIdx])
+                            },
+                            onDragCancel = {
+                                isScrubbing = false
+                                scrubVelocityStretch = 0f
+                                onDragStateChanged(false)
+                                val targetTabIdx = scrubPos.roundToInt().coerceIn(0, maxIdx)
+                                onSelectTab(tabs[targetTabIdx])
+                            }
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = tab.title,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (active) luma.textPrimary else luma.textTertiary,
-                            maxLines = 1
+                    }
+            ) {
+                // Sliding Liquid Glass Optical Lens Capsule
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset((effectivePos * itemWidthPx).roundToInt(), 0) }
+                        .width(itemWidth)
+                        .fillMaxHeight()
+                        .lumaLiquidGlass(
+                            shape = RoundedCornerShape(26.dp),
+                            elevation = if (isScrubbing) 8.dp else 4.dp,
+                            highlightBias = effectivePos / maxIdx.toFloat(),
+                            tintAlpha = if (luma.isDark) 0.44f else 0.78f,
+                            borderWidth = 0.9.dp,
+                            stretchX = animatedStretchX,
+                            stretchY = animatedStretchY,
+                            isActiveLens = true
                         )
+                )
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    tabs.forEachIndexed { idx, tab ->
+                        val proximity = (1f - abs(effectivePos - idx)).coerceIn(0f, 1f)
+                        val active = proximity > 0.55f || (!isScrubbing && tab == selectedTab)
+                        val icon = when (tab) {
+                            MainTab.LEDGER -> if (active) LumaIcons.ReceiptLong else LumaIcons.ReceiptLongOutlined
+                            MainTab.STATS -> if (active) LumaIcons.PieChart else LumaIcons.PieChartOutlined
+                            MainTab.AI_ADVISOR -> if (active) LumaIcons.Insights else LumaIcons.InsightsOutlined
+                            MainTab.SAVINGS -> if (active) LumaIcons.Savings else LumaIcons.SavingsOutlined
+                            MainTab.PROFILE -> if (active) LumaIcons.Tune else LumaIcons.TuneOutlined
+                        }
+                        val iconScale = 1f + proximity * (if (isScrubbing) 0.16f else 0.08f)
+                        val tintColor = if (proximity > 0.5f) luma.textPrimary else luma.textTertiary
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .testTag("nav_tab_${tab.name.lowercase()}")
+                                .clip(RoundedCornerShape(26.dp))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectTab(tab)
+                                },
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = tab.title,
+                                tint = tintColor,
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .graphicsLayer {
+                                        scaleX = iconScale
+                                        scaleY = iconScale
+                                    }
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = tab.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                color = tintColor,
+                                maxLines = 1,
+                                modifier = Modifier.graphicsLayer {
+                                    val textScale = 0.96f + proximity * 0.06f
+                                    scaleX = textScale
+                                    scaleY = textScale
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -718,7 +896,7 @@ fun LumaFloatingDock(
 }
 
 /**
- * Dynamic-Island inspired floating frosted editorial toast pill at the top safe area.
+ * Dynamic-Island inspired floating frosted editorial toast pill with optional quick action (e.g. Undo).
  */
 @Composable
 fun LumaDynamicToast(
@@ -728,7 +906,7 @@ fun LumaDynamicToast(
 ) {
     LaunchedEffect(toast?.id) {
         if (toast != null) {
-            delay(3200)
+            delay(if (toast.actionLabel != null) 4200 else 3200)
             onDismiss()
         }
     }
@@ -757,9 +935,9 @@ fun LumaDynamicToast(
                         .clip(RoundedCornerShape(24.dp))
                         .background(pillColor.copy(alpha = 0.94f))
                         .border(
-                            0.75.dp,
+                            0.8.dp,
                             Brush.verticalGradient(
-                                listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f))
+                                listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f))
                             ),
                             RoundedCornerShape(24.dp)
                         )
@@ -779,8 +957,28 @@ fun LumaDynamicToast(
                         style = MaterialTheme.typography.labelLarge,
                         color = Color(0xFFF6F5F1),
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (!toast.actionLabel.isNullOrBlank() && toast.onAction != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.White.copy(alpha = 0.16f))
+                                .clickable {
+                                    toast.onAction.invoke()
+                                    onDismiss()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = toast.actionLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFFF3D59B),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -879,7 +1077,7 @@ data class DonutSlice(
 )
 
 /**
- * Interactive editorial Donut Chart with crisp arc sweep and focused slice elevation.
+ * Legacy simple Donut Canvas (kept for compatibility; upgraded interactive chart lives in LumaInteractiveCharts.kt).
  */
 @Composable
 fun LumaDonutChartCanvas(

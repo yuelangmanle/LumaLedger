@@ -2,6 +2,27 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [2.2.0] - Build 4 (2026-12)
+
+### Apple iOS 26 Liquid Glass Navigation & Interactive Polish
+- **Fluid Liquid Glass 5-Tab Dock & `HorizontalPager` 1:1 Sync**: Upgraded `LumaFloatingDock` with `Modifier.lumaLiquidGlass` (135° specular crescent rim, dynamic highlight refraction bias, and velocity-responsive capsule stretching). Users can both swipe between the 5 screens and scrub directly across the bottom glass bar with haptic boundary ticks.
+- **Liquid Glass Interactive Controls**: Upgraded `LumaSegmentedControl` with direct drag-to-slide refraction physics, floating chart tooltips, quick template pills, and unified frosted headers across all 5 screens.
+
+### Native Compose Recharts-Equivalent Habit Visualization Suite
+- **Interactive Polar Donut Chart (`LumaInteractiveDonutChart`)**: Direct tap and continuous drag scrubbing on slices, spring radial outer expansion (`dampingRatio = 0.65f`), unfocused slice dimming, and quadrant-aware Liquid Glass tooltips showing share %, MoM variance, and click-to-drill-down entry.
+- **Click-to-Drill-Down Category & `#Tag` Inspector**: Tap any slice tooltip, ranking row, anomaly alert, or `#tag` pill to inspect, edit, refund-offset, settle, or delete matching transactions inline.
+- **Habit & Cashflow Analytics (`HabitAnalyticsEngine`)**: Interactive 6-cycle grouped Income vs. Net Expense bars + smooth Net Savings curve with crosshair scrubbing, Billing-Cycle Spending Calendar Heatmap (5 quantile intensity levels), Workday vs. Weekend Daily Habit Card, Spending Spike Anomaly Alerts (`>= +35%` vs. trailing 3-cycle average), and MoM / YoY badges.
+
+### Heavy-User Efficiency & Non-Destructive Room Schema v2
+- **Payday Billing Cycle (`1..28`)**: Configure custom salary start day globally across hero summary, daily allowance, budgets, stats, heatmap, and AI context.
+- **Daily Safe-to-Spend Allowance & Cross-Cycle Rollover**: Live calculation of `今日剩余可花` and optional budget surplus/deficit carry-over across billing cycles.
+- **Multi-Tag System (`#Tags`) & Refund Offset**: Tag any transaction across categories; record partial or full `"REFUND"` offsets linked via `refundTargetTxId` that credit accounts and reduce `netExpenseCny` without inflating income or gross spending.
+- **2-Second Quick Templates, Undo Toast, Multi-Filter & Long-Press Batch Mode**: One-tap starter/custom templates with Dynamic Island 4s `"撤回"` Undo toast; multi-dimensional filtering (account, currency, tags, min/max CNY, 4 sort orders); long-press multi-select batch edit category, atomic move account, add tags, and refund-aware delete.
+- **Non-Destructive Room `Migration(1, 2)` & Firestore Cloud Sync Parity**: Upgraded `AppDatabase`, `CloudAuthAndSync`, `firestore.rules`, and `firestore.test.js` with owner-scoped `/quickTemplates` and v2.2 transaction/budget fields.
+
+### Open-Source GitHub Showcase & Automated Release Pipeline
+- Added bilingual repository documentation (`README.md`, `README_EN.md`), MIT `LICENSE`, `CONTRIBUTING.md`, issue/PR templates, GitHub Actions CI (`android-ci.yml`), and automated tag-triggered APK release workflow (`release-apk.yml`).
+
 ## [2.1.0] - Build 3 (2026-12)
 
 ### iOS Optical Frosted Glass & Layered Depth Motion

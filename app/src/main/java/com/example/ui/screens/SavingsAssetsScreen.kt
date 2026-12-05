@@ -83,7 +83,7 @@ fun SavingsAssetsScreen(
     onDepositGoal: (SavingsGoalEntity, Double) -> Unit,
     onDeleteGoal: (SavingsGoalEntity) -> Unit,
     onToggleChallengeStep: (SavingsChallengeEntity, Int) -> Unit,
-    onSaveBudget: (String, Double) -> Unit,
+    onSaveBudget: (String, Double, Boolean) -> Unit,
     onDeleteBudget: (BudgetEntity) -> Unit,
     onAddRecurring: (String, String, Double, String, Long, Int, Boolean) -> Unit,
     onTriggerRecurringNow: (RecurringRuleEntity) -> Unit,
@@ -291,7 +291,7 @@ fun SavingsAssetsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("${state.selectedMonth}月预算红绿灯", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
+                        Text("${state.activeCycle.displayTitle} 预算红绿灯", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
                         Button(
                             onClick = { showBudgetDialog = true },
                             shape = RoundedCornerShape(14.dp),
@@ -320,7 +320,8 @@ fun SavingsAssetsScreen(
                     items(currentBudgets, key = { "bud_${it.id}" }) { budget ->
                         val isAll = budget.categoryId == "ALL"
                         val spent = if (isAll) state.monthlyExpense else state.spentForCategoryInMonth(budget.categoryId)
-                        val ratio = if (budget.limitAmount > 0) (spent / budget.limitAmount).toFloat() else 0f
+                        val effectiveLimit = if (isAll) (state.dailyAllowance?.effectiveBudget ?: budget.limitAmount) else budget.limitAmount
+                        val ratio = if (effectiveLimit > 0) (spent / effectiveLimit).toFloat() else 0f
                         val lightColor = when {
                             ratio >= 0.95f -> luma.expenseCoral
                             ratio >= 0.75f -> luma.warningAmber
@@ -331,7 +332,7 @@ fun SavingsAssetsScreen(
                             ratio >= 0.75f -> "黄灯预警"
                             else -> "绿灯健康"
                         }
-                        val title = if (isAll) "账本月度总预算" else FinanceCatalog.findCategory(budget.categoryId).name
+                        val title = if (isAll) "账本周期总预算" else FinanceCatalog.findCategory(budget.categoryId).name
                         LumaGlassCard {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -358,10 +359,18 @@ fun SavingsAssetsScreen(
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "已用 ${formatMoney(spent, state.prefs.privacyMask)} / 限额 ${formatMoney(budget.limitAmount, state.prefs.privacyMask)} (${(ratio * 100).toInt()}%)",
+                                text = "已用 ${formatMoney(spent, state.prefs.privacyMask)} / 限额 ${formatMoney(effectiveLimit, state.prefs.privacyMask)} (${(ratio * 100).toInt()}%)",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = luma.textSecondary
                             )
+                            if (isAll && (budget.rolloverEnabled || state.prefs.budgetRolloverEnabled)) {
+                                val carry = state.dailyAllowance?.carryInRollover ?: 0.0
+                                Text(
+                                    text = if (carry != 0.0) "跨周期结转已启用 · 上期结转 ${if (carry > 0) "+" else ""}${formatMoney(carry, state.prefs.privacyMask)}" else "跨周期结转已启用（基础预算 ${formatMoney(budget.limitAmount, state.prefs.privacyMask)}）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.champagne
+                                )
+                            }
                             Spacer(Modifier.height(8.dp))
                             LinearProgressIndicator(
                                 progress = { ratio.coerceIn(0f, 1f) },
@@ -604,10 +613,11 @@ fun SavingsAssetsScreen(
     if (showBudgetDialog) {
         var selectedCat by remember { mutableStateOf("ALL") }
         var limitStr by remember { mutableStateOf("3000") }
+        var rolloverEnabled by remember { mutableStateOf(state.prefs.budgetRolloverEnabled) }
         val options = listOf("ALL" to "账本总预算") + FinanceCatalog.expenseCategories.map { it.id to it.name }
         AlertDialog(
             onDismissRequest = { showBudgetDialog = false },
-            title = { Text("设定 ${state.selectedMonth} 月预算") },
+            title = { Text("设定 ${state.activeCycle.displayTitle} 预算") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -627,17 +637,27 @@ fun SavingsAssetsScreen(
                     OutlinedTextField(
                         value = limitStr,
                         onValueChange = { limitStr = it },
-                        label = { Text("月度限额 (¥)") },
+                        label = { Text("周期限额 (¥)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true
                     )
+                    if (selectedCat == "ALL") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("自动结转上周期余缺", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = rolloverEnabled, onCheckedChange = { rolloverEnabled = it })
+                        }
+                    }
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     val amt = limitStr.toDoubleOrNull() ?: 0.0
                     if (amt > 0) {
-                        onSaveBudget(selectedCat, amt)
+                        onSaveBudget(selectedCat, amt, rolloverEnabled)
                         showBudgetDialog = false
                     }
                 }) { Text("保存预算") }

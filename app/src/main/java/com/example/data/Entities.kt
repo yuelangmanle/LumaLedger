@@ -32,7 +32,7 @@ data class TransactionEntity(
     val ledgerId: Long,
     val accountId: Long,
     val targetAccountId: Long? = null,
-    val type: String, // "EXPENSE", "INCOME", "TRANSFER"
+    val type: String, // "EXPENSE", "INCOME", "TRANSFER", "REFUND"
     val amountCny: Double,
     val originalAmount: Double,
     val currencyCode: String = "CNY",
@@ -40,10 +40,34 @@ data class TransactionEntity(
     val categoryId: String,
     val note: String,
     val timestamp: Long = System.currentTimeMillis(),
-    val entrySource: String = "MANUAL", // MANUAL, AUTO_NOTIFY, SHAKE, SHARE, AI_SINGLE, AI_BATCH, RECURRING, REIMBURSE_SETTLE
+    val entrySource: String = "MANUAL", // MANUAL, AUTO_NOTIFY, BACK_TAP, GESTURE, SHARE, AI_SINGLE, AI_BATCH, RECURRING, REIMBURSE_SETTLE, TEMPLATE, REFUND_OFFSET
     val reimburseStatus: String = "NONE", // NONE, PENDING_REIMBURSE, REIMBURSED, PENDING_AA, AA_SETTLED
-    val splitAmount: Double = 0.0 // Pending collectible amount for AA/Reimburse
-)
+    val splitAmount: Double = 0.0, // Pending collectible amount for AA/Reimburse
+    val tagsCsv: String = "", // Comma-separated normalized tags without '#', e.g. "出差,报销"
+    val refundTargetTxId: Long? = null, // Original EXPENSE transaction ID when type == "REFUND"
+    val refundedAmountCny: Double = 0.0 // Accumulated CNY refunded back onto this EXPENSE
+) {
+    /**
+     * Net expenditure in CNY after deducting any linked refunds.
+     * Refunds themselves ("REFUND") are not counted as expense or income.
+     */
+    val netExpenseCny: Double
+        get() = if (type == "EXPENSE") {
+            MoneyMath.roundCents((amountCny - refundedAmountCny).coerceAtLeast(0.0))
+        } else 0.0
+
+    val parsedTags: List<String>
+        get() = normalizeTagsList(tagsCsv)
+}
+
+fun normalizeTagsCsv(raw: String): String =
+    normalizeTagsList(raw).joinToString(",")
+
+fun normalizeTagsList(raw: String): List<String> =
+    raw.split(",", "，", " ", ";", "；")
+        .map { it.trim().removePrefix("#").take(24) }
+        .filter { it.isNotBlank() }
+        .distinct()
 
 @Entity(tableName = "budgets")
 data class BudgetEntity(
@@ -51,7 +75,8 @@ data class BudgetEntity(
     val ledgerId: Long,
     val monthKey: String, // "2026-12"
     val categoryId: String, // "ALL" or category id
-    val limitAmount: Double
+    val limitAmount: Double,
+    val rolloverEnabled: Boolean = false
 )
 
 @Entity(tableName = "recurring_rules")
@@ -76,7 +101,7 @@ data class SavingsGoalEntity(
     val title: String,
     val targetAmount: Double,
     val currentAmount: Double = 0.0,
-    val accentHex: Long = 0xFF0A84FF,
+    val accentHex: Long = 0xFF9A7B4F,
     val note: String = "",
     val achieved: Boolean = false,
     val createdAt: Long = System.currentTimeMillis()
@@ -104,5 +129,22 @@ data class PendingAutoRecordEntity(
     val type: String, // "EXPENSE" or "INCOME"
     val categoryId: String,
     val rawText: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "quick_templates")
+data class QuickTemplateEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val title: String,
+    val ledgerId: Long = 1L,
+    val accountId: Long = 1L,
+    val type: String = "EXPENSE", // "EXPENSE" or "INCOME"
+    val amount: Double,
+    val currencyCode: String = "CNY",
+    val categoryId: String,
+    val tagsCsv: String = "",
+    val note: String = "",
+    val useCount: Int = 0,
+    val lastUsedAt: Long = 0L,
     val createdAt: Long = System.currentTimeMillis()
 )

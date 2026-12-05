@@ -1,6 +1,7 @@
 package com.example.data
 
 import androidx.room.withTransaction
+import com.example.firebase.CloudSnapshotBundle
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,6 +24,7 @@ class FinanceRepository(
     val savingsGoals: Flow<List<SavingsGoalEntity>> = dao.observeSavingsGoals()
     val savingsChallenges: Flow<List<SavingsChallengeEntity>> = dao.observeSavingsChallenges()
     val pendingAutoRecords: Flow<List<PendingAutoRecordEntity>> = dao.observePendingAutoRecords()
+    val quickTemplates: Flow<List<QuickTemplateEntity>> = dao.observeQuickTemplates()
     val preferences: Flow<UserPreferencesState> = secureStore.preferencesFlow
 
     suspend fun ensureSeedData() {
@@ -91,29 +93,76 @@ class FinanceRepository(
                     )
                 )
             }
+            if (dao.getQuickTemplatesOnce().isEmpty() && dao.getTransactionCount() == 0) {
+                val allLedgers = dao.getLedgersOnce()
+                val allAccounts = dao.getAccountsOnce()
+                val defaultLedgerId = allLedgers.firstOrNull { it.isDefault }?.id ?: allLedgers.firstOrNull()?.id ?: 1L
+                val defaultAccId = allAccounts.firstOrNull()?.id ?: 1L
+                val alipayId = allAccounts.firstOrNull { it.iconKey == "alipay" }?.id ?: defaultAccId
+                dao.insertQuickTemplate(
+                    QuickTemplateEntity(
+                        title = "早午简餐",
+                        ledgerId = defaultLedgerId,
+                        accountId = defaultAccId,
+                        type = "EXPENSE",
+                        amount = 25.0,
+                        categoryId = "food",
+                        tagsCsv = "工作日",
+                        note = "工作餐简餐"
+                    )
+                )
+                dao.insertQuickTemplate(
+                    QuickTemplateEntity(
+                        title = "咖啡饮品",
+                        ledgerId = defaultLedgerId,
+                        accountId = alipayId,
+                        type = "EXPENSE",
+                        amount = 18.0,
+                        categoryId = "drink",
+                        tagsCsv = "提神",
+                        note = "美式/拿铁"
+                    )
+                )
+                dao.insertQuickTemplate(
+                    QuickTemplateEntity(
+                        title = "地铁通勤",
+                        ledgerId = defaultLedgerId,
+                        accountId = alipayId,
+                        type = "EXPENSE",
+                        amount = 6.0,
+                        categoryId = "transport",
+                        tagsCsv = "通勤",
+                        note = "日常地铁公交"
+                    )
+                )
+                dao.insertQuickTemplate(
+                    QuickTemplateEntity(
+                        title = "日用买菜",
+                        ledgerId = defaultLedgerId,
+                        accountId = defaultAccId,
+                        type = "EXPENSE",
+                        amount = 48.0,
+                        categoryId = "shopping",
+                        tagsCsv = "居家",
+                        note = "商超生鲜补货"
+                    )
+                )
+            }
         }
     }
 
-    suspend fun addTransaction(tx: TransactionEntity): Pair<Int, List<String>> {
+    suspend fun addTransaction(tx: TransactionEntity): Pair<TransactionEntity, Pair<Int, List<String>>> {
         val normalized = normalizeTx(tx)
+        var insertedId = normalized.id
         val totalCount = db.withTransaction {
-            dao.insertTransaction(normalized)
+            insertedId = dao.insertTransaction(normalized)
             applyBalanceDelta(normalized, sign = 1.0)
             dao.getTransactionCount()
         }
 
-        val todayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val cal = Calendar.getInstance()
-        val today = todayFmt.format(cal.time)
-        cal.add(Calendar.DAY_OF_YEAR, -1)
-        val yesterday = todayFmt.format(cal.time)
-
-        val badges = mutableSetOf("first_record")
-        if (normalized.entrySource in listOf("AI_SINGLE", "AI_BATCH", "SHARE")) badges.add("ai_pioneer")
-        if (normalized.entrySource in listOf("AUTO_NOTIFY", "BACK_TAP", "GESTURE")) badges.add("auto_master")
-        if (totalCount >= 10) badges.add("asset_pilot")
-
-        return secureStore.updateStreakAndBadges(today, yesterday, badges)
+        val badges = buildBadgesForEntry(normalized.entrySource, totalCount)
+        val streakResult = updateStreakNow(badges)
+        return normalized.copy(id = insertedId) to streakResult
     }
 
     suspend fun addTransactionsBatch(txs: List<TransactionEntity>): Pair<Int, List<String>> {
@@ -129,37 +178,266 @@ class FinanceRepository(
             dao.getTransactionCount()
         }
 
-        val todayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val cal = Calendar.getInstance()
-        val today = todayFmt.format(cal.time)
-        cal.add(Calendar.DAY_OF_YEAR, -1)
-        val yesterday = todayFmt.format(cal.time)
-
         val badges = mutableSetOf("first_record")
         if (normalizedList.any { it.entrySource in listOf("AI_SINGLE", "AI_BATCH", "SHARE") }) badges.add("ai_pioneer")
         if (normalizedList.any { it.entrySource in listOf("AUTO_NOTIFY", "BACK_TAP", "GESTURE") }) badges.add("auto_master")
         if (totalCount >= 10) badges.add("asset_pilot")
-
-        return secureStore.updateStreakAndBadges(today, yesterday, badges)
+        return updateStreakNow(badges)
     }
 
     suspend fun updateTransaction(oldTx: TransactionEntity, newTx: TransactionEntity) {
         val normalizedNew = normalizeTx(newTx)
         db.withTransaction {
-            // Re-read latest persisted row to guarantee accurate rollback even under concurrent edits
             val persisted = dao.getTransactionById(oldTx.id) ?: oldTx
             applyBalanceDelta(persisted, sign = -1.0)
-            dao.updateTransaction(normalizedNew)
-            applyBalanceDelta(normalizedNew, sign = 1.0)
+
+            // Keep refund link invariants consistent when amounts or types change
+            val finalNew = if (persisted.type == "EXPENSE" && normalizedNew.type != "EXPENSE") {
+                dao.clearRefundTargetLinks(persisted.id)
+                normalizedNew.copy(refundedAmountCny = 0.0)
+            } else if (normalizedNew.type == "EXPENSE") {
+                normalizedNew.copy(
+                    refundedAmountCny = MoneyMath.roundCents(
+                        persisted.refundedAmountCny.coerceIn(0.0, normalizedNew.amountCny)
+                    )
+                )
+            } else {
+                normalizedNew
+            }
+
+            if (persisted.type == "REFUND" && persisted.refundTargetTxId != null) {
+                val deltaRefund = if (finalNew.type == "REFUND" && finalNew.refundTargetTxId == persisted.refundTargetTxId) {
+                    MoneyMath.roundCents(finalNew.amountCny - persisted.amountCny)
+                } else {
+                    -persisted.amountCny
+                }
+                if (deltaRefund != 0.0) {
+                    dao.getTransactionById(persisted.refundTargetTxId)?.let { target ->
+                        val nextRefunded = MoneyMath.roundCents(
+                            (target.refundedAmountCny + deltaRefund).coerceIn(0.0, target.amountCny)
+                        )
+                        dao.updateTransaction(target.copy(refundedAmountCny = nextRefunded))
+                    }
+                }
+            }
+
+            dao.updateTransaction(finalNew)
+            applyBalanceDelta(finalNew, sign = 1.0)
         }
     }
 
     suspend fun deleteTransaction(tx: TransactionEntity) {
         db.withTransaction {
-            val persisted = dao.getTransactionById(tx.id) ?: return@withTransaction
-            applyBalanceDelta(persisted, sign = -1.0)
-            dao.deleteTransaction(persisted)
+            deletePersistedTxInternal(tx.id)
         }
+    }
+
+    private suspend fun deletePersistedTxInternal(txId: Long): Boolean {
+        val persisted = dao.getTransactionById(txId) ?: return false
+        applyBalanceDelta(persisted, sign = -1.0)
+        when (persisted.type) {
+            "REFUND" -> {
+                persisted.refundTargetTxId?.let { targetId ->
+                    dao.getTransactionById(targetId)?.let { target ->
+                        val nextRefunded = MoneyMath.roundCents(
+                            (target.refundedAmountCny - persisted.amountCny).coerceAtLeast(0.0)
+                        )
+                        dao.updateTransaction(target.copy(refundedAmountCny = nextRefunded))
+                    }
+                }
+            }
+            "EXPENSE" -> {
+                dao.clearRefundTargetLinks(persisted.id)
+            }
+        }
+        dao.deleteTransaction(persisted)
+        return true
+    }
+
+    /**
+     * Records a refund that offsets an existing expense without inflating total income or spending.
+     * Credits the receiving account balance and increases [TransactionEntity.refundedAmountCny] on the target.
+     */
+    suspend fun recordRefundOffset(
+        originalExpenseId: Long,
+        refundAmountCny: Double,
+        receiveAccountId: Long,
+        note: String = ""
+    ): TransactionEntity? {
+        return db.withTransaction {
+            val fresh = dao.getTransactionById(originalExpenseId) ?: return@withTransaction null
+            if (fresh.type != "EXPENSE") return@withTransaction null
+            val maxRefund = MoneyMath.roundCents((fresh.amountCny - fresh.refundedAmountCny).coerceAtLeast(0.0))
+            val actualRefund = MoneyMath.roundCents(refundAmountCny.coerceIn(0.0, maxRefund))
+            if (actualRefund <= 0.0) return@withTransaction null
+
+            val accounts = dao.getAccountsOnce()
+            val safeAccId = accounts.firstOrNull { it.id == receiveAccountId }?.id
+                ?: accounts.firstOrNull { it.id == fresh.accountId }?.id
+                ?: accounts.firstOrNull()?.id
+                ?: return@withTransaction null
+
+            val updatedRefunded = MoneyMath.roundCents((fresh.refundedAmountCny + actualRefund).coerceAtMost(fresh.amountCny))
+            dao.updateTransaction(fresh.copy(refundedAmountCny = updatedRefunded))
+
+            val refundTx = normalizeTx(
+                TransactionEntity(
+                    ledgerId = fresh.ledgerId,
+                    accountId = safeAccId,
+                    type = "REFUND",
+                    amountCny = actualRefund,
+                    originalAmount = actualRefund,
+                    currencyCode = "CNY",
+                    exchangeRate = 1.0,
+                    categoryId = fresh.categoryId,
+                    note = note.trim().ifBlank {
+                        "退款冲抵：${fresh.note.ifBlank { FinanceCatalog.findCategory(fresh.categoryId).name }}"
+                    }.take(200),
+                    timestamp = System.currentTimeMillis(),
+                    entrySource = "REFUND_OFFSET",
+                    tagsCsv = fresh.tagsCsv,
+                    refundTargetTxId = fresh.id,
+                    refundedAmountCny = 0.0
+                )
+            )
+            val newId = dao.insertTransaction(refundTx)
+            applyBalanceDelta(refundTx, sign = 1.0)
+            refundTx.copy(id = newId)
+        }
+    }
+
+    // --- Batch Operations for Heavy-User Multi-Select ---
+
+    suspend fun bulkUpdateCategory(txIds: List<Long>, newCategoryId: String): Int {
+        if (txIds.isEmpty()) return 0
+        return db.withTransaction {
+            val rows = dao.getTransactionsByIds(txIds)
+            var count = 0
+            rows.forEach { tx ->
+                if (tx.type != "TRANSFER" && tx.categoryId != newCategoryId) {
+                    dao.updateTransaction(tx.copy(categoryId = newCategoryId))
+                    count++
+                }
+            }
+            count
+        }
+    }
+
+    suspend fun bulkMoveAccount(txIds: List<Long>, newAccountId: Long): Int {
+        if (txIds.isEmpty()) return 0
+        return db.withTransaction {
+            dao.getAccountById(newAccountId) ?: return@withTransaction 0
+            val rows = dao.getTransactionsByIds(txIds)
+            var count = 0
+            rows.forEach { tx ->
+                if (tx.accountId != newAccountId) {
+                    applyBalanceDelta(tx, sign = -1.0)
+                    val updated = if (tx.type == "TRANSFER" && tx.targetAccountId == newAccountId) {
+                        tx.copy(accountId = newAccountId, targetAccountId = tx.accountId)
+                    } else {
+                        tx.copy(accountId = newAccountId)
+                    }
+                    dao.updateTransaction(updated)
+                    applyBalanceDelta(updated, sign = 1.0)
+                    count++
+                }
+            }
+            count
+        }
+    }
+
+    suspend fun bulkAddTags(txIds: List<Long>, tagsToAdd: List<String>): Int {
+        val cleanAdd = tagsToAdd.map { it.trim().removePrefix("#").take(24) }.filter { it.isNotBlank() }.distinct()
+        if (txIds.isEmpty() || cleanAdd.isEmpty()) return 0
+        return db.withTransaction {
+            val rows = dao.getTransactionsByIds(txIds)
+            var count = 0
+            rows.forEach { tx ->
+                val merged = (tx.parsedTags + cleanAdd).distinct().joinToString(",")
+                if (merged != tx.tagsCsv) {
+                    dao.updateTransaction(tx.copy(tagsCsv = merged))
+                    count++
+                }
+            }
+            count
+        }
+    }
+
+    suspend fun bulkDeleteTransactions(txIds: List<Long>): Int {
+        if (txIds.isEmpty()) return 0
+        return db.withTransaction {
+            var count = 0
+            txIds.distinct().forEach { id ->
+                if (deletePersistedTxInternal(id)) count++
+            }
+            count
+        }
+    }
+
+    // --- Quick Templates (2-Second One-Tap Recording) ---
+
+    suspend fun addQuickTemplate(template: QuickTemplateEntity): Long {
+        val safe = template.copy(
+            title = template.title.trim().ifBlank { FinanceCatalog.findCategory(template.categoryId).name }.take(32),
+            amount = MoneyMath.roundCents(template.amount.coerceAtLeast(0.01)),
+            tagsCsv = normalizeTagsCsv(template.tagsCsv),
+            note = template.note.trim().take(120)
+        )
+        return dao.insertQuickTemplate(safe)
+    }
+
+    suspend fun deleteQuickTemplate(template: QuickTemplateEntity) =
+        dao.deleteQuickTemplate(template)
+
+    suspend fun executeQuickTemplate(
+        template: QuickTemplateEntity,
+        activeLedgerId: Long
+    ): Pair<TransactionEntity, Pair<Int, List<String>>>? {
+        val createdTx = db.withTransaction {
+            val freshTemplate = dao.getQuickTemplateById(template.id) ?: template
+            val ledgers = dao.getLedgersOnce()
+            val accounts = dao.getAccountsOnce()
+            val targetLedgerId = ledgers.firstOrNull { it.id == activeLedgerId }?.id
+                ?: ledgers.firstOrNull { it.id == freshTemplate.ledgerId }?.id
+                ?: ledgers.firstOrNull()?.id
+                ?: return@withTransaction null
+            val targetAccountId = accounts.firstOrNull { it.id == freshTemplate.accountId }?.id
+                ?: accounts.firstOrNull()?.id
+                ?: return@withTransaction null
+
+            val rate = FinanceCatalog.findCurrency(freshTemplate.currencyCode).defaultRateToCny
+            val amountCny = MoneyMath.roundCents(freshTemplate.amount * rate)
+            val tx = normalizeTx(
+                TransactionEntity(
+                    ledgerId = targetLedgerId,
+                    accountId = targetAccountId,
+                    type = if (freshTemplate.type == "INCOME") "INCOME" else "EXPENSE",
+                    amountCny = amountCny,
+                    originalAmount = MoneyMath.roundCents(freshTemplate.amount),
+                    currencyCode = freshTemplate.currencyCode,
+                    exchangeRate = rate,
+                    categoryId = freshTemplate.categoryId,
+                    note = freshTemplate.note.ifBlank { freshTemplate.title },
+                    timestamp = System.currentTimeMillis(),
+                    entrySource = "TEMPLATE",
+                    tagsCsv = freshTemplate.tagsCsv
+                )
+            )
+            val newId = dao.insertTransaction(tx)
+            applyBalanceDelta(tx, sign = 1.0)
+            dao.updateQuickTemplate(
+                freshTemplate.copy(
+                    useCount = freshTemplate.useCount + 1,
+                    lastUsedAt = System.currentTimeMillis()
+                )
+            )
+            val totalCount = dao.getTransactionCount()
+            tx.copy(id = newId) to totalCount
+        } ?: return null
+
+        val badges = buildBadgesForEntry(createdTx.first.entrySource, createdTx.second)
+        val streakResult = updateStreakNow(badges)
+        return createdTx.first to streakResult
     }
 
     /**
@@ -189,7 +467,8 @@ class FinanceRepository(
                 categoryId = "reimburse_in",
                 note = "核销回款：${fresh.note.ifBlank { FinanceCatalog.findCategory(fresh.categoryId).name }}",
                 timestamp = System.currentTimeMillis(),
-                entrySource = "REIMBURSE_SETTLE"
+                entrySource = "REIMBURSE_SETTLE",
+                tagsCsv = fresh.tagsCsv
             )
             dao.insertTransaction(refund)
             applyBalanceDelta(refund, sign = 1.0)
@@ -198,16 +477,40 @@ class FinanceRepository(
         return refundTx != null
     }
 
+    private fun buildBadgesForEntry(entrySource: String, totalCount: Int): Set<String> {
+        val badges = mutableSetOf("first_record")
+        if (entrySource in listOf("AI_SINGLE", "AI_BATCH", "SHARE")) badges.add("ai_pioneer")
+        if (entrySource in listOf("AUTO_NOTIFY", "BACK_TAP", "GESTURE")) badges.add("auto_master")
+        if (totalCount >= 10) badges.add("asset_pilot")
+        return badges
+    }
+
+    private suspend fun updateStreakNow(badges: Set<String>): Pair<Int, List<String>> {
+        val todayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val cal = Calendar.getInstance()
+        val today = todayFmt.format(cal.time)
+        cal.add(Calendar.DAY_OF_YEAR, -1)
+        val yesterday = todayFmt.format(cal.time)
+        return secureStore.updateStreakAndBadges(today, yesterday, badges)
+    }
+
     private fun normalizeTx(tx: TransactionEntity): TransactionEntity {
         val roundedCny = MoneyMath.roundCents(tx.amountCny.coerceAtLeast(0.0))
         val roundedOrig = MoneyMath.roundCents(tx.originalAmount.coerceAtLeast(0.0))
         val roundedSplit = MoneyMath.roundCents(tx.splitAmount.coerceAtLeast(0.0))
         val safeTarget = if (tx.type == "TRANSFER" && tx.targetAccountId != tx.accountId) tx.targetAccountId else null
+        val safeRefundTarget = if (tx.type == "REFUND") tx.refundTargetTxId else null
+        val safeRefunded = if (tx.type == "EXPENSE") {
+            MoneyMath.roundCents(tx.refundedAmountCny.coerceIn(0.0, roundedCny))
+        } else 0.0
         return tx.copy(
             amountCny = roundedCny,
             originalAmount = roundedOrig,
             splitAmount = roundedSplit,
-            targetAccountId = safeTarget
+            targetAccountId = safeTarget,
+            tagsCsv = normalizeTagsCsv(tx.tagsCsv),
+            refundTargetTxId = safeRefundTarget,
+            refundedAmountCny = safeRefunded
         )
     }
 
@@ -222,7 +525,7 @@ class FinanceRepository(
                     dao.adjustAccountBalance(acc.id, MoneyMath.roundCents(delta))
                 }
             }
-            "INCOME" -> {
+            "INCOME", "REFUND" -> {
                 val acc = dao.getAccountById(tx.accountId)
                 if (acc != null) {
                     val delta = if (acc.isLiability) -amount else amount
@@ -241,7 +544,7 @@ class FinanceRepository(
         }
     }
 
-    // Ledgers (safe delete migrates transactions/recurring rules to default ledger so no orphans exist)
+    // Ledgers (safe delete migrates transactions/recurring rules/templates to default ledger so no orphans exist)
     suspend fun createLedger(name: String, accentHex: Long, iconKey: String, defaultCurrency: String) {
         dao.insertLedger(
             LedgerEntity(
@@ -262,6 +565,7 @@ class FinanceRepository(
                 ?: return@withTransaction
             dao.reassignTransactionsLedger(ledger.id, fallbackId)
             dao.reassignRecurringLedger(ledger.id, fallbackId)
+            dao.reassignTemplatesLedger(ledger.id, fallbackId)
             dao.deleteBudgetsByLedger(ledger.id)
             dao.deleteLedger(ledger)
         }
@@ -292,20 +596,35 @@ class FinanceRepository(
             val fallbackId = all.firstOrNull { it.id != account.id }?.id ?: return@withTransaction false
             dao.reassignTransactionsAccount(account.id, fallbackId)
             dao.reassignTransferTargetsAccount(account.id, fallbackId)
+            dao.reassignTemplatesAccount(account.id, fallbackId)
             dao.deleteAccount(account)
             true
         }
     }
 
     // Budgets
-    suspend fun upsertBudget(ledgerId: Long, monthKey: String, categoryId: String, limitAmount: Double): Boolean {
+    suspend fun upsertBudget(
+        ledgerId: Long,
+        monthKey: String,
+        categoryId: String,
+        limitAmount: Double,
+        rolloverEnabled: Boolean = false
+    ): Boolean {
         val rounded = MoneyMath.roundCents(limitAmount)
         db.withTransaction {
             val existing = dao.findBudget(ledgerId, monthKey, categoryId)
             if (existing != null) {
-                dao.updateBudget(existing.copy(limitAmount = rounded))
+                dao.updateBudget(existing.copy(limitAmount = rounded, rolloverEnabled = rolloverEnabled))
             } else {
-                dao.insertBudget(BudgetEntity(ledgerId = ledgerId, monthKey = monthKey, categoryId = categoryId, limitAmount = rounded))
+                dao.insertBudget(
+                    BudgetEntity(
+                        ledgerId = ledgerId,
+                        monthKey = monthKey,
+                        categoryId = categoryId,
+                        limitAmount = rounded,
+                        rolloverEnabled = rolloverEnabled
+                    )
+                )
             }
         }
         return secureStore.unlockBadge("budget_guard")
@@ -398,7 +717,7 @@ class FinanceRepository(
         ledgerIdOverride: Long? = null,
         accountIdOverride: Long? = null
     ): Pair<Int, List<String>>? {
-        val confirmedTx = db.withTransaction {
+        db.withTransaction {
             val pending = dao.getPendingAutoRecordById(recordId) ?: return@withTransaction null
             val ledgers = dao.getLedgersOnce()
             val accounts = dao.getAccountsOnce()
@@ -429,15 +748,10 @@ class FinanceRepository(
             tx
         } ?: return null
 
-        val todayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val cal = Calendar.getInstance()
-        val today = todayFmt.format(cal.time)
-        cal.add(Calendar.DAY_OF_YEAR, -1)
-        val yesterday = todayFmt.format(cal.time)
         val totalCount = dao.getTransactionCount()
         val badges = mutableSetOf("first_record", "auto_master")
         if (totalCount >= 10) badges.add("asset_pilot")
-        return secureStore.updateStreakAndBadges(today, yesterday, badges)
+        return updateStreakNow(badges)
     }
 
     suspend fun dismissPendingAutoRecord(recordId: Long) = dao.deletePendingAutoRecordById(recordId)
@@ -449,7 +763,7 @@ class FinanceRepository(
         val txs = dao.getAllTransactionsOnce()
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
         val sb = StringBuilder("\uFEFF")
-        sb.appendLine("日期时间,账本,收支类型,分类,折算人民币(CNY),原币种,原金额,资金账户,备注,来源,报销/AA状态")
+        sb.appendLine("日期时间,账本,收支类型,分类,折算人民币(CNY),净支出(CNY),已退款(CNY),原币种,原金额,资金账户,标签,备注,来源,报销/AA状态")
         txs.forEach { tx ->
             val ledgerName = ledgers[tx.ledgerId]?.name ?: "默认账本"
             val accountName = accounts[tx.accountId]?.name ?: "默认账户"
@@ -457,22 +771,27 @@ class FinanceRepository(
             val typeCn = when (tx.type) {
                 "INCOME" -> "收入"
                 "TRANSFER" -> "转账"
+                "REFUND" -> "退款冲抵"
                 else -> "支出"
             }
+            val tagsText = tx.parsedTags.joinToString(" ") { "#$it" }
             val safeNote = tx.note.replace(",", "，").replace("\n", " ").replace("\r", " ")
             sb.appendLine(
                 "${fmt.format(Date(tx.timestamp))},$ledgerName,$typeCn,$catName," +
-                    "${String.format(Locale.US, "%.2f", tx.amountCny)},${tx.currencyCode}," +
-                    "${String.format(Locale.US, "%.2f", tx.originalAmount)},$accountName,$safeNote,${tx.entrySource},${tx.reimburseStatus}"
+                    "${String.format(Locale.US, "%.2f", tx.amountCny)}," +
+                    "${String.format(Locale.US, "%.2f", tx.netExpenseCny)}," +
+                    "${String.format(Locale.US, "%.2f", tx.refundedAmountCny)}," +
+                    "${tx.currencyCode},${String.format(Locale.US, "%.2f", tx.originalAmount)}," +
+                    "$accountName,$tagsText,$safeNote,${tx.entrySource},${tx.reimburseStatus}"
             )
         }
         return sb.toString()
     }
 
-    // JSON Backup & Restore (v2 format with ledgers + accounts + deduplicated transactions, backward compatible with v1)
+    // JSON Backup & Restore (v3 format with tags, refund links, budgets, quick templates; backward compatible with v1/v2)
     suspend fun buildJsonBackup(): String {
         val root = JSONObject()
-        root.put("version", 2)
+        root.put("version", 3)
         root.put("exportedAt", System.currentTimeMillis())
 
         val ledgersArr = JSONArray()
@@ -502,9 +821,39 @@ class FinanceRepository(
         }
         root.put("accounts", accountsArr)
 
+        val budgetsArr = JSONArray()
+        dao.getBudgetsOnce().forEach { b ->
+            budgetsArr.put(JSONObject().apply {
+                put("ledgerId", b.ledgerId)
+                put("monthKey", b.monthKey)
+                put("categoryId", b.categoryId)
+                put("limitAmount", b.limitAmount)
+                put("rolloverEnabled", b.rolloverEnabled)
+            })
+        }
+        root.put("budgets", budgetsArr)
+
+        val templatesArr = JSONArray()
+        dao.getQuickTemplatesOnce().forEach { t ->
+            templatesArr.put(JSONObject().apply {
+                put("title", t.title)
+                put("ledgerId", t.ledgerId)
+                put("accountId", t.accountId)
+                put("type", t.type)
+                put("amount", t.amount)
+                put("currencyCode", t.currencyCode)
+                put("categoryId", t.categoryId)
+                put("tagsCsv", t.tagsCsv)
+                put("note", t.note)
+                put("useCount", t.useCount)
+            })
+        }
+        root.put("quickTemplates", templatesArr)
+
         val txArr = JSONArray()
         dao.getAllTransactionsOnce().forEach { tx ->
             txArr.put(JSONObject().apply {
+                put("localId", tx.id)
                 put("ledgerId", tx.ledgerId)
                 put("accountId", tx.accountId)
                 if (tx.targetAccountId != null) put("targetAccountId", tx.targetAccountId)
@@ -519,6 +868,9 @@ class FinanceRepository(
                 put("entrySource", tx.entrySource)
                 put("reimburseStatus", tx.reimburseStatus)
                 put("splitAmount", tx.splitAmount)
+                put("tagsCsv", tx.tagsCsv)
+                if (tx.refundTargetTxId != null) put("refundTargetTxId", tx.refundTargetTxId)
+                put("refundedAmountCny", tx.refundedAmountCny)
             })
         }
         root.put("transactions", txArr)
@@ -529,7 +881,6 @@ class FinanceRepository(
         val root = JSONObject(jsonStr)
         val arr = root.optJSONArray("transactions") ?: return 0
         return db.withTransaction {
-            // Optional v2 ledgers & accounts restore with oldId -> localId mapping
             val ledgerIdMap = mutableMapOf<Long, Long>()
             val existingLedgersByName = dao.getLedgersOnce().associateBy { it.name }.toMutableMap()
             root.optJSONArray("ledgers")?.let { lArr ->
@@ -592,11 +943,64 @@ class FinanceRepository(
             val validLedgerIds = ledgers.map { it.id }.toSet()
             val validAccountIds = accounts.map { it.id }.toSet()
 
-            // Deduplicate against already persisted transactions
+            root.optJSONArray("budgets")?.let { bArr ->
+                for (i in 0 until bArr.length()) {
+                    val obj = bArr.optJSONObject(i) ?: continue
+                    val rawL = obj.optLong("ledgerId", fallbackLedgerId)
+                    val mappedL = ledgerIdMap[rawL] ?: rawL.takeIf { it in validLedgerIds } ?: fallbackLedgerId
+                    val mKey = obj.optString("monthKey", "")
+                    val catId = obj.optString("categoryId", "ALL")
+                    val limit = MoneyMath.roundCents(obj.optDouble("limitAmount", 0.0))
+                    if (mKey.isNotBlank() && limit > 0.0) {
+                        val existing = dao.findBudget(mappedL, mKey, catId)
+                        if (existing == null) {
+                            dao.insertBudget(
+                                BudgetEntity(
+                                    ledgerId = mappedL,
+                                    monthKey = mKey,
+                                    categoryId = catId,
+                                    limitAmount = limit,
+                                    rolloverEnabled = obj.optBoolean("rolloverEnabled", false)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            root.optJSONArray("quickTemplates")?.let { tArr ->
+                val existingTitles = dao.getQuickTemplatesOnce().map { it.title }.toMutableSet()
+                for (i in 0 until tArr.length()) {
+                    val obj = tArr.optJSONObject(i) ?: continue
+                    val title = obj.optString("title", "").trim()
+                    if (title.isBlank() || !existingTitles.add(title)) continue
+                    val rawL = obj.optLong("ledgerId", fallbackLedgerId)
+                    val rawA = obj.optLong("accountId", fallbackAccountId)
+                    val mappedL = ledgerIdMap[rawL] ?: rawL.takeIf { it in validLedgerIds } ?: fallbackLedgerId
+                    val mappedA = accountIdMap[rawA] ?: rawA.takeIf { it in validAccountIds } ?: fallbackAccountId
+                    dao.insertQuickTemplate(
+                        QuickTemplateEntity(
+                            title = title.take(32),
+                            ledgerId = mappedL,
+                            accountId = mappedA,
+                            type = obj.optString("type", "EXPENSE"),
+                            amount = MoneyMath.roundCents(obj.optDouble("amount", 0.0).coerceAtLeast(0.01)),
+                            currencyCode = obj.optString("currencyCode", "CNY"),
+                            categoryId = obj.optString("categoryId", "other_exp"),
+                            tagsCsv = normalizeTagsCsv(obj.optString("tagsCsv", "")),
+                            note = obj.optString("note", ""),
+                            useCount = obj.optInt("useCount", 0)
+                        )
+                    )
+                }
+            }
+
             val existingKeys = dao.getAllTransactionsOnce()
                 .map { "${it.timestamp}_${it.type}_${MoneyMath.roundCents(it.amountCny)}_${it.note}" }
                 .toMutableSet()
 
+            val oldTxToNewTx = mutableMapOf<Long, Long>()
+            val pendingRefundLinkFixups = mutableListOf<Pair<Long, Long>>()
             var imported = 0
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -617,6 +1021,8 @@ class FinanceRepository(
                 val key = "${ts}_${type}_${amountCny}_${note}"
                 if (!existingKeys.add(key)) continue
 
+                val oldLocalId = obj.optLong("localId", -1L)
+                val oldRefundTarget = if (obj.has("refundTargetTxId")) obj.optLong("refundTargetTxId", -1L) else -1L
                 val tx = normalizeTx(
                     TransactionEntity(
                         ledgerId = mappedLedgerId,
@@ -632,12 +1038,27 @@ class FinanceRepository(
                         timestamp = ts,
                         entrySource = obj.optString("entrySource", "MANUAL"),
                         reimburseStatus = obj.optString("reimburseStatus", "NONE"),
-                        splitAmount = obj.optDouble("splitAmount", 0.0)
+                        splitAmount = obj.optDouble("splitAmount", 0.0),
+                        tagsCsv = obj.optString("tagsCsv", ""),
+                        refundTargetTxId = null,
+                        refundedAmountCny = obj.optDouble("refundedAmountCny", 0.0)
                     )
                 )
-                dao.insertTransaction(tx)
+                val newId = dao.insertTransaction(tx)
                 applyBalanceDelta(tx, sign = 1.0)
+                if (oldLocalId > 0L) oldTxToNewTx[oldLocalId] = newId
+                if (type == "REFUND" && oldRefundTarget > 0L) {
+                    pendingRefundLinkFixups.add(newId to oldRefundTarget)
+                }
                 imported++
+            }
+            pendingRefundLinkFixups.forEach { (newRefundId, oldTargetId) ->
+                val resolvedTarget = oldTxToNewTx[oldTargetId]
+                if (resolvedTarget != null) {
+                    dao.getTransactionById(newRefundId)?.let { r ->
+                        dao.updateTransaction(r.copy(refundTargetTxId = resolvedTarget))
+                    }
+                }
             }
             imported
         }
@@ -647,7 +1068,7 @@ class FinanceRepository(
      * Cross-device atomic Firestore snapshot merge that remaps remote `localId`s to this device's
      * matched Room ledger/account IDs by name, preventing cross-device ID collisions.
      */
-    suspend fun mergeCloudSnapshot(bundle: com.example.firebase.CloudSnapshotBundle): Int {
+    suspend fun mergeCloudSnapshot(bundle: CloudSnapshotBundle): Int {
         return db.withTransaction {
             val ledgerIdMap = mutableMapOf<Long, Long>()
             if (bundle.ledgers.isNotEmpty()) {
@@ -733,14 +1154,45 @@ class FinanceRepository(
                     val targetLedger = ledgerIdMap[cb.ledgerId] ?: cb.ledgerId.takeIf { it in validLedgerIds } ?: fallbackLedger
                     val existing = dao.findBudget(targetLedger, cb.monthKey, cb.categoryId)
                     if (existing != null) {
-                        dao.updateBudget(existing.copy(limitAmount = MoneyMath.roundCents(cb.limitAmount)))
+                        dao.updateBudget(
+                            existing.copy(
+                                limitAmount = MoneyMath.roundCents(cb.limitAmount),
+                                rolloverEnabled = cb.rolloverEnabled
+                            )
+                        )
                     } else {
                         dao.insertBudget(
                             BudgetEntity(
                                 ledgerId = targetLedger,
                                 monthKey = cb.monthKey,
                                 categoryId = cb.categoryId,
-                                limitAmount = MoneyMath.roundCents(cb.limitAmount)
+                                limitAmount = MoneyMath.roundCents(cb.limitAmount),
+                                rolloverEnabled = cb.rolloverEnabled
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (bundle.quickTemplates.isNotEmpty()) {
+                val existingTemplateTitles = dao.getQuickTemplatesOnce().map { it.title }.toMutableSet()
+                bundle.quickTemplates.forEach { cqt ->
+                    val title = cqt.title.trim()
+                    if (title.isNotBlank() && existingTemplateTitles.add(title)) {
+                        val mappedLedger = ledgerIdMap[cqt.ledgerId] ?: cqt.ledgerId.takeIf { it in validLedgerIds } ?: fallbackLedger
+                        val mappedAccount = accountIdMap[cqt.accountId] ?: cqt.accountId.takeIf { it in validAccountIds } ?: fallbackAccount
+                        dao.insertQuickTemplate(
+                            QuickTemplateEntity(
+                                title = title.take(32),
+                                ledgerId = mappedLedger,
+                                accountId = mappedAccount,
+                                type = cqt.type,
+                                amount = MoneyMath.roundCents(cqt.amount.coerceAtLeast(0.01)),
+                                currencyCode = cqt.currencyCode,
+                                categoryId = cqt.categoryId,
+                                tagsCsv = normalizeTagsCsv(cqt.tagsCsv),
+                                note = cqt.note,
+                                useCount = cqt.useCount
                             )
                         )
                     }
@@ -751,6 +1203,8 @@ class FinanceRepository(
                 .map { "${it.timestamp}_${it.type}_${MoneyMath.roundCents(it.amountCny)}_${it.note}" }
                 .toMutableSet()
 
+            val oldTxToNewTx = mutableMapOf<Long, Long>()
+            val pendingRefundLinkFixups = mutableListOf<Pair<Long, Long>>()
             var mergedCount = 0
             bundle.transactions.forEach { ct ->
                 val roundedAmt = MoneyMath.roundCents(ct.amountCny)
@@ -761,7 +1215,7 @@ class FinanceRepository(
                     val mappedTarget = ct.targetAccountId?.let { rawT ->
                         (accountIdMap[rawT] ?: rawT.takeIf { it in validAccountIds })?.takeIf { it != mappedAccount }
                     }
-                    dao.insertTransaction(
+                    val newId = dao.insertTransaction(
                         normalizeTx(
                             TransactionEntity(
                                 ledgerId = mappedLedger,
@@ -777,11 +1231,26 @@ class FinanceRepository(
                                 timestamp = ct.recordedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
                                 entrySource = ct.entrySource,
                                 reimburseStatus = ct.reimburseStatus,
-                                splitAmount = ct.splitAmount
+                                splitAmount = ct.splitAmount,
+                                tagsCsv = ct.tagsCsv,
+                                refundTargetTxId = null,
+                                refundedAmountCny = ct.refundedAmountCny
                             )
                         )
                     )
+                    if (ct.localId > 0L) oldTxToNewTx[ct.localId] = newId
+                    if (ct.type == "REFUND" && ct.refundTargetTxId != null && ct.refundTargetTxId > 0L) {
+                        pendingRefundLinkFixups.add(newId to ct.refundTargetTxId)
+                    }
                     mergedCount++
+                }
+            }
+            pendingRefundLinkFixups.forEach { (newRefundId, oldTargetId) ->
+                val resolvedTarget = oldTxToNewTx[oldTargetId]
+                if (resolvedTarget != null) {
+                    dao.getTransactionById(newRefundId)?.let { r ->
+                        dao.updateTransaction(r.copy(refundTargetTxId = resolvedTarget))
+                    }
                 }
             }
             mergedCount

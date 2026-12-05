@@ -61,6 +61,7 @@ import com.example.ai.LocalModelRuntimeState
 import com.example.auto.NotificationHelper
 import com.example.data.FinanceCatalog
 import com.example.data.LedgerEntity
+import com.example.data.QuickTemplateEntity
 import com.example.firebase.CloudLiveStatus
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaFrostedButton
@@ -68,6 +69,8 @@ import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
+import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.sheets.QuickTemplateManagerSheet
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.FinanceDashboardState
 import com.example.viewmodel.UpdateCheckUiState
@@ -98,6 +101,11 @@ fun ProfileHubScreen(
     onSetDarkMode: (Boolean) -> Unit,
     onTogglePrivacyMask: () -> Unit,
     onSetBiometricLock: (Boolean) -> Unit,
+    onSetPaydayStartDay: (Int) -> Unit,
+    onSetBudgetRolloverEnabled: (Boolean) -> Unit,
+    onSaveQuickTemplate: (String, String, Double, String, String, Long, String, String) -> Unit,
+    onDeleteQuickTemplate: (QuickTemplateEntity) -> Unit,
+    onExecuteQuickTemplate: (QuickTemplateEntity) -> Unit,
     onSetAutoListenSources: (Boolean, Boolean, Boolean) -> Unit,
     onSimulatePaymentNotify: (String, String, Double, String) -> Unit,
     onExportCsv: (Uri) -> Unit,
@@ -107,6 +115,7 @@ fun ProfileHubScreen(
     val luma = LocalLumaColors.current
     val context = LocalContext.current
     var showCreateLedgerDialog by remember { mutableStateOf(false) }
+    var showTemplateManager by remember { mutableStateOf(false) }
 
     val listenerEnabled = NotificationHelper.isNotificationListenerEnabled(context)
 
@@ -337,6 +346,95 @@ fun ProfileHubScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // 2.5 Payday Cycle, Budget Rollover & Quick Templates Hub
+        item {
+            LumaGlassCard {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(LumaIcons.CalendarMonth, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(20.dp))
+                    Text("发薪日记账周期与效率工具", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    text = "当前统计周期：${state.activeCycle.displayTitle}（每月 ${state.prefs.paydayStartDay} 日起算）",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = luma.champagne
+                )
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    listOf(1, 5, 10, 15, 20, 25).forEach { dayOpt ->
+                        val active = state.prefs.paydayStartDay == dayOpt
+                        Box(
+                            modifier = Modifier
+                                .testTag("payday_preset_$dayOpt")
+                                .then(
+                                    if (active) Modifier.clip(RoundedCornerShape(11.dp)).background(luma.fabContainer)
+                                    else Modifier.lumaLiquidGlass(shape = RoundedCornerShape(11.dp), elevation = 1.dp, borderWidth = 0.65.dp)
+                                )
+                                .clickable { onSetPaydayStartDay(dayOpt) }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (dayOpt == 1) "1日(自然月)" else "${dayOpt}日",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) luma.fabContent else luma.textPrimary,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("自定义起算日 (1-28日)", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { if (state.prefs.paydayStartDay > 1) onSetPaydayStartDay(state.prefs.paydayStartDay - 1) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("-") }
+                        Text(
+                            text = "${state.prefs.paydayStartDay} 日",
+                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                            color = luma.textPrimary
+                        )
+                        OutlinedButton(
+                            onClick = { if (state.prefs.paydayStartDay < 28) onSetPaydayStartDay(state.prefs.paydayStartDay + 1) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(10.dp)
+                        ) { Text("+") }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("跨周期预算结转", style = MaterialTheme.typography.bodyLarge, color = luma.textPrimary)
+                        Text("上周期预算结余或超支自动计入下周期每日可花额度", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                    }
+                    Switch(
+                        checked = state.prefs.budgetRolloverEnabled,
+                        onCheckedChange = onSetBudgetRolloverEnabled
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                LumaFrostedButton(
+                    text = "管理 2 秒常用消费速记模板（共 ${state.quickTemplates.size} 个）",
+                    icon = LumaIcons.BookmarkAdd,
+                    onClick = { showTemplateManager = true },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
 
@@ -779,6 +877,18 @@ fun ProfileHubScreen(
                 }) { Text("创建") }
             },
             dismissButton = { TextButton(onClick = { showCreateLedgerDialog = false }) { Text("取消") } }
+        )
+    }
+
+    if (showTemplateManager) {
+        QuickTemplateManagerSheet(
+            templates = state.quickTemplates,
+            accounts = state.accounts,
+            privacyMask = state.prefs.privacyMask,
+            onCreateTemplate = onSaveQuickTemplate,
+            onDeleteTemplate = onDeleteQuickTemplate,
+            onExecuteTemplate = onExecuteQuickTemplate,
+            onDismiss = { showTemplateManager = false }
         )
     }
 }

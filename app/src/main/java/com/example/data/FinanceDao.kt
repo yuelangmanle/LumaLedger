@@ -58,6 +58,15 @@ interface FinanceDao {
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun getTransactionById(id: Long): TransactionEntity?
 
+    @Query("SELECT * FROM transactions WHERE id IN (:ids)")
+    suspend fun getTransactionsByIds(ids: List<Long>): List<TransactionEntity>
+
+    @Query("SELECT * FROM transactions WHERE refundTargetTxId = :targetTxId")
+    suspend fun getRefundsForTarget(targetTxId: Long): List<TransactionEntity>
+
+    @Query("UPDATE transactions SET refundTargetTxId = NULL WHERE refundTargetTxId = :targetTxId")
+    suspend fun clearRefundTargetLinks(targetTxId: Long)
+
     @Query("SELECT COUNT(*) FROM transactions")
     suspend fun getTransactionCount(): Int
 
@@ -72,6 +81,12 @@ interface FinanceDao {
 
     @Query("UPDATE recurring_rules SET ledgerId = :targetLedgerId WHERE ledgerId = :oldLedgerId")
     suspend fun reassignRecurringLedger(oldLedgerId: Long, targetLedgerId: Long)
+
+    @Query("UPDATE quick_templates SET ledgerId = :targetLedgerId WHERE ledgerId = :oldLedgerId")
+    suspend fun reassignTemplatesLedger(oldLedgerId: Long, targetLedgerId: Long)
+
+    @Query("UPDATE quick_templates SET accountId = :targetAccountId WHERE accountId = :oldAccountId")
+    suspend fun reassignTemplatesAccount(oldAccountId: Long, targetAccountId: Long)
 
     @Query("DELETE FROM budgets WHERE ledgerId = :ledgerId")
     suspend fun deleteBudgetsByLedger(ledgerId: Long)
@@ -91,6 +106,9 @@ interface FinanceDao {
     // Budgets
     @Query("SELECT * FROM budgets ORDER BY id ASC")
     fun observeBudgets(): Flow<List<BudgetEntity>>
+
+    @Query("SELECT * FROM budgets ORDER BY id ASC")
+    suspend fun getBudgetsOnce(): List<BudgetEntity>
 
     @Query("SELECT * FROM budgets WHERE ledgerId = :ledgerId AND monthKey = :monthKey AND categoryId = :categoryId LIMIT 1")
     suspend fun findBudget(ledgerId: Long, monthKey: String, categoryId: String): BudgetEntity?
@@ -161,4 +179,23 @@ interface FinanceDao {
 
     @Query("DELETE FROM pending_auto_records WHERE id = :id")
     suspend fun deletePendingAutoRecordById(id: Long)
+
+    // Quick Templates (2-Second One-Tap Recording)
+    @Query("SELECT * FROM quick_templates ORDER BY useCount DESC, lastUsedAt DESC, id ASC")
+    fun observeQuickTemplates(): Flow<List<QuickTemplateEntity>>
+
+    @Query("SELECT * FROM quick_templates ORDER BY useCount DESC, lastUsedAt DESC, id ASC")
+    suspend fun getQuickTemplatesOnce(): List<QuickTemplateEntity>
+
+    @Query("SELECT * FROM quick_templates WHERE id = :id LIMIT 1")
+    suspend fun getQuickTemplateById(id: Long): QuickTemplateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertQuickTemplate(template: QuickTemplateEntity): Long
+
+    @Update
+    suspend fun updateQuickTemplate(template: QuickTemplateEntity)
+
+    @Delete
+    suspend fun deleteQuickTemplate(template: QuickTemplateEntity)
 }

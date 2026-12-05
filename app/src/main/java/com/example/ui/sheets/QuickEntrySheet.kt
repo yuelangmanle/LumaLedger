@@ -12,12 +12,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,14 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -40,8 +34,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -67,12 +61,14 @@ import com.example.ai.ParsedTransactionDraft
 import com.example.data.FinanceCatalog
 import com.example.data.MoneyMath
 import com.example.data.TransactionEntity
+import com.example.data.normalizeTagsCsv
+import com.example.data.normalizeTagsList
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
-import com.example.ui.components.lumaFrostedGlass
+import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
 import com.example.viewmodel.AiUiState
@@ -91,6 +87,7 @@ fun QuickEntrySheet(
     incomingImageUri: Uri?,
     onDismiss: () -> Unit,
     onSaveSingle: (TransactionEntity, TransactionEntity?) -> Unit,
+    onSaveQuickTemplate: ((title: String, type: String, amount: Double, currencyCode: String, categoryId: String, accountId: Long, tagsCsv: String, note: String) -> Unit)? = null,
     onParseNaturalText: (String) -> Unit,
     onParseReceiptUri: (Uri, String) -> Unit,
     onUpdateDraft: (ParsedTransactionDraft) -> Unit,
@@ -133,6 +130,14 @@ fun QuickEntrySheet(
     var reimburseMode by remember(editingTx) { mutableStateOf(editingTx?.reimburseStatus ?: "NONE") }
     var aaPeopleCount by remember { mutableIntStateOf(2) }
 
+    // Multi-Tag & Quick Template State
+    var selectedTags by remember(editingTx) {
+        mutableStateOf(editingTx?.parsedTags?.toSet() ?: emptySet())
+    }
+    var customTagInput by remember(editingTx) { mutableStateOf("") }
+    var saveAsTemplate by remember(editingTx) { mutableStateOf(false) }
+    var templateTitle by remember(editingTx) { mutableStateOf("") }
+
     // AI Single / Receipt & Batch State
     var aiSingleInput by remember(incomingText) { mutableStateOf(incomingText ?: "") }
     var aiBatchInput by remember(incomingText) { mutableStateOf(incomingText ?: "") }
@@ -145,7 +150,7 @@ fun QuickEntrySheet(
         }
     }
 
-    // Zero-permission Android Photo Picker (Google Play Policy compliant!)
+    // Zero-permission Android Photo Picker (Google Play Policy compliant)
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -181,7 +186,7 @@ fun QuickEntrySheet(
                     color = luma.textPrimary
                 )
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Rounded.Close, contentDescription = "关闭", tint = luma.textSecondary)
+                    Icon(LumaIcons.Close, contentDescription = "关闭", tint = luma.textSecondary)
                 }
             }
 
@@ -194,7 +199,7 @@ fun QuickEntrySheet(
             }
 
             when (QuickEntryTab.entries[activeTabIdx]) {
-                // ============ 1. MANUAL ENTRY WITH CALCULATOR, MULTI-CURRENCY & AA/REIMBURSE ============
+                // ============ 1. MANUAL ENTRY WITH CALCULATOR, TAGS, TEMPLATE & MULTI-CURRENCY ============
                 QuickEntryTab.MANUAL -> {
                     LumaSegmentedControl(
                         items = listOf("支出", "收入", "账户转账"),
@@ -342,6 +347,64 @@ fun QuickEntrySheet(
                         }
                     }
 
+                    // Multi-Tag Selector Strip (#出差 #装修 etc.)
+                    if (flowIdx != 2) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Icon(LumaIcons.Label, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
+                                Text("账单多标签（支持跨分类统计）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                            }
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                items(state.allKnownTags) { tag ->
+                                    val active = tag in selectedTags
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(if (active) luma.champagne else luma.glassSurface)
+                                            .border(0.7.dp, if (active) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(11.dp))
+                                            .clickable {
+                                                selectedTags = if (active) selectedTags - tag else selectedTags + tag
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = "#$tag",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (active) Color.White else luma.textSecondary,
+                                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedTextField(
+                                    value = customTagInput,
+                                    onValueChange = { customTagInput = it },
+                                    placeholder = { Text("自定义标签，如：京都、宠物") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    enabled = customTagInput.isNotBlank(),
+                                    onClick = {
+                                        val parsed = normalizeTagsList(customTagInput)
+                                        if (parsed.isNotEmpty()) {
+                                            selectedTags = selectedTags + parsed
+                                            customTagInput = ""
+                                        }
+                                    }
+                                ) {
+                                    Text("+ 添加标签")
+                                }
+                            }
+                        }
+                    }
+
                     // Reimburse / AA Split Toggle (for Expense)
                     if (flowIdx == 0) {
                         Row(
@@ -381,6 +444,36 @@ fun QuickEntrySheet(
                             .testTag("manual_note_input")
                     )
 
+                    // Optional "Save as 2-Second Quick Template" toggle on new Expense/Income
+                    if (editingTx == null && flowIdx != 2 && onSaveQuickTemplate != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(luma.glassSurface)
+                                .border(0.65.dp, luma.glassBorderSubtle, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(LumaIcons.BookmarkAdd, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(17.dp))
+                                Text("同时存为常用速记模板", style = MaterialTheme.typography.labelLarge, color = luma.textPrimary)
+                            }
+                            Switch(checked = saveAsTemplate, onCheckedChange = { saveAsTemplate = it })
+                        }
+                        if (saveAsTemplate) {
+                            OutlinedTextField(
+                                value = templateTitle,
+                                onValueChange = { templateTitle = it },
+                                placeholder = { Text("模板短名（留空默认用备注或分类名）") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+
                     // Tactile Calculator Keypad (exact integer-cent precision via MoneyMath)
                     CalculatorKeypad(
                         onKey = { key ->
@@ -411,6 +504,9 @@ fun QuickEntrySheet(
                                     "PENDING_AA" -> MoneyMath.roundCents(cnyAmt * (aaPeopleCount - 1).toDouble() / aaPeopleCount.toDouble())
                                     else -> 0.0
                                 }
+                                val pendingCustomTags = normalizeTagsList(customTagInput)
+                                val mergedTagsCsv = if (type == "TRANSFER") "" else normalizeTagsCsv((selectedTags + pendingCustomTags).joinToString(","))
+
                                 val tx = TransactionEntity(
                                     id = editingTx?.id ?: 0L,
                                     ledgerId = editingTx?.ledgerId ?: state.selectedLedger?.id ?: 1L,
@@ -426,9 +522,28 @@ fun QuickEntrySheet(
                                     timestamp = editingTx?.timestamp ?: System.currentTimeMillis(),
                                     entrySource = editingTx?.entrySource ?: "MANUAL",
                                     reimburseStatus = if (type == "EXPENSE") reimburseMode else "NONE",
-                                    splitAmount = splitCny
+                                    splitAmount = splitCny,
+                                    tagsCsv = mergedTagsCsv,
+                                    refundTargetTxId = editingTx?.refundTargetTxId,
+                                    refundedAmountCny = editingTx?.refundedAmountCny ?: 0.0
                                 )
                                 onSaveSingle(tx, editingTx)
+
+                                if (editingTx == null && saveAsTemplate && type != "TRANSFER" && onSaveQuickTemplate != null) {
+                                    val resolvedTitle = templateTitle.trim().ifBlank {
+                                        note.trim().ifBlank { FinanceCatalog.findCategory(selectedCategoryId).name }
+                                    }
+                                    onSaveQuickTemplate(
+                                        resolvedTitle,
+                                        type,
+                                        MoneyMath.roundCents(rawAmt),
+                                        c.code,
+                                        selectedCategoryId,
+                                        selectedAccountId,
+                                        mergedTagsCsv,
+                                        note.trim()
+                                    )
+                                }
                             }
                         }
                     )
@@ -685,10 +800,11 @@ private fun CalculatorKeypad(
                                         .clip(shape)
                                         .background(luma.fabContainer)
                                 } else {
-                                    Modifier.lumaFrostedGlass(
+                                    Modifier.lumaLiquidGlass(
                                         shape = shape,
                                         elevation = 2.dp,
-                                        tintAlpha = if (isOp) (if (luma.isDark) 0.65f else 0.72f) else null
+                                        tintAlpha = if (isOp) (if (luma.isDark) 0.65f else 0.72f) else null,
+                                        borderWidth = 0.75.dp
                                     )
                                 }
                             )

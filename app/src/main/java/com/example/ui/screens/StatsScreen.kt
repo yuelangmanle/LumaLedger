@@ -1,10 +1,13 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,8 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,74 +36,110 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.FinanceCatalog
 import com.example.data.TransactionEntity
-import com.example.ui.components.DonutSlice
-import com.example.ui.components.LumaDonutChartCanvas
+import com.example.domain.BillingCycleEngine
+import com.example.domain.HabitAnalyticsEngine
+import com.example.ui.components.LumaAnomalyAlertCard
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
+import com.example.ui.components.LumaInteractive6MonthTrendChart
+import com.example.ui.components.LumaInteractiveDonutChart
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.LumaSegmentedControl
-import com.example.ui.components.LumaTrendLineCanvas
+import com.example.ui.components.LumaSpendingCalendarHeatmap
+import com.example.ui.components.LumaWeekdayWeekendCard
 import com.example.ui.components.formatMoney
+import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.sheets.CategoryOrTagDrillDownSheet
+import com.example.ui.sheets.RefundOffsetDialog
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneySmallStyle
 import com.example.viewmodel.FinanceDashboardState
-import java.util.Calendar
 import java.util.Locale
+import kotlin.math.abs
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StatsScreen(
     state: FinanceDashboardState,
+    onEditTx: (TransactionEntity) -> Unit,
+    onDeleteTx: (TransactionEntity) -> Unit,
+    onRefundOffset: (TransactionEntity, Double, Long, String) -> Unit,
     onSettleReimburse: (TransactionEntity, Long) -> Unit
 ) {
     val luma = LocalLumaColors.current
-    var periodIdx by remember { mutableIntStateOf(0) } // 0 = 月度, 1 = 年度
-    var flowTypeIdx by remember { mutableIntStateOf(0) } // 0 = 支出, 1 = 收入
+    var periodIdx by remember { mutableIntStateOf(0) } // 0 = 周期(月度), 1 = 全年
+    var flowTypeIdx by remember { mutableIntStateOf(0) } // 0 = 净支出, 1 = 收入
     var selectedCatId by remember { mutableStateOf<String?>(null) }
 
+    var drillDownCatId by remember { mutableStateOf<String?>(null) }
+    var drillDownTag by remember { mutableStateOf<String?>(null) }
+    var refundTargetTx by remember { mutableStateOf<TransactionEntity?>(null) }
+
+    val ledgerId = state.selectedLedger?.id ?: 1L
     val targetType = if (flowTypeIdx == 0) "EXPENSE" else "INCOME"
-    val sourceTxs = remember(state.monthTransactions, state.yearTransactions, periodIdx, targetType) {
-        val base = if (periodIdx == 0) state.monthTransactions else state.yearTransactions
-        base.filter { it.type == targetType }
+
+    val basePeriodTxs = remember(state.cycleTransactions, state.yearTransactions, periodIdx) {
+        if (periodIdx == 0) state.cycleTransactions else state.yearTransactions
     }
 
-    val totalAmount = remember(sourceTxs) { sourceTxs.sumOf { it.amountCny } }
-
-    val categoryRanking = remember(sourceTxs) {
-        sourceTxs.groupBy { it.categoryId }
-            .map { (catId, list) ->
-                val cat = FinanceCatalog.findCategory(catId)
-                Triple(cat, list.sumOf { it.amountCny }, list.size)
-            }
-            .sortedByDescending { it.second }
-    }
-
-    val slices = remember(categoryRanking) {
-        categoryRanking.map { (cat, sum, _) ->
-            DonutSlice(id = cat.id, label = cat.name, value = sum, color = cat.color)
-        }
-    }
-
-    val trendPoints = remember(sourceTxs, periodIdx) {
-        val cal = Calendar.getInstance()
+    val prevPeriodTxs = remember(state.allTransactions, ledgerId, state.selectedYear, state.selectedMonth, state.prefs.paydayStartDay, periodIdx) {
         if (periodIdx == 0) {
-            val byDay = sourceTxs.groupBy { tx ->
-                cal.timeInMillis = tx.timestamp
-                cal.get(Calendar.DAY_OF_MONTH)
-            }.mapValues { (_, list) -> list.sumOf { it.amountCny } }
-            val days = byDay.keys.sorted()
-            if (days.isEmpty()) listOf("1日" to 0.0, "15日" to 0.0, "30日" to 0.0)
-            else days.map { d -> "${d}日" to (byDay[d] ?: 0.0) }
+            val (py, pm) = BillingCycleEngine.shiftAnchor(state.selectedYear, state.selectedMonth, -1)
+            val prevCycle = BillingCycleEngine.cycleFor(py, pm, state.prefs.paydayStartDay)
+            BillingCycleEngine.filterTransactionsInCycle(state.allTransactions, ledgerId, prevCycle)
         } else {
-            val byMonth = sourceTxs.groupBy { tx ->
-                cal.timeInMillis = tx.timestamp
-                cal.get(Calendar.MONTH) + 1
-            }.mapValues { (_, list) -> list.sumOf { it.amountCny } }
-            (1..12).map { m -> "${m}月" to (byMonth[m] ?: 0.0) }
+            BillingCycleEngine.filterTransactionsInYear(state.allTransactions, ledgerId, state.selectedYear - 1)
         }
+    }
+
+    val prevYearSamePeriodTxs = remember(state.allTransactions, ledgerId, state.selectedYear, state.selectedMonth, state.prefs.paydayStartDay, periodIdx) {
+        if (periodIdx == 0) {
+            val yoyCycle = BillingCycleEngine.cycleFor(state.selectedYear - 1, state.selectedMonth, state.prefs.paydayStartDay)
+            BillingCycleEngine.filterTransactionsInCycle(state.allTransactions, ledgerId, yoyCycle)
+        } else {
+            BillingCycleEngine.filterTransactionsInYear(state.allTransactions, ledgerId, state.selectedYear - 1)
+        }
+    }
+
+    val comparison = remember(basePeriodTxs, prevPeriodTxs, prevYearSamePeriodTxs, targetType) {
+        HabitAnalyticsEngine.computePeriodComparison(basePeriodTxs, prevPeriodTxs, prevYearSamePeriodTxs, targetType)
+    }
+
+    val categoryStats = remember(basePeriodTxs, prevPeriodTxs, prevYearSamePeriodTxs, targetType) {
+        HabitAnalyticsEngine.computeCategoryBreakdown(basePeriodTxs, prevPeriodTxs, prevYearSamePeriodTxs, targetType)
+    }
+
+    val sixMonthTrend = remember(state.allTransactions, ledgerId, state.selectedYear, state.selectedMonth, state.prefs.paydayStartDay) {
+        HabitAnalyticsEngine.computeSixMonthTrend(
+            allTransactions = state.allTransactions,
+            ledgerId = ledgerId,
+            anchorYear = state.selectedYear,
+            anchorMonth = state.selectedMonth,
+            paydayStartDay = state.prefs.paydayStartDay
+        )
+    }
+
+    val heatmapCells = remember(state.cycleTransactions, state.activeCycle, targetType) {
+        HabitAnalyticsEngine.computeCalendarHeatmap(state.cycleTransactions, state.activeCycle, targetType)
+    }
+
+    val weekdayWeekend = remember(heatmapCells) {
+        HabitAnalyticsEngine.computeWeekdayVsWeekend(heatmapCells)
+    }
+
+    val anomalies = remember(state.allTransactions, ledgerId, state.activeCycle, flowTypeIdx, periodIdx) {
+        if (flowTypeIdx == 0 && periodIdx == 0) {
+            HabitAnalyticsEngine.detectSpendingAnomalies(state.allTransactions, ledgerId, state.activeCycle)
+        } else emptyList()
+    }
+
+    val tagStats = remember(basePeriodTxs, targetType) {
+        HabitAnalyticsEngine.computeTagStats(basePeriodTxs, targetType)
     }
 
     val pendingReimburseList = remember(state.allTransactions) {
@@ -118,21 +155,23 @@ fun StatsScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 0. Header & Liquid Glass Segmented Controls
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 LumaScreenHeader(
                     eyebrow = "ANALYTICS · ${state.selectedLedger?.name ?: "日常账本"}",
-                    title = "财务统计"
+                    title = "消费习惯与统计",
+                    subtitle = if (periodIdx == 0) "当前统计周期：${state.activeCycle.displayTitle}" else "${state.selectedYear} 全年总览"
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     LumaSegmentedControl(
-                        items = listOf("${state.selectedMonth}月", "${state.selectedYear}全年"),
+                        items = listOf("${state.selectedMonth}月周期", "${state.selectedYear}全年"),
                         selectedIndex = periodIdx,
                         onSelect = { periodIdx = it; selectedCatId = null },
                         modifier = Modifier.weight(1f)
                     )
                     LumaSegmentedControl(
-                        items = listOf("支出", "收入"),
+                        items = listOf("净支出", "收入"),
                         selectedIndex = flowTypeIdx,
                         onSelect = { flowTypeIdx = it; selectedCatId = null },
                         modifier = Modifier.weight(1f)
@@ -141,41 +180,58 @@ fun StatsScreen(
             }
         }
 
-        // Donut Chart Glass Card
+        // 1. Period Total + MoM / YoY Variance Card
         item {
             LumaGlassCard {
-                val selectedSlice = slices.firstOrNull { it.id == selectedCatId }
-                Text(
-                    text = if (flowTypeIdx == 0) "分类支出结构" else "分类收入来源",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = luma.textPrimary
-                )
-                Spacer(Modifier.height(14.dp))
-                Box(
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.Center
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LumaDonutChartCanvas(
-                        slices = slices,
-                        selectedId = selectedCatId,
-                        centerTitle = selectedSlice?.label ?: if (flowTypeIdx == 0) "总支出" else "总收入",
-                        centerAmount = formatMoney(selectedSlice?.value ?: totalAmount, state.prefs.privacyMask),
-                        modifier = Modifier.size(196.dp)
-                    )
-                }
-                if (slices.isNotEmpty()) {
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        text = "点击下方分类可高亮聚焦对应扇区",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.textTertiary,
-                        modifier = Modifier.align(Alignment.CenterHorizontally)
-                    )
+                    Column {
+                        Text(
+                            text = if (flowTypeIdx == 0) "本时段净支出（已扣退款）" else "本时段总收入",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.textSecondary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = formatMoney(comparison.currentTotal, state.prefs.privacyMask),
+                            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (flowTypeIdx == 0) luma.textPrimary else luma.incomeGreen
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        VarianceBadge(
+                            prefix = if (periodIdx == 0) "环比" else "较去年",
+                            deltaPct = comparison.momPct,
+                            inversePositiveIsWarning = flowTypeIdx == 0
+                        )
+                        if (periodIdx == 0) {
+                            VarianceBadge(
+                                prefix = "同比",
+                                deltaPct = comparison.yoyPct,
+                                inversePositiveIsWarning = flowTypeIdx == 0
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // Trend Line Chart Glass Card
+        // 2. Spending Spike Anomaly Alert Banner
+        if (anomalies.isNotEmpty()) {
+            item {
+                LumaAnomalyAlertCard(
+                    anomalies = anomalies,
+                    privacyMask = state.prefs.privacyMask,
+                    onInspectCategory = { alert -> drillDownCatId = alert.category.id }
+                )
+            }
+        }
+
+        // 3. Recharts-Style Interactive Donut Chart Card (Tap / Drag + Floating Glass Tooltip + Drill Down)
         item {
             LumaGlassCard {
                 Row(
@@ -184,53 +240,106 @@ fun StatsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (periodIdx == 0) "当月每日波动趋势" else "${state.selectedYear}年月度走势",
+                        text = if (flowTypeIdx == 0) "分类消费习惯分布" else "分类收入结构分布",
                         style = MaterialTheme.typography.titleMedium,
                         color = luma.textPrimary
                     )
                     Text(
-                        text = "共 ${sourceTxs.size} 笔",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = luma.textSecondary
+                        text = "可直接在环上滑动触摸",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.champagne
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                LumaTrendLineCanvas(
-                    points = trendPoints,
-                    lineColor = if (flowTypeIdx == 0) luma.champagne else luma.incomeGreen,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
+                Spacer(Modifier.height(8.dp))
+                LumaInteractiveDonutChart(
+                    stats = categoryStats,
+                    selectedCategoryId = selectedCatId,
+                    onSelectCategory = { selectedCatId = it },
+                    onDrillDownCategory = { stat -> drillDownCatId = stat.category.id },
+                    centerTitle = if (flowTypeIdx == 0) "总净支出" else "总收入",
+                    centerAmount = formatMoney(comparison.currentTotal, state.prefs.privacyMask),
+                    privacyMask = state.prefs.privacyMask
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(trendPoints.firstOrNull()?.first.orEmpty(), style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
-                    Text(trendPoints.lastOrNull()?.first.orEmpty(), style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
-                }
             }
         }
 
-        // Category Leaderboard
+        // 4. Interactive 6-Month Cashflow Bar + Net Savings Trend Curve
         item {
             LumaGlassCard {
-                Text("分类排行榜", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("近 6 个周期收支与净储蓄趋势", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                        Text("绿柱收入 · 珊瑚净支出 · 金线净储蓄", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LumaInteractive6MonthTrendChart(
+                    points = sixMonthTrend,
+                    privacyMask = state.prefs.privacyMask
+                )
+            }
+        }
+
+        // 5. Spending Calendar Heatmap & Workday vs Weekend Habit Analysis
+        item {
+            LumaGlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("${state.selectedMonth}月周期消费日历热力图", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                    Text("点日期看单日花费", style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
+                }
                 Spacer(Modifier.height(12.dp))
-                if (categoryRanking.isEmpty()) {
-                    Text("当前时段暂无数据，记一笔即可实时生成图表与排行。", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
+                LumaSpendingCalendarHeatmap(
+                    cells = heatmapCells,
+                    privacyMask = state.prefs.privacyMask
+                )
+            }
+        }
+
+        item {
+            LumaWeekdayWeekendCard(
+                summary = weekdayWeekend,
+                privacyMask = state.prefs.privacyMask
+            )
+        }
+
+        // 6. Click-to-Drill-Down Category Ranking Card
+        item {
+            LumaGlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("分类排行（点击下钻查明细）", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                    Text("共 ${categoryStats.sumOf { it.txCount }} 笔", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                }
+                Spacer(Modifier.height(12.dp))
+                if (categoryStats.isEmpty()) {
+                    Text("当前时段暂无数据，记一笔即可生成交互式习惯分析。", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        categoryRanking.forEach { (cat, sum, count) ->
-                            val pct = if (totalAmount > 0) (sum / totalAmount).toFloat() else 0f
-                            val highlighted = selectedCatId == cat.id
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        categoryStats.forEach { stat ->
+                            val highlighted = selectedCatId == stat.category.id
+                            val pctFrac = (stat.sharePct / 100f).coerceIn(0f, 1f)
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .testTag("stats_category_row_${stat.category.id}")
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(if (highlighted) cat.color.copy(alpha = 0.1f) else Color.Transparent)
-                                    .clickable { selectedCatId = if (highlighted) null else cat.id }
-                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                                    .background(if (highlighted) stat.category.color.copy(alpha = 0.12f) else Color.Transparent)
+                                    .clickable {
+                                        selectedCatId = stat.category.id
+                                        drillDownCatId = stat.category.id
+                                    }
+                                    .padding(vertical = 7.dp, horizontal = 6.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -238,40 +347,52 @@ fun StatsScreen(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(34.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(cat.color.copy(alpha = 0.15f)),
+                                            .size(36.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(stat.category.color.copy(alpha = 0.15f)),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(cat.icon, contentDescription = null, tint = cat.color, modifier = Modifier.size(18.dp))
+                                        Icon(stat.category.icon, contentDescription = null, tint = stat.category.color, modifier = Modifier.size(18.dp))
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = "${stat.category.name} · ${stat.txCount}笔",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = luma.textPrimary
+                                            )
+                                            stat.momDeltaPct?.let { delta ->
+                                                val sign = if (delta >= 0) "↑" else "↓"
+                                                Text(
+                                                    text = "$sign${String.format(Locale.US, "%.0f", abs(delta))}%",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (flowTypeIdx == 0 && delta > 20) luma.expenseCoral else luma.textTertiary
+                                                )
+                                            }
+                                        }
                                         Text(
-                                            text = "${cat.name} · ${count}笔",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = luma.textPrimary
-                                        )
-                                        Text(
-                                            text = "占比 ${String.format(Locale.US, "%.1f", pct * 100)}%",
+                                            text = "占比 ${String.format(Locale.US, "%.1f", stat.sharePct)}% · 点击管理全部账单",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = luma.textSecondary
                                         )
                                     }
                                     Text(
-                                        text = formatMoney(sum, state.prefs.privacyMask),
+                                        text = formatMoney(stat.amount, state.prefs.privacyMask),
                                         style = LumaMoneySmallStyle,
                                         color = luma.textPrimary
                                     )
+                                    Spacer(Modifier.width(4.dp))
+                                    Icon(LumaIcons.ChevronRight, contentDescription = "下钻查看", tint = luma.textTertiary, modifier = Modifier.size(16.dp))
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 LinearProgressIndicator(
-                                    progress = { pct.coerceIn(0f, 1f) },
+                                    progress = { pctFrac },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(4.dp)),
-                                    color = cat.color,
+                                    color = stat.category.color,
                                     trackColor = luma.hairline
                                 )
                             }
@@ -281,7 +402,61 @@ fun StatsScreen(
             }
         }
 
-        // Pending Reimbursements & AA Splits Settlement Panel
+        // 7. Cross-Category #Tag Analytics Leaderboard
+        if (tagStats.isNotEmpty()) {
+            item {
+                LumaGlassCard {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(LumaIcons.Label, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(18.dp))
+                            Text("跨分类 #标签 聚合统计", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                        }
+                        Text("${tagStats.size} 个活跃标签", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        tagStats.forEach { tagItem ->
+                            val topCat = FinanceCatalog.findCategory(tagItem.topCategoryId)
+                            Row(
+                                modifier = Modifier
+                                    .lumaLiquidGlass(
+                                        shape = RoundedCornerShape(14.dp),
+                                        elevation = 2.dp,
+                                        tintAlpha = if (luma.isDark) 0.56f else 0.78f,
+                                        borderWidth = 0.7.dp
+                                    )
+                                    .clickable { drillDownTag = tagItem.tag }
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "#${tagItem.tag}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = luma.champagne,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${formatMoney(tagItem.amount, state.prefs.privacyMask)} · ${tagItem.txCount}笔",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = luma.textPrimary
+                                )
+                                Icon(topCat.icon, contentDescription = null, tint = topCat.color, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 8. Pending Reimbursements & AA Splits Settlement Panel
         if (pendingReimburseList.isNotEmpty()) {
             item {
                 LumaGlassCard {
@@ -334,5 +509,99 @@ fun StatsScreen(
                 }
             }
         }
+    }
+
+    // Category Drill-Down Modal Sheet
+    drillDownCatId?.let { catId ->
+        val cat = FinanceCatalog.findCategory(catId)
+        val catTxs = remember(basePeriodTxs, catId, targetType) {
+            basePeriodTxs.filter { it.categoryId == catId && it.type == targetType }
+                .sortedByDescending { it.timestamp }
+        }
+        val netSum = catTxs.sumOf { if (it.type == "EXPENSE") it.netExpenseCny else it.amountCny }
+        CategoryOrTagDrillDownSheet(
+            title = "${cat.name}明细",
+            subtitle = "共 ${catTxs.size} 笔 · 合计 ${formatMoney(netSum, state.prefs.privacyMask)}",
+            accentColor = cat.color,
+            transactions = catTxs,
+            accounts = state.accounts,
+            privacyMask = state.prefs.privacyMask,
+            onEditTx = onEditTx,
+            onRefundOffset = { refundTargetTx = it },
+            onSettleReimburse = onSettleReimburse,
+            onDeleteTx = onDeleteTx,
+            onDismiss = { drillDownCatId = null }
+        )
+    }
+
+    // Tag Drill-Down Modal Sheet
+    drillDownTag?.let { tag ->
+        val tagTxs = remember(basePeriodTxs, tag, targetType) {
+            basePeriodTxs.filter { it.type == targetType && tag in it.parsedTags }
+                .sortedByDescending { it.timestamp }
+        }
+        val netSum = tagTxs.sumOf { if (it.type == "EXPENSE") it.netExpenseCny else it.amountCny }
+        CategoryOrTagDrillDownSheet(
+            title = "#$tag 关联账单",
+            subtitle = "跨分类共 ${tagTxs.size} 笔 · 合计 ${formatMoney(netSum, state.prefs.privacyMask)}",
+            accentColor = luma.champagne,
+            transactions = tagTxs,
+            accounts = state.accounts,
+            privacyMask = state.prefs.privacyMask,
+            onEditTx = onEditTx,
+            onRefundOffset = { refundTargetTx = it },
+            onSettleReimburse = onSettleReimburse,
+            onDeleteTx = onDeleteTx,
+            onDismiss = { drillDownTag = null }
+        )
+    }
+
+    // Refund Offset Dialog
+    refundTargetTx?.let { expenseTx ->
+        RefundOffsetDialog(
+            expenseTx = expenseTx,
+            accounts = state.accounts,
+            privacyMask = state.prefs.privacyMask,
+            onConfirmRefund = { amt, accId, noteStr ->
+                onRefundOffset(expenseTx, amt, accId, noteStr)
+            },
+            onDismiss = { refundTargetTx = null }
+        )
+    }
+}
+
+@Composable
+private fun VarianceBadge(
+    prefix: String,
+    deltaPct: Double?,
+    inversePositiveIsWarning: Boolean
+) {
+    val luma = LocalLumaColors.current
+    val text = deltaPct?.let { d ->
+        val arrow = if (d >= 0) "↑" else "↓"
+        "$prefix $arrow${String.format(Locale.US, "%.1f", abs(d))}%"
+    } ?: "$prefix 暂无基线"
+
+    val color = when {
+        deltaPct == null -> luma.textTertiary
+        inversePositiveIsWarning && deltaPct > 5.0 -> luma.expenseCoral
+        !inversePositiveIsWarning && deltaPct > 5.0 -> luma.incomeGreen
+        inversePositiveIsWarning && deltaPct < -5.0 -> luma.incomeGreen
+        else -> luma.champagne
+    }
+
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(color.copy(alpha = 0.13f))
+            .border(0.6.dp, color.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = color,
+            fontWeight = FontWeight.SemiBold
+        )
     }
 }

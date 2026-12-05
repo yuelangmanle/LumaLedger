@@ -12,8 +12,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +22,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,12 +34,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -52,13 +57,11 @@ import com.example.firebase.attemptSilentGoogleSignIn
 import com.example.firebase.configureAppCheck
 import com.example.firebase.signInWithGoogleInteractive
 import com.example.firebase.signOutGoogle
-import androidx.compose.foundation.background
-import androidx.compose.ui.graphics.Color
 import com.example.ui.components.LumaAmbientBackdrop
 import com.example.ui.components.LumaDynamicToast
-import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaFloatingDock
 import com.example.ui.components.LumaGlassCard
+import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaQuickAddOrb
 import com.example.ui.components.lumaDepthLayer
 import com.example.ui.screens.AiAdvisorScreen
@@ -81,6 +84,10 @@ import com.example.viewmodel.QuickEntryTab
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 class MainActivity : FragmentActivity() {
 
@@ -133,7 +140,34 @@ class MainActivity : FragmentActivity() {
             var changelogOpen by remember { mutableStateOf(false) }
             var updateDialogOpen by remember { mutableStateOf(false) }
             var biometricUnlocked by remember { mutableStateOf(false) }
+            var ledgerBatchMode by remember { mutableStateOf(false) }
             var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+
+            val pagerState = rememberPagerState(
+                initialPage = activeTab.ordinal,
+                pageCount = { MainTab.entries.size }
+            )
+            var isDockDragging by remember { mutableStateOf(false) }
+            var dockScrubPos by remember { mutableFloatStateOf(activeTab.ordinal.toFloat()) }
+
+            // Sync pager -> ViewModel when user finishes swiping across pages
+            LaunchedEffect(pagerState) {
+                snapshotFlow { pagerState.settledPage }
+                    .distinctUntilChanged()
+                    .collect { settled ->
+                        val tab = MainTab.entries.getOrElse(settled) { MainTab.LEDGER }
+                        if (viewModel.activeTab.value != tab) {
+                            viewModel.selectTab(tab)
+                        }
+                    }
+            }
+
+            // Sync ViewModel -> pager when activeTab changes via gestures, shortcuts, or BackHandler
+            LaunchedEffect(activeTab) {
+                if (!isDockDragging && pagerState.currentPage != activeTab.ordinal) {
+                    pagerState.animateScrollToPage(activeTab.ordinal)
+                }
+            }
 
             // Observe FirebaseAuth state changes cleanly
             DisposableEffect(Unit) {
@@ -179,9 +213,10 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
-            // BackHandler returns to Home Ledger tab from secondary tabs
+            // BackHandler returns to Home Ledger tab from secondary pager tabs
             BackHandler(enabled = activeTab != MainTab.LEDGER) {
                 viewModel.selectTab(MainTab.LEDGER)
+                scope.launch { pagerState.animateScrollToPage(MainTab.LEDGER.ordinal) }
             }
 
             LumaLedgerTheme(darkTheme = dashboard.prefs.darkMode) {
@@ -223,146 +258,203 @@ class MainActivity : FragmentActivity() {
                                         }
                                     )
                             ) {
-                            Crossfade(
-                                targetState = activeTab,
-                                animationSpec = tween(220),
-                                label = "main_tab_crossfade"
-                            ) { tab ->
-                                when (tab) {
-                                    MainTab.LEDGER -> LedgerScreen(
-                                        state = dashboard,
-                                        onSelectLedger = viewModel::selectLedger,
-                                        onShiftMonth = viewModel::shiftMonth,
-                                        onTogglePrivacy = viewModel::togglePrivacyMask,
-                                        onOpenQuickEntry = { qTab, edit -> viewModel.openQuickEntry(qTab, edit) },
-                                        onDeleteTx = viewModel::deleteTransaction,
-                                        onSettleReimburse = viewModel::settleReimbursement,
-                                        onConfirmAutoRecord = viewModel::confirmPendingAutoRecord,
-                                        onDismissAutoRecord = viewModel::dismissPendingAutoRecord,
-                                        onSimulateAutoNotify = {
-                                            viewModel.simulatePaymentNotification("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE")
-                                        },
-                                        onOpenStrokePad = { strokePadOpen = true }
-                                    )
-
-                                    MainTab.STATS -> StatsScreen(
-                                        state = dashboard,
-                                        onSettleReimburse = viewModel::settleReimbursement
-                                    )
-
-                                    MainTab.AI_ADVISOR -> AiAdvisorScreen(
-                                        state = dashboard,
-                                        aiState = aiState,
-                                        onSendPrompt = viewModel::sendAdvisorPrompt,
-                                        onClearChat = viewModel::clearAdvisorChat,
-                                        onOpenApiHub = { apiHubOpen = true },
-                                        onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) }
-                                    )
-
-                                    MainTab.SAVINGS -> SavingsAssetsScreen(
-                                        state = dashboard,
-                                        onAddGoal = viewModel::addSavingsGoal,
-                                        onDepositGoal = viewModel::depositToGoal,
-                                        onDeleteGoal = viewModel::deleteSavingsGoal,
-                                        onToggleChallengeStep = viewModel::toggleChallengeStep,
-                                        onSaveBudget = viewModel::saveBudget,
-                                        onDeleteBudget = viewModel::deleteBudget,
-                                        onAddRecurring = viewModel::addRecurringRule,
-                                        onTriggerRecurringNow = viewModel::triggerRecurringRuleNow,
-                                        onDeleteRecurring = viewModel::deleteRecurringRule,
-                                        onCreateAccount = viewModel::createAccount,
-                                        onUpdateAccountBalance = viewModel::updateAccountBalance,
-                                        onOpenTransferEntry = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) }
-                                    )
-
-                                    MainTab.PROFILE -> ProfileHubScreen(
-                                        state = dashboard,
-                                        localModelState = localModelState,
-                                        currentUser = currentUser,
-                                        cloudLiveStatus = cloudLiveStatus,
-                                        isCloudSyncing = isCloudSyncing,
-                                        updateCheckState = updateCheckState,
-                                        onSignInGoogle = {
-                                            signInWithGoogleInteractive(
-                                                activity = this@MainActivity,
-                                                credentialManager = credentialManager,
-                                                scope = scope,
-                                                onSuccess = {
-                                                    currentUser = Firebase.auth.currentUser
-                                                    viewModel.showToast("Google 登录成功 · 可随时备份或恢复云端账本")
+                                HorizontalPager(
+                                    state = pagerState,
+                                    beyondViewportPageCount = 1,
+                                    userScrollEnabled = !ledgerBatchMode,
+                                    modifier = Modifier.fillMaxSize()
+                                ) { pageIdx ->
+                                    val tab = MainTab.entries[pageIdx]
+                                    val pageOffset = abs((pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                val scale = 1f - pageOffset * 0.03f
+                                                scaleX = scale
+                                                scaleY = scale
+                                                alpha = 1f - pageOffset * 0.18f
+                                            }
+                                    ) {
+                                        when (tab) {
+                                            MainTab.LEDGER -> LedgerScreen(
+                                                state = dashboard,
+                                                onSelectLedger = viewModel::selectLedger,
+                                                onShiftMonth = viewModel::shiftMonth,
+                                                onTogglePrivacy = viewModel::togglePrivacyMask,
+                                                onOpenQuickEntry = { qTab, edit -> viewModel.openQuickEntry(qTab, edit) },
+                                                onExecuteQuickTemplate = viewModel::executeQuickTemplate,
+                                                onSaveQuickTemplate = viewModel::saveQuickTemplate,
+                                                onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
+                                                onDeleteTx = viewModel::deleteTransaction,
+                                                onRefundOffset = viewModel::recordRefundOffset,
+                                                onBulkUpdateCategory = viewModel::bulkUpdateCategory,
+                                                onBulkMoveAccount = viewModel::bulkMoveAccount,
+                                                onBulkAddTags = viewModel::bulkAddTags,
+                                                onBulkDeleteTransactions = viewModel::bulkDeleteTransactions,
+                                                onSettleReimburse = viewModel::settleReimbursement,
+                                                onConfirmAutoRecord = viewModel::confirmPendingAutoRecord,
+                                                onDismissAutoRecord = viewModel::dismissPendingAutoRecord,
+                                                onSimulateAutoNotify = {
+                                                    viewModel.simulatePaymentNotification("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE")
                                                 },
-                                                onError = { msg ->
-                                                    viewModel.showToast("Google 登录失败：$msg", isWarning = true)
-                                                }
+                                                onOpenStrokePad = { strokePadOpen = true },
+                                                onBatchModeChanged = { ledgerBatchMode = it }
                                             )
-                                        },
-                                        onSignOutGoogle = {
-                                            signOutGoogle(
-                                                credentialManager = credentialManager,
-                                                scope = scope,
-                                                onSignOutComplete = {
-                                                    currentUser = null
-                                                    viewModel.showToast("已退出 Google 账号 · 保持本地模式运行")
-                                                }
+
+                                            MainTab.STATS -> StatsScreen(
+                                                state = dashboard,
+                                                onEditTx = { tx -> viewModel.openQuickEntry(QuickEntryTab.MANUAL, tx) },
+                                                onDeleteTx = viewModel::deleteTransaction,
+                                                onRefundOffset = viewModel::recordRefundOffset,
+                                                onSettleReimburse = viewModel::settleReimbursement
                                             )
+
+                                            MainTab.AI_ADVISOR -> AiAdvisorScreen(
+                                                state = dashboard,
+                                                aiState = aiState,
+                                                onSendPrompt = viewModel::sendAdvisorPrompt,
+                                                onClearChat = viewModel::clearAdvisorChat,
+                                                onOpenApiHub = { apiHubOpen = true },
+                                                onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) }
+                                            )
+
+                                            MainTab.SAVINGS -> SavingsAssetsScreen(
+                                                state = dashboard,
+                                                onAddGoal = viewModel::addSavingsGoal,
+                                                onDepositGoal = viewModel::depositToGoal,
+                                                onDeleteGoal = viewModel::deleteSavingsGoal,
+                                                onToggleChallengeStep = viewModel::toggleChallengeStep,
+                                                onSaveBudget = viewModel::saveBudget,
+                                                onDeleteBudget = viewModel::deleteBudget,
+                                                onAddRecurring = viewModel::addRecurringRule,
+                                                onTriggerRecurringNow = viewModel::triggerRecurringRuleNow,
+                                                onDeleteRecurring = viewModel::deleteRecurringRule,
+                                                onCreateAccount = viewModel::createAccount,
+                                                onUpdateAccountBalance = viewModel::updateAccountBalance,
+                                                onOpenTransferEntry = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) }
+                                            )
+
+                                            MainTab.PROFILE -> ProfileHubScreen(
+                                                state = dashboard,
+                                                localModelState = localModelState,
+                                                currentUser = currentUser,
+                                                cloudLiveStatus = cloudLiveStatus,
+                                                isCloudSyncing = isCloudSyncing,
+                                                updateCheckState = updateCheckState,
+                                                onSignInGoogle = {
+                                                    signInWithGoogleInteractive(
+                                                        activity = this@MainActivity,
+                                                        credentialManager = credentialManager,
+                                                        scope = scope,
+                                                        onSuccess = {
+                                                            currentUser = Firebase.auth.currentUser
+                                                            viewModel.showToast("Google 登录成功 · 可随时备份或恢复云端账本")
+                                                        },
+                                                        onError = { msg ->
+                                                            viewModel.showToast("Google 登录失败：$msg", isWarning = true)
+                                                        }
+                                                    )
+                                                },
+                                                onSignOutGoogle = {
+                                                    signOutGoogle(
+                                                        credentialManager = credentialManager,
+                                                        scope = scope,
+                                                        onSignOutComplete = {
+                                                            currentUser = null
+                                                            viewModel.showToast("已退出 Google 账号 · 保持本地模式运行")
+                                                        }
+                                                    )
+                                                },
+                                                onPushToCloud = viewModel::pushLocalDataToCloud,
+                                                onPullFromCloud = viewModel::pullCloudDataToLocal,
+                                                onOpenApiHub = { apiHubOpen = true },
+                                                onOpenGestureStudio = { gestureStudioOpen = true },
+                                                onOpenChangelog = { changelogOpen = true },
+                                                onCheckForUpdate = {
+                                                    updateDialogOpen = true
+                                                    viewModel.checkForAppUpdate()
+                                                },
+                                                onCreateLedger = viewModel::createLedger,
+                                                onDeleteLedger = viewModel::deleteLedger,
+                                                onSetDarkMode = viewModel::setDarkMode,
+                                                onTogglePrivacyMask = viewModel::togglePrivacyMask,
+                                                onSetBiometricLock = viewModel::setBiometricLock,
+                                                onSetPaydayStartDay = viewModel::setPaydayStartDay,
+                                                onSetBudgetRolloverEnabled = viewModel::setBudgetRolloverEnabled,
+                                                onSaveQuickTemplate = viewModel::saveQuickTemplate,
+                                                onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
+                                                onExecuteQuickTemplate = viewModel::executeQuickTemplate,
+                                                onSetAutoListenSources = viewModel::setAutoListenSources,
+                                                onSimulatePaymentNotify = viewModel::simulatePaymentNotification,
+                                                onExportCsv = viewModel::exportCsvToUri,
+                                                onExportBackup = viewModel::exportJsonBackupToUri,
+                                                onRestoreBackup = viewModel::restoreJsonBackupFromUri
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Monochrome sculpted Quick-Add capsule above the 5-tab dock on Ledger screen (hidden during batch mode)
+                                if (activeTab == MainTab.LEDGER && !ledgerBatchMode) {
+                                    LumaQuickAddOrb(
+                                        onClick = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) },
+                                        onLongClick = {
+                                            val clip = readClipboardText()
+                                            if (!clip.isNullOrBlank()) {
+                                                viewModel.handleIncomingShareText(clip)
+                                            } else {
+                                                viewModel.openQuickEntry(QuickEntryTab.AI_BATCH)
+                                            }
                                         },
-                                        onPushToCloud = viewModel::pushLocalDataToCloud,
-                                        onPullFromCloud = viewModel::pullCloudDataToLocal,
-                                        onOpenApiHub = { apiHubOpen = true },
-                                        onOpenGestureStudio = { gestureStudioOpen = true },
-                                        onOpenChangelog = { changelogOpen = true },
-                                        onCheckForUpdate = {
-                                            updateDialogOpen = true
-                                            viewModel.checkForAppUpdate()
-                                        },
-                                        onCreateLedger = viewModel::createLedger,
-                                        onDeleteLedger = viewModel::deleteLedger,
-                                        onSetDarkMode = viewModel::setDarkMode,
-                                        onTogglePrivacyMask = viewModel::togglePrivacyMask,
-                                        onSetBiometricLock = viewModel::setBiometricLock,
-                                        onSetAutoListenSources = viewModel::setAutoListenSources,
-                                        onSimulatePaymentNotify = viewModel::simulatePaymentNotification,
-                                        onExportCsv = viewModel::exportCsvToUri,
-                                        onExportBackup = viewModel::exportJsonBackupToUri,
-                                        onRestoreBackup = viewModel::restoreJsonBackupFromUri
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .navigationBarsPadding()
+                                            .padding(bottom = 86.dp)
                                     )
                                 }
-                            }
 
-                            // Monochrome sculpted Quick-Add capsule above the 5-tab dock on Ledger screen
-                            if (activeTab == MainTab.LEDGER) {
-                                LumaQuickAddOrb(
-                                    onClick = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) },
-                                    onLongClick = {
-                                        val clip = readClipboardText()
-                                        if (!clip.isNullOrBlank()) {
-                                            viewModel.handleIncomingShareText(clip)
-                                        } else {
-                                            viewModel.openQuickEntry(QuickEntryTab.AI_BATCH)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .navigationBarsPadding()
-                                        .padding(bottom = 84.dp)
+                                // Apple iOS 26 Liquid Glass 5-Tab Floating Dock synced 1:1 with HorizontalPager
+                                if (!ledgerBatchMode) {
+                                    val liveDockPosition = if (isDockDragging) {
+                                        dockScrubPos
+                                    } else {
+                                        (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                                            .coerceIn(0f, (MainTab.entries.size - 1).toFloat())
+                                    }
+
+                                    LumaFloatingDock(
+                                        selectedTab = activeTab,
+                                        dockPosition = liveDockPosition,
+                                        onScrubPosition = { pos ->
+                                            dockScrubPos = pos
+                                            val nearest = pos.roundToInt().coerceIn(0, MainTab.entries.lastIndex)
+                                            val frac = (pos - nearest).coerceIn(-0.499f, 0.499f)
+                                            scope.launch {
+                                                pagerState.scrollToPage(nearest, frac)
+                                            }
+                                        },
+                                        onSelectTab = { tab ->
+                                            viewModel.selectTab(tab)
+                                            scope.launch {
+                                                pagerState.animateScrollToPage(tab.ordinal)
+                                            }
+                                        },
+                                        onDragStateChanged = { dragging ->
+                                            isDockDragging = dragging
+                                        },
+                                        modifier = Modifier.align(Alignment.BottomCenter)
+                                    )
+                                }
+
+                                // Dynamic-Island Style Floating Editorial Toast (supports Undo!)
+                                LumaDynamicToast(
+                                    toast = toast,
+                                    onDismiss = viewModel::clearToast,
+                                    modifier = Modifier.align(Alignment.TopCenter)
                                 )
                             }
-
-                            // 5-Tab Architectural Floating Dock
-                            LumaFloatingDock(
-                                selectedTab = activeTab,
-                                onSelectTab = viewModel::selectTab,
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                            )
-
-                            // Dynamic-Island Style Floating Editorial Toast
-                            LumaDynamicToast(
-                                toast = toast,
-                                onDismiss = viewModel::clearToast,
-                                modifier = Modifier.align(Alignment.TopCenter)
-                            )
                         }
-                    }
                     }
 
                     if (quickEntryVisible) {
@@ -375,6 +467,7 @@ class MainActivity : FragmentActivity() {
                             incomingImageUri = incomingImage,
                             onDismiss = viewModel::closeQuickEntry,
                             onSaveSingle = viewModel::saveTransaction,
+                            onSaveQuickTemplate = viewModel::saveQuickTemplate,
                             onParseNaturalText = viewModel::parseNaturalLanguage,
                             onParseReceiptUri = viewModel::parseReceiptUri,
                             onUpdateDraft = viewModel::updateParsedDraft,

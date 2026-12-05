@@ -53,6 +53,19 @@ fun ChangelogDialog(
     val luma = LocalLumaColors.current
     val releases = listOf(
         ReleaseNoteEntry(
+            version = "v2.2.0",
+            buildLabel = "Build 4 · Liquid Glass 与 Recharts 全能统计版",
+            date = "2026-12",
+            headline = "引入 Apple iOS 26 液态玻璃交互导航栏、原生 Recharts 全套消费习惯图表、发薪日周期与跨周期预算结转，以及重度效率工作流",
+            highlights = listOf(
+                "Apple 液态玻璃五页导航与控件：底部 LumaFloatingDock 支持直接手指横滑揉搓 + HorizontalPager 1:1 实时联动，透镜胶囊随滑速弹性拉伸并放大选中图标；分段控制器、筛选胶囊与图表浮窗全面升级为光学折射玻璃材质。",
+                "原生 Recharts 消费习惯交互图表：支持环形图扇区直接触摸/拖拽划选、弹性外扩聚焦与四象限智能悬浮卡；点击任意分类或 #标签 即可下钻查看并现场编辑、退款冲抵或删除该类全部明细。",
+                "消费习惯洞察套件：新增近 6 个周期双柱+净储蓄趋势图（支持十字准星划动读数）、周期消费日历热力图、工作日 vs 周末日均对比卡片，以及近 3 周期 ≥35% 异常飙升预警与同环比波动徽章。",
+                "重度记账效率体系：新增每月 N 日（1-28日）自定义发薪日周期、今日动态剩余可花额度（日预算随剩余天数与跨周期余缺结转实时重算）、#多标签聚合统计、退款冲抵原支出（不虚增收支）、2 秒速记模板 + 4 秒一键撤回 Toast、多维组合筛选以及长按多选批量改分类/移账户/贴标签/删除。",
+                "开源 GitHub 仓库与自动发版流：内置完整 README、MIT 协议、CI 单元测试与 Tag 触发的 APK 自动构建发布工作流，打通应用内一键检查更新与下载闭环。"
+            )
+        ),
+        ReleaseNoteEntry(
             version = "v2.1.0",
             buildLabel = "Build 3 · iOS 光学磨砂与工程精工版",
             date = "2026-12",

@@ -38,9 +38,7 @@ import kotlinx.coroutines.delay
 
 /**
  * Hardware-accelerated iOS-style Gaussian Blur Modifier powered by Android 12+ RenderEffect.
- *
- * Uses [Shader.TileMode.CLAMP] to prevent edge dark-fringing artifacts during modal transitions
- * and ambient optical washes. Safely degrades to a no-op on API < 31.
+ * Uses [Shader.TileMode.CLAMP] and clamps radius <= 24.dp to prevent emulator stalls.
  */
 fun Modifier.lumaBackdropBlur(
     radius: Dp,
@@ -66,13 +64,125 @@ fun Modifier.lumaBackdropBlur(
 }
 
 /**
- * Apple iOS-inspired Frosted Glass Material Modifier.
+ * Apple iOS 26 Liquid Glass Optical Material Modifier.
  *
- * Combines:
- * 1. Calibrated ambient shadow for spatial depth
- * 2. Multi-stop translucent frosted glass fill (lets ambient blurred backdrop subtly breathe)
- * 3. Directional top-left optical light sheen across the glass plane
- * 4. Precision specular refraction hairline border (luminous top rim -> subtle lower edge)
+ * Designed for floating docks, sliding lens capsules, tooltips, and interactive controls:
+ * 1. Multi-stop luminous optical refraction gradient (lets backdrop breathe through glass)
+ * 2. Dynamic 135° specular crescent rim highlight that shifts softly with [highlightBias]
+ * 3. Subtle chromatic-neutral champagne/ice refraction inner sheen
+ * 4. Optional optical deformation [stretchX] / [stretchY] during interactive scrubbing
+ */
+fun Modifier.lumaLiquidGlass(
+    shape: Shape = RoundedCornerShape(26.dp),
+    elevation: Dp = 10.dp,
+    highlightBias: Float = 0.5f, // 0f..1f horizontal specular focus
+    tintAlpha: Float? = null,
+    borderWidth: Dp = 0.9.dp,
+    stretchX: Float = 1f,
+    stretchY: Float = 1f,
+    isActiveLens: Boolean = false
+): Modifier = composed {
+    val luma = LocalLumaColors.current
+    val resolvedAlpha = tintAlpha ?: when {
+        luma.isDark && isActiveLens -> 0.42f
+        luma.isDark -> 0.72f
+        isActiveLens -> 0.76f
+        else -> 0.78f
+    }
+
+    val topFill = if (luma.isDark) {
+        Color.White.copy(alpha = if (isActiveLens) 0.19f else 0.10f)
+    } else {
+        Color.White.copy(alpha = (resolvedAlpha + 0.16f).coerceAtMost(0.95f))
+    }
+    val midFill = if (luma.isDark) {
+        Color(0xFF23242B).copy(alpha = resolvedAlpha)
+    } else {
+        Color(0xFFFDFBF8).copy(alpha = resolvedAlpha)
+    }
+    val bottomFill = if (luma.isDark) {
+        Color(0xFF15161B).copy(alpha = (resolvedAlpha + 0.08f).coerceAtMost(0.92f))
+    } else {
+        Color(0xFFF3EFE7).copy(alpha = resolvedAlpha)
+    }
+
+    val bias = highlightBias.coerceIn(0f, 1f)
+    val rimColors = if (luma.isDark) {
+        listOf(
+            Color.White.copy(alpha = if (isActiveLens) 0.52f else 0.28f),
+            luma.champagne.copy(alpha = if (isActiveLens) 0.26f else 0.12f),
+            Color.White.copy(alpha = 0.08f),
+            Color.White.copy(alpha = if (isActiveLens) 0.24f else 0.14f)
+        )
+    } else {
+        listOf(
+            Color.White.copy(alpha = 0.98f),
+            Color(0xFFEBDDC6).copy(alpha = if (isActiveLens) 0.70f else 0.35f),
+            Color(0xFF171512).copy(alpha = 0.07f),
+            Color.White.copy(alpha = if (isActiveLens) 0.85f else 0.55f)
+        )
+    }
+
+    this
+        .graphicsLayer {
+            scaleX = stretchX
+            scaleY = stretchY
+        }
+        .shadow(
+            elevation = if (luma.isDark) (elevation * 0.6f) else elevation,
+            shape = shape,
+            ambientColor = luma.ambientShadow,
+            spotColor = luma.ambientShadow
+        )
+        .clip(shape)
+        .background(
+            brush = Brush.verticalGradient(
+                colors = listOf(topFill, midFill, bottomFill)
+            )
+        )
+        .drawWithContent {
+            // Luminous liquid refraction dome concentrated around highlightBias
+            val sheenCenterX = size.width * (0.18f + bias * 0.64f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = if (luma.isDark) (if (isActiveLens) 0.16f else 0.07f) else (if (isActiveLens) 0.58f else 0.34f)),
+                        Color.Transparent
+                    ),
+                    center = Offset(sheenCenterX, size.height * 0.14f),
+                    radius = size.maxDimension * 0.72f
+                ),
+                center = Offset(sheenCenterX, size.height * 0.14f),
+                radius = size.maxDimension * 0.72f
+            )
+            // Subtle inner lower meniscus bounce light
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color.White.copy(alpha = if (luma.isDark) 0.14f else 0.62f),
+                        Color.Transparent
+                    )
+                ),
+                start = Offset(size.width * 0.14f, size.height - 1.5f),
+                end = Offset(size.width * 0.86f, size.height - 1.5f),
+                strokeWidth = 2f
+            )
+            drawContent()
+        }
+        .border(
+            width = borderWidth,
+            brush = Brush.linearGradient(
+                colors = rimColors,
+                start = Offset(0f, 0f),
+                end = Offset(900f, 900f)
+            ),
+            shape = shape
+        )
+}
+
+/**
+ * Apple iOS-inspired Frosted Glass Material Modifier for Cards & Sheets.
  */
 fun Modifier.lumaFrostedGlass(
     shape: Shape = RoundedCornerShape(22.dp),
@@ -103,23 +213,23 @@ fun Modifier.lumaFrostedGlass(
     val specularBorder = Brush.verticalGradient(
         colors = if (luma.isDark) {
             listOf(
-                Color.White.copy(alpha = if (elevated) 0.24f else 0.16f),
+                Color.White.copy(alpha = if (elevated) 0.26f else 0.16f),
                 Color.White.copy(alpha = 0.05f),
-                Color.White.copy(alpha = 0.09f)
+                Color.White.copy(alpha = 0.10f)
             )
         } else {
             listOf(
                 Color.White.copy(alpha = 0.96f),
                 Color(0xFF171512).copy(alpha = 0.06f),
-                Color(0xFF171512).copy(alpha = 0.10f)
+                Color(0xFF171512).copy(alpha = 0.11f)
             )
         }
     )
 
     val sheenColor = if (luma.isDark) {
-        Color.White.copy(alpha = if (elevated) 0.045f else 0.028f)
+        Color.White.copy(alpha = if (elevated) 0.055f else 0.03f)
     } else {
-        Color.White.copy(alpha = if (elevated) 0.42f else 0.28f)
+        Color.White.copy(alpha = if (elevated) 0.44f else 0.28f)
     }
 
     this
@@ -136,7 +246,6 @@ fun Modifier.lumaFrostedGlass(
             )
         )
         .drawWithContent {
-            // Subtle directional glass plane light refraction
             drawRect(
                 brush = Brush.linearGradient(
                     colors = listOf(sheenColor, Color.Transparent),
@@ -155,10 +264,6 @@ fun Modifier.lumaFrostedGlass(
 
 /**
  * Apple iOS Hierarchical Depth-Blur Layer Modifier.
- *
- * Applied to the main app viewport: whenever any modal sheet or frosted dialog opens,
- * the background recedes smoothly in Z-space (scales to 0.955f, rounds to 22.dp,
- * applies real hardware Gaussian blur on API 31+, and softly dims).
  */
 fun Modifier.lumaDepthLayer(
     isModalActive: Boolean,
@@ -231,7 +336,7 @@ fun Modifier.lumaTactilePress(
 }
 
 /**
- * Restrained staggered card reveal for crisp spatial entrance without bouncy gimmicks.
+ * Restrained staggered card reveal for crisp spatial entrance.
  */
 fun Modifier.lumaStaggeredReveal(
     index: Int,

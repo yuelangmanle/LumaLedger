@@ -1,0 +1,32 @@
+name: 💡 功能建议 / Feature Request
+description: 提出新功能、图表交互、记账效率工具或 UI 优化建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 希望解决什么记账痛点？
+      description: 站在实际使用场景中说明你遇到的不便。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 你期望的功能或交互方案
+      description: 请描述具体的交互流程或界面形态。
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 所属模块
+      options:
+        - 明细与快速记账
+        - 消费习惯与统计图表
+        - 液态玻璃 UI 与动效
+        - 后背敲击 / 屏幕手势 / 通知自动记账
+        - AI 财务顾问 / 本地大模型
+        - 预算结转 / 云同步与备份
+    validations:
+      required: false
