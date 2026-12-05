@@ -108,7 +108,7 @@ fun ProfileHubScreen(
     onSaveQuickTemplate: (String, String, Double, String, String, Long, String, String) -> Unit,
     onDeleteQuickTemplate: (QuickTemplateEntity) -> Unit,
     onExecuteQuickTemplate: (QuickTemplateEntity) -> Unit,
-    onSetAutoListenSources: (Boolean, Boolean, Boolean) -> Unit,
+    onSetAutoListenSources: (Boolean, Boolean, Boolean, Boolean, Boolean) -> Unit,
     onSimulatePaymentNotify: (String, String, Double, String) -> Unit,
     onExportCsv: (Uri) -> Unit,
     onExportBackup: (Uri) -> Unit,
@@ -120,6 +120,7 @@ fun ProfileHubScreen(
     var showTemplateManager by remember { mutableStateOf(false) }
 
     val listenerEnabled = NotificationHelper.isNotificationListenerEnabled(context)
+    val batteryUnrestricted = NotificationHelper.isIgnoringBatteryOptimizations(context)
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -525,12 +526,12 @@ fun ProfileHubScreen(
             }
         }
 
-        // 5. Auto-Bookkeeping Notification Listener Center
+        // 5. Universal Auto-Bookkeeping Notification Listener Center
         item {
             LumaGlassCard {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(LumaIcons.NotificationsActive, contentDescription = null, tint = luma.textPrimary, modifier = Modifier.size(20.dp))
-                    Text("自动记账与支付通知监测", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                    Text("全平台自动记账与后台保活", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -540,11 +541,16 @@ fun ProfileHubScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (listenerEnabled) "支付通知监听：运行中" else "支付通知监听：待授权",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (listenerEnabled) luma.incomeGreen else luma.warningAmber
+                            text = if (listenerEnabled) "全平台消费通知监听：运行中" else "全平台消费通知监听：待授权",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (listenerEnabled) luma.incomeGreen else luma.warningAmber,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        Text("自动捕获微信/支付宝/银行消费通知并弹出 1 秒确认卡片，也可直接系统分享截屏识图。", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                        Text(
+                            "覆盖微信、支付宝、云闪付、18+银行/短信、美团、饿了么、淘宝、京东、拼多多、抖音、滴滴等任意消费通知，软件不在前台也能稳定触发。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
                     }
                     Spacer(Modifier.width(8.dp))
                     OutlinedButton(
@@ -562,12 +568,98 @@ fun ProfileHubScreen(
                         Text(if (listenerEnabled) "管理权限" else "去开启")
                     }
                 }
+
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // Background Battery Survival Check (zero special permissions — standard system settings intent)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(luma.hairline.copy(alpha = if (luma.isDark) 0.42f else 0.36f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (batteryUnrestricted) "后台稳定保活：已豁免省电限制" else "后台稳定保活：建议设为「无限制」",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (batteryUnrestricted) luma.incomeGreen else luma.textPrimary,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "防止系统在软件退到后台时休眠监听器，保障全天秒级捕获",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+                    ) {
+                        Text(if (batteryUnrestricted) "查看" else "去放行", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                // Instant Auto-Book + Notification Undo Switch
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(luma.hairline.copy(alpha = if (luma.isDark) 0.42f else 0.36f))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "后台极速直记（支持通知栏一键撤回）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = luma.textPrimary,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = if (state.prefs.autoBookImmediately) {
+                                "已开启：监测到消费直接自动入账，误判时点通知栏「误记撤回」秒删"
+                            } else {
+                                "关闭时为安全确认模式：先弹提醒卡片，点「一键入账」后入账"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
+                    }
+                    Switch(
+                        checked = state.prefs.autoBookImmediately,
+                        onCheckedChange = { checked ->
+                            onSetAutoListenSources(
+                                state.prefs.autoListenWeChat,
+                                state.prefs.autoListenAlipay,
+                                state.prefs.autoListenBank,
+                                state.prefs.autoListenAllApps,
+                                checked
+                            )
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     listOf(
                         Triple("微信支付", state.prefs.autoListenWeChat, 0),
                         Triple("支付宝", state.prefs.autoListenAlipay, 1),
-                        Triple("银行/云闪付", state.prefs.autoListenBank, 2)
+                        Triple("银行/云闪付/短信", state.prefs.autoListenBank, 2),
+                        Triple("全平台消费（美团/电商/打车等）", state.prefs.autoListenAllApps, 3)
                     ).forEach { (label, checked, idx) ->
                         Box(
                             modifier = Modifier
@@ -577,7 +669,9 @@ fun ProfileHubScreen(
                                     onSetAutoListenSources(
                                         if (idx == 0) !checked else state.prefs.autoListenWeChat,
                                         if (idx == 1) !checked else state.prefs.autoListenAlipay,
-                                        if (idx == 2) !checked else state.prefs.autoListenBank
+                                        if (idx == 2) !checked else state.prefs.autoListenBank,
+                                        if (idx == 3) !checked else state.prefs.autoListenAllApps,
+                                        state.prefs.autoBookImmediately
                                     )
                                 }
                                 .padding(horizontal = 11.dp, vertical = 6.dp)
@@ -591,7 +685,7 @@ fun ProfileHubScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
-                Text("通知监测模拟体验台：", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                Text("全平台通知监测与误记撤回模拟台：", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
                 Spacer(Modifier.height(6.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedButton(
@@ -600,10 +694,10 @@ fun ProfileHubScreen(
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                     ) { Text("模拟微信 ¥38") }
                     OutlinedButton(
-                        onClick = { onSimulatePaymentNotify("支付宝", "午餐简餐", 26.5, "EXPENSE") },
+                        onClick = { onSimulatePaymentNotify("美团", "午餐外卖订单", 42.5, "EXPENSE") },
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                    ) { Text("模拟支付宝 ¥26.5") }
+                    ) { Text("模拟美团 ¥42.5") }
                     OutlinedButton(
                         onClick = { onSimulatePaymentNotify("招商银行", "月度薪酬入账", 8500.0, "INCOME") },
                         shape = RoundedCornerShape(12.dp),

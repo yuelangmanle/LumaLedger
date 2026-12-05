@@ -722,17 +722,41 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 categoryId = parsed?.categoryId ?: FinanceCatalog.guessCategory(merchant, type).id,
                 rawText = fakeText
             )
-            val id = financeRepo.enqueuePendingAutoRecord(entity)
-            NotificationHelper.showConfirmationNotification(getApplication(), entity.copy(id = id))
-            showToast("已触发自动记账监测：$sourceApp ¥${String.format(Locale.US, "%.2f", amount)}")
+            if (dashboard.value.prefs.autoBookImmediately) {
+                val txId = financeRepo.bookAutoRecordDirectly(entity, ledgerIdOverride = dashboard.value.selectedLedger?.id)
+                NotificationHelper.showAutoBookedWithUndoNotification(getApplication(), entity, txId)
+                showToast(
+                    message = "已自动记账：$sourceApp ¥${String.format(Locale.US, "%.2f", amount)}",
+                    actionLabel = "误记撤回",
+                    onAction = { undoAutoBookedTransaction(txId) }
+                )
+            } else {
+                val id = financeRepo.enqueuePendingAutoRecord(entity)
+                NotificationHelper.showConfirmationNotification(getApplication(), entity.copy(id = id))
+                showToast("已触发自动记账监测：$sourceApp ¥${String.format(Locale.US, "%.2f", amount)}")
+            }
         }
     }
 
     fun confirmPendingAutoRecord(recordId: Long) {
         viewModelScope.launch {
-            val res = financeRepo.confirmPendingAutoRecord(recordId, ledgerIdOverride = dashboard.value.selectedLedger?.id)
+            val res = financeRepo.confirmPendingAutoRecordReturningTx(recordId, ledgerIdOverride = dashboard.value.selectedLedger?.id)
             if (res != null) {
-                showToast("自动账单已一键入账并同步账户余额")
+                val txId = res.first.first
+                showToast(
+                    message = "自动账单已一键入账并同步账户余额",
+                    actionLabel = "误记撤回",
+                    onAction = { undoAutoBookedTransaction(txId) }
+                )
+            }
+        }
+    }
+
+    fun undoAutoBookedTransaction(txId: Long) {
+        viewModelScope.launch {
+            val ok = financeRepo.undoAutoBookedTransaction(txId)
+            if (ok) {
+                showToast("已撤回该笔自动记账并恢复账户余额")
             }
         }
     }
@@ -919,8 +943,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         secureStore.setGestureBinding(trigger, action)
         showToast("「${trigger.title}」已绑定至「${action.label}」")
     }
-    fun setAutoListenSources(wechat: Boolean, alipay: Boolean, bank: Boolean) = viewModelScope.launch {
-        secureStore.setAutoListenSources(wechat, alipay, bank)
+    fun setAutoListenSources(
+        wechat: Boolean,
+        alipay: Boolean,
+        bank: Boolean,
+        allApps: Boolean = dashboard.value.prefs.autoListenAllApps,
+        autoBookImmediately: Boolean = dashboard.value.prefs.autoBookImmediately
+    ) = viewModelScope.launch {
+        secureStore.setAutoListenSources(wechat, alipay, bank, allApps, autoBookImmediately)
     }
     fun setPaydayStartDay(day: Int) = viewModelScope.launch {
         val safeDay = day.coerceIn(1, 28)
@@ -1168,15 +1198,24 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun downloadStoreModel(item: OnDeviceModelCatalogItem) {
-        showToast("开始下载 ${item.name}（${localModelStore.state.value.selectedSource.label}）")
+        val hasPartial = localModelStore.state.value.partialDownloads.containsKey(item.id)
+        showToast(
+            if (hasPartial) "正在断点续传 ${item.name}…"
+            else "开始下载 ${item.name}（${localModelStore.state.value.selectedSource.label}）"
+        )
         localModelStore.startDownload(item) { loadPath, catalogItem ->
             viewModelScope.launch {
                 val useGpu = dashboard.value.prefs.localModelUseGpu
                 secureStore.setLocalModel(loadPath, catalogItem.name, useGpu, catalogItem.supportsVision)
                 aiRepo.loadLocalModel(loadPath, catalogItem.name, useGpu, catalogItem.supportsVision)
-                showToast("「${catalogItem.name}」下载完成，正在加载端侧引擎")
+                showToast("「${catalogItem.name}」校验完成，正在加载端侧引擎")
             }
         }
+    }
+
+    fun pauseStoreModelDownload(modelId: String) {
+        localModelStore.pauseDownload(modelId)
+        showToast("已暂停下载并保留断点，随时可继续续传")
     }
 
     fun cancelStoreModelDownload(modelId: String) {

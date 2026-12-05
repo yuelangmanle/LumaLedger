@@ -712,12 +712,79 @@ class FinanceRepository(
     suspend fun enqueuePendingAutoRecord(record: PendingAutoRecordEntity): Long =
         dao.insertPendingAutoRecord(record)
 
+    /**
+     * Immediately books a detected payment notification into the ledger (used in zero-touch
+     * background auto-accounting mode) and returns the inserted transaction ID so the user
+     * can one-tap Undo directly from the system notification shade if it was a false trigger.
+     */
+    suspend fun bookAutoRecordDirectly(
+        record: PendingAutoRecordEntity,
+        ledgerIdOverride: Long? = null
+    ): Long {
+        val insertedId = db.withTransaction {
+            val ledgers = dao.getLedgersOnce()
+            val accounts = dao.getAccountsOnce()
+            val targetLedgerId = ledgerIdOverride ?: ledgers.firstOrNull { it.isDefault }?.id ?: ledgers.firstOrNull()?.id ?: 1L
+            val matchedAccount = accounts.firstOrNull { acc ->
+                record.accountHint.isNotBlank() && acc.name.contains(record.accountHint, ignoreCase = true)
+            } ?: accounts.firstOrNull()
+            val targetAccountId = matchedAccount?.id ?: 1L
+
+            val tx = normalizeTx(
+                TransactionEntity(
+                    ledgerId = targetLedgerId,
+                    accountId = targetAccountId,
+                    type = record.type,
+                    amountCny = record.amount,
+                    originalAmount = record.amount,
+                    currencyCode = "CNY",
+                    exchangeRate = 1.0,
+                    categoryId = record.categoryId,
+                    note = record.merchant.ifBlank { record.sourceApp },
+                    timestamp = record.createdAt,
+                    entrySource = "AUTO_NOTIFY"
+                )
+            )
+            val txId = dao.insertTransaction(tx)
+            applyBalanceDelta(tx, sign = 1.0)
+            txId
+        }
+        val totalCount = dao.getTransactionCount()
+        val badges = mutableSetOf("first_record", "auto_master")
+        if (totalCount >= 10) badges.add("asset_pilot")
+        updateStreakNow(badges)
+        return insertedId
+    }
+
+    /**
+     * Atomically reverses and deletes an auto-booked transaction (triggered by notification "误记撤回").
+     */
+    suspend fun undoAutoBookedTransaction(txId: Long): Boolean {
+        if (txId <= 0L) return false
+        return db.withTransaction {
+            val tx = dao.getTransactionById(txId) ?: return@withTransaction false
+            applyBalanceDelta(tx, sign = -1.0)
+            dao.deleteTransaction(tx)
+            true
+        }
+    }
+
     suspend fun confirmPendingAutoRecord(
         recordId: Long,
         ledgerIdOverride: Long? = null,
         accountIdOverride: Long? = null
     ): Pair<Int, List<String>>? {
-        db.withTransaction {
+        val booked = confirmPendingAutoRecordReturningTx(recordId, ledgerIdOverride, accountIdOverride)
+            ?: return null
+        return booked.second
+    }
+
+    suspend fun confirmPendingAutoRecordReturningTx(
+        recordId: Long,
+        ledgerIdOverride: Long? = null,
+        accountIdOverride: Long? = null
+    ): Pair<Pair<Long, PendingAutoRecordEntity>, Pair<Int, List<String>>>? {
+        val inserted = db.withTransaction {
             val pending = dao.getPendingAutoRecordById(recordId) ?: return@withTransaction null
             val ledgers = dao.getLedgersOnce()
             val accounts = dao.getAccountsOnce()
@@ -742,16 +809,16 @@ class FinanceRepository(
                     entrySource = "AUTO_NOTIFY"
                 )
             )
-            dao.insertTransaction(tx)
+            val txId = dao.insertTransaction(tx)
             applyBalanceDelta(tx, sign = 1.0)
             dao.deletePendingAutoRecordById(recordId)
-            tx
+            txId to pending
         } ?: return null
 
         val totalCount = dao.getTransactionCount()
         val badges = mutableSetOf("first_record", "auto_master")
         if (totalCount >= 10) badges.add("asset_pilot")
-        return updateStreakNow(badges)
+        return inserted to updateStreakNow(badges)
     }
 
     suspend fun dismissPendingAutoRecord(recordId: Long) = dao.deletePendingAutoRecordById(recordId)

@@ -45,6 +45,8 @@ data class UserPreferencesState(
     val autoListenWeChat: Boolean = true,
     val autoListenAlipay: Boolean = true,
     val autoListenBank: Boolean = true,
+    val autoListenAllApps: Boolean = true,
+    val autoBookImmediately: Boolean = false,
     val currentStreak: Int = 0,
     val bestStreak: Int = 0,
     val lastRecordDate: String = "",
@@ -108,6 +110,8 @@ class LocalSecureStore(private val context: Context) {
         val LISTEN_WECHAT = booleanPreferencesKey("listen_wechat")
         val LISTEN_ALIPAY = booleanPreferencesKey("listen_alipay")
         val LISTEN_BANK = booleanPreferencesKey("listen_bank")
+        val LISTEN_ALL_APPS = booleanPreferencesKey("listen_all_apps")
+        val AUTO_BOOK_IMMEDIATELY = booleanPreferencesKey("auto_book_immediately")
         val CURRENT_STREAK = intPreferencesKey("current_streak")
         val BEST_STREAK = intPreferencesKey("best_streak")
         val LAST_RECORD_DATE = stringPreferencesKey("last_record_date")
@@ -163,6 +167,8 @@ class LocalSecureStore(private val context: Context) {
             autoListenWeChat = prefs[Keys.LISTEN_WECHAT] ?: true,
             autoListenAlipay = prefs[Keys.LISTEN_ALIPAY] ?: true,
             autoListenBank = prefs[Keys.LISTEN_BANK] ?: true,
+            autoListenAllApps = prefs[Keys.LISTEN_ALL_APPS] ?: true,
+            autoBookImmediately = prefs[Keys.AUTO_BOOK_IMMEDIATELY] ?: false,
             currentStreak = prefs[Keys.CURRENT_STREAK] ?: 0,
             bestStreak = prefs[Keys.BEST_STREAK] ?: 0,
             lastRecordDate = prefs[Keys.LAST_RECORD_DATE] ?: "",
@@ -236,11 +242,21 @@ class LocalSecureStore(private val context: Context) {
         }
     }
 
-    suspend fun setAutoListenSources(wechat: Boolean, alipay: Boolean, bank: Boolean) {
+    suspend fun setAutoListenSources(
+        wechat: Boolean,
+        alipay: Boolean,
+        bank: Boolean,
+        allApps: Boolean = true,
+        autoBookImmediately: Boolean? = null
+    ) {
         context.lumaDataStore.edit {
             it[Keys.LISTEN_WECHAT] = wechat
             it[Keys.LISTEN_ALIPAY] = alipay
             it[Keys.LISTEN_BANK] = bank
+            it[Keys.LISTEN_ALL_APPS] = allApps
+            if (autoBookImmediately != null) {
+                it[Keys.AUTO_BOOK_IMMEDIATELY] = autoBookImmediately
+            }
         }
     }
 

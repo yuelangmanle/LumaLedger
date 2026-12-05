@@ -67,6 +67,7 @@ import com.example.ai.ModelDownloadProgress
 import com.example.ai.ModelMirrorSource
 import com.example.ai.ModelStoreUiState
 import com.example.ai.OnDeviceModelCatalogItem
+import com.example.ai.PartialDownloadRecord
 import com.example.firebase.isFirebaseConfigured
 import com.example.ui.components.LumaAmbientBackdrop
 import com.example.ui.components.LumaFrostedButton
@@ -156,6 +157,16 @@ private val CLOUD_PROVIDER_TEMPLATES = listOf(
         hint = "cloud.siliconflow.cn 聚合 Qwen / DeepSeek 等开源大模型"
     ),
     CloudProviderTemplate(
+        id = "spark_lite",
+        label = "讯飞星火 Lite",
+        tag = "免费直连",
+        defaultName = "讯飞星火 Lite",
+        baseUrl = "https://spark-api-open.xf-yun.com/v1",
+        modelName = "lite",
+        supportsVision = false,
+        hint = "console.xfyun.cn 获取星火 APIPassword · 国内直连永久免费额度"
+    ),
+    CloudProviderTemplate(
         id = "gemini_byok",
         label = "Google Gemini",
         tag = "自带 Key",
@@ -186,6 +197,7 @@ fun AiEngineHubDialog(
     onResetModelFolder: () -> Unit,
     onCleanupModelCache: () -> Unit,
     onDownloadStoreModel: (OnDeviceModelCatalogItem) -> Unit,
+    onPauseStoreDownload: (String) -> Unit,
     onCancelStoreDownload: (String) -> Unit,
     onActivateStoreModel: (OnDeviceModelCatalogItem) -> Unit,
     onDeleteStoreModel: (OnDeviceModelCatalogItem) -> Unit,
@@ -408,7 +420,7 @@ fun AiEngineHubDialog(
                             // 3. Curated On-Device Models List
                             item {
                                 Text(
-                                    text = "2026 精选端侧大模型商店（支持多模态离线识图）",
+                                    text = "2026 精选端侧大模型商店（支持断点续传 · 多模态识图）",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = luma.textPrimary,
                                     fontWeight = FontWeight.SemiBold,
@@ -418,6 +430,7 @@ fun AiEngineHubDialog(
 
                             items(modelStoreCatalog, key = { it.id }) { catalogItem ->
                                 val downloadedRecord = modelStoreState.downloadedRecords[catalogItem.id]
+                                val partialRecord = modelStoreState.partialDownloads[catalogItem.id]
                                 val progress = modelStoreState.activeDownloads[catalogItem.id]
                                 val isCurrentlyLoaded = downloadedRecord != null &&
                                     localModelState.isReady &&
@@ -426,10 +439,11 @@ fun AiEngineHubDialog(
                                 ModelStoreItemCard(
                                     item = catalogItem,
                                     downloadedRecord = downloadedRecord,
+                                    partialRecord = partialRecord,
                                     progress = progress,
                                     isLoaded = isCurrentlyLoaded,
                                     onDownload = { onDownloadStoreModel(catalogItem) },
-                                    onCancel = { onCancelStoreDownload(catalogItem.id) },
+                                    onPause = { onPauseStoreDownload(catalogItem.id) },
                                     onActivate = { onActivateStoreModel(catalogItem) },
                                     onDelete = { onDeleteStoreModel(catalogItem) }
                                 )
@@ -445,34 +459,39 @@ fun AiEngineHubDialog(
                                     text = "按使用场景分别指定最合适的引擎：例如日常对话用云端模型，通知自动记账用零延迟本地引擎。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = luma.textSecondary,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 4.dp)
                                 )
                             }
 
                             items(AiScenario.entries.toList(), key = { it.name }) { scenario ->
                                 val activeId = state.prefs.routing.profileIdFor(scenario)
-                                LumaGlassCard {
+                                LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = scenario.displayName,
                                         style = MaterialTheme.typography.titleMedium,
                                         color = luma.textPrimary,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
                                     Spacer(Modifier.height(4.dp))
                                     Text(
                                         text = scenario.subtitle,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = luma.textSecondary
+                                        color = luma.textSecondary,
+                                        modifier = Modifier.fillMaxWidth()
                                     )
-                                    Spacer(Modifier.height(10.dp))
+                                    Spacer(Modifier.height(12.dp))
                                     FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         visibleProfiles.forEach { profile ->
                                             val selected = profile.id == activeId
                                             LumaGlassChip(
-                                                text = profile.name.take(18),
+                                                text = profile.name.take(20),
                                                 selected = selected,
                                                 onClick = { onSetScenarioRoute(scenario, profile.id) },
                                                 modifier = Modifier.testTag("route_${scenario.name}_${profile.id}")
@@ -885,18 +904,20 @@ private fun ModelStorageManagerCard(
 private fun ModelStoreItemCard(
     item: OnDeviceModelCatalogItem,
     downloadedRecord: DownloadedModelRecord?,
+    partialRecord: PartialDownloadRecord?,
     progress: ModelDownloadProgress?,
     isLoaded: Boolean,
     onDownload: () -> Unit,
-    onCancel: () -> Unit,
+    onPause: () -> Unit,
     onActivate: () -> Unit,
     onDelete: () -> Unit
 ) {
     val luma = LocalLumaColors.current
     val isDownloading = progress?.isDownloading == true
     val isDownloaded = downloadedRecord != null && downloadedRecord.sizeBytes > 0L
+    val hasPartial = !isDownloaded && partialRecord != null && partialRecord.downloadedBytes > 0L
 
-    LumaGlassCard {
+    LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -926,6 +947,13 @@ private fun ModelStoreItemCard(
                             text = "多模态识图",
                             containerColor = Color(0xFF0E9F6E).copy(alpha = 0.16f),
                             contentColor = if (luma.isDark) Color(0xFF5EEAD4) else Color(0xFF047857)
+                        )
+                    }
+                    if (hasPartial && !isDownloading) {
+                        StatusPillBadge(
+                            text = "未下完 · 支持续传",
+                            containerColor = luma.warningAmber.copy(alpha = 0.18f),
+                            contentColor = luma.warningAmber
                         )
                     }
                 }
@@ -958,9 +986,20 @@ private fun ModelStoreItemCard(
             if (isDownloaded && downloadedRecord != null) {
                 val mb = downloadedRecord.sizeBytes / (1024.0 * 1024.0)
                 Text(
-                    text = String.format(Locale.US, "已存 %.0f MB", mb),
+                    text = String.format(Locale.US, "已校验 %.0f MB", mb),
                     style = MaterialTheme.typography.labelSmall,
                     color = luma.incomeGreen,
+                    fontWeight = FontWeight.SemiBold
+                )
+            } else if (hasPartial && partialRecord != null && !isDownloading) {
+                val mb = partialRecord.downloadedBytes / (1024.0 * 1024.0)
+                val totalLabel = if (partialRecord.expectedTotalBytes > 0L) {
+                    String.format(Locale.US, " / %.0f MB", partialRecord.expectedTotalBytes / (1024.0 * 1024.0))
+                } else ""
+                Text(
+                    text = String.format(Locale.US, "断点 %.0f MB%s", mb, totalLabel),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.warningAmber,
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -1006,35 +1045,38 @@ private fun ModelStoreItemCard(
             val speedStr = if (progress.speedMbps > 0.05f) {
                 String.format(Locale.US, " · %.1f MB/s", progress.speedMbps)
             } else ""
+            val statusLine = if (progress.statusNote.isNotBlank() && progress.speedMbps <= 0.05f) {
+                progress.statusNote
+            } else {
+                String.format(Locale.US, "下载中 %.1f MB%s%s", dlMb, totalStr, speedStr)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = String.format(Locale.US, "正在下载 %.1f MB%s%s", dlMb, totalStr, speedStr),
+                    text = statusLine,
                     style = MaterialTheme.typography.labelSmall,
-                    color = luma.textSecondary
+                    color = luma.textSecondary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
+                Spacer(Modifier.width(8.dp))
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(luma.expenseCoral.copy(alpha = 0.14f))
-                        .clickable(onClick = onCancel)
+                        .background(luma.warningAmber.copy(alpha = 0.16f))
+                        .clickable(onClick = onPause)
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "取消下载",
-                        tint = luma.expenseCoral,
-                        modifier = Modifier.size(13.dp)
-                    )
                     Text(
-                        text = "取消",
+                        text = "暂停保留断点",
                         style = MaterialTheme.typography.labelSmall,
-                        color = luma.expenseCoral,
+                        color = luma.warningAmber,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -1115,6 +1157,32 @@ private fun ModelStoreItemCard(
                             Icon(
                                 imageVector = LumaIcons.DeleteOutline,
                                 contentDescription = "删除离线模型",
+                                tint = luma.expenseCoral,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    hasPartial && partialRecord != null -> {
+                        val savedMb = partialRecord.downloadedBytes / (1024.0 * 1024.0)
+                        LumaPrimaryButton(
+                            text = String.format(Locale.US, "继续下载（已存 %.0f MB）", savedMb),
+                            icon = LumaIcons.CloudDownload,
+                            onClick = onDownload,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .testTag("resume_store_model_${item.id}")
+                        )
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(luma.expenseCoral.copy(alpha = 0.12f))
+                        ) {
+                            Icon(
+                                imageVector = LumaIcons.DeleteOutline,
+                                contentDescription = "清除未完成文件",
                                 tint = luma.expenseCoral,
                                 modifier = Modifier.size(18.dp)
                             )

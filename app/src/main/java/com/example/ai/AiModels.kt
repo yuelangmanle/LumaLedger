@@ -89,6 +89,8 @@ data class LocalModelRuntimeState(
     val supportsVision: Boolean = false,
     val isLoading: Boolean = false,
     val isReady: Boolean = false,
+    val isSleeping: Boolean = false,
+    val lastSpeedTokPerSec: Float = 0f,
     val statusMessage: String = "未加载本地模型（当前由轻量离线规则引擎零延迟兜底）",
     val error: String? = null
 )

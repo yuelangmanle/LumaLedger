@@ -384,20 +384,79 @@ class CoreLogicUnitTest {
 
     // --- 9. 2026 On-Device Model Store & Multimodal Detection Tests ---
     @Test
-    fun modelStoreCatalog_contains2026MultimodalAndQwen35ModelsWithUniqueIds() {
+    fun modelStoreCatalog_contains2026MultimodalMiniCpmAndLfmModelsWithIntegrityGuards() {
         val catalog = com.example.ai.LocalModelStoreManager.CATALOG
-        assertTrue(catalog.size >= 8)
+        assertTrue(catalog.size >= 12)
         assertEquals(catalog.size, catalog.map { it.id }.distinct().size)
         assertTrue(catalog.any { it.id == "gemma4_e2b" && it.supportsVision })
         assertTrue(catalog.any { it.id == "gemma4_e4b" && it.supportsVision })
-        assertTrue(catalog.any { it.id == "gemma3n_e2b" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "minicpm_v_47_1b" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "minicpm_ocr_1" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "lfm25_vl_450m" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "lfm25_1_2b" && !it.supportsVision })
+        assertTrue(catalog.any { it.id == "lfm25_vl_3b" && it.supportsVision })
         assertTrue(catalog.any { it.id == "qwen35_4b" && !it.supportsVision })
-        assertTrue(catalog.all { it.repoId.contains("/") && it.primaryFileName.endsWith(".litertlm") })
+        assertTrue(catalog.all { it.repoId.contains("/") && it.primaryFileName.endsWith(".litertlm") && it.minValidSizeBytes >= 100L * 1024L * 1024L })
 
         assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Gemma 4 E2B IT", "gemma4_e2b.litertlm"))
-        assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Gemma 3n E2B", "gemma-3n-E2B.litertlm"))
+        assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("面壁 MiniCPM-V 4.7 1B", "MiniCPM-V-4.7-1B.litertlm"))
+        assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("面壁 MiniCPM-OCR 1.0", "MiniCPM-OCR-1.0.litertlm"))
+        assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Liquid LFM2.5-VL 450M", "LFM2.5-VL-450M.litertlm"))
+        assertFalse(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Liquid LFM2.5 1.2B", "LFM2.5-1.2B-Instruct.litertlm"))
         assertFalse(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Qwen3.5 4B", "qwen35_4b.litertlm"))
         assertFalse(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Phi-4 Mini", "phi4_mini.litertlm"))
+    }
+
+    // --- 10. Colloquial Chinese Money & Universal All-App Payment Notification Tests ---
+    @Test
+    fun localNlpParser_parsesColloquialChineseAmountsAccurately() {
+        val water = LocalNlpParser.parseSingleClause("今天买水，下午买水花了1块3毛5。")
+        assertNotNull(water)
+        assertEquals(1.35, water!!.amount, 0.001)
+        assertEquals("EXPENSE", water.type)
+
+        val snack = LocalNlpParser.parseSingleClause("便利店买糖花了两块五")
+        assertNotNull(snack)
+        assertEquals(2.50, snack!!.amount, 0.001)
+
+        val dinner = LocalNlpParser.parseSingleClause("晚上吃饭花了十块钱")
+        assertNotNull(dinner)
+        assertEquals(10.0, dinner!!.amount, 0.001)
+
+        val bag = LocalNlpParser.parseSingleClause("超市购物袋五毛")
+        assertNotNull(bag)
+        assertEquals(0.50, bag!!.amount, 0.001)
+    }
+
+    @Test
+    fun localNlpParser_handlesUniversalAllAppNotificationsAndStripsCardTailAndBalance() {
+        // Meituan food delivery payment
+        val meituan = LocalNlpParser.parsePaymentNotification(
+            packageName = "com.sankuai.meituan",
+            title = "美团外卖",
+            content = "订单支付成功，实付28.60元，商家已接单"
+        )
+        assertNotNull(meituan)
+        assertEquals(28.60, meituan!!.amount, 0.01)
+        assertEquals("EXPENSE", meituan.type)
+
+        // Bank SMS with card tail number and remaining balance (must pick 35.80, NOT 1234 or 1200.00)
+        val bankSms = LocalNlpParser.parsePaymentNotification(
+            packageName = "com.android.mms",
+            title = "95555",
+            content = "【招商银行】您尾号1234储蓄卡于12月05日消费人民币35.80元，余额1200.00元。"
+        )
+        assertNotNull(bankSms)
+        assertEquals(35.80, bankSms!!.amount, 0.01)
+        assertEquals("EXPENSE", bankSms.type)
+
+        // Strictly reject OTP SMS even if it mentions payment/bank
+        val otp = LocalNlpParser.parsePaymentNotification(
+            packageName = "com.android.mms",
+            title = "95555",
+            content = "【招商银行】您正在支付500.00元，验证码为839201，请勿泄露。"
+        )
+        assertNull(otp)
     }
 
     @Test

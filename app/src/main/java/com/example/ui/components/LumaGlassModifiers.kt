@@ -221,12 +221,12 @@ fun Modifier.lumaDepthLayer(
     val luma = LocalLumaColors.current
     val scale by animateFloatAsState(
         targetValue = if (isModalActive) 0.962f else 1f,
-        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "depth_layer_scale"
     )
     val corner by animateDpAsState(
         targetValue = if (isModalActive) 22.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "depth_layer_corner"
     )
     val scrimAlpha by animateFloatAsState(
@@ -239,15 +239,18 @@ fun Modifier.lumaDepthLayer(
 
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            shape = RoundedCornerShape(corner)
-            clip = corner > 0.dp
+            val safeScale = scale.coerceIn(0.85f, 1.05f)
+            val safeCorner = corner.coerceAtLeast(0.dp)
+            scaleX = safeScale
+            scaleY = safeScale
+            shape = RoundedCornerShape(safeCorner)
+            clip = safeCorner > 0.5.dp
         }
         .drawWithContent {
             drawContent()
-            if (scrimAlpha > 0.005f) {
-                drawRect(color = Color.Black.copy(alpha = scrimAlpha))
+            val safeScrim = scrimAlpha.coerceIn(0f, 0.8f)
+            if (safeScrim > 0.005f) {
+                drawRect(color = Color.Black.copy(alpha = safeScrim))
             }
         }
 }
@@ -262,11 +265,12 @@ fun Modifier.lumaTactilePress(
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
         label = "tactile_press_scale"
     )
     this.graphicsLayer {
-        scaleX = scale
-        scaleY = scale
+        val safeScale = scale.coerceIn(0.8f, 1.15f)
+        scaleX = safeScale
+        scaleY = safeScale
     }
 }

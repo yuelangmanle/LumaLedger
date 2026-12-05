@@ -14,8 +14,8 @@ import kotlinx.coroutines.launch
 class AutoRecordActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val recordId = intent.getLongExtra(NotificationHelper.EXTRA_RECORD_ID, -1L)
+        val txId = intent.getLongExtra(NotificationHelper.EXTRA_TX_ID, -1L)
         val notifId = intent.getIntExtra(NotificationHelper.EXTRA_NOTIFICATION_ID, -1)
-        if (recordId <= 0L) return
 
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
@@ -25,11 +25,42 @@ class AutoRecordActionReceiver : BroadcastReceiver() {
                     LocalSecureStore(context.applicationContext)
                 )
                 when (intent.action) {
-                    NotificationHelper.ACTION_CONFIRM -> repo.confirmPendingAutoRecord(recordId)
-                    NotificationHelper.ACTION_DISMISS -> repo.dismissPendingAutoRecord(recordId)
-                }
-                if (notifId > 0) {
-                    NotificationManagerCompat.from(context).cancel(notifId)
+                    NotificationHelper.ACTION_CONFIRM -> {
+                        if (recordId > 0L) {
+                            val booked = repo.confirmPendingAutoRecordReturningTx(recordId)
+                            if (notifId > 0) {
+                                NotificationManagerCompat.from(context).cancel(notifId)
+                            }
+                            if (booked != null) {
+                                val (bookedTxId, pending) = booked.first
+                                NotificationHelper.showAutoBookedWithUndoNotification(
+                                    context.applicationContext,
+                                    pending,
+                                    bookedTxId
+                                )
+                            }
+                        }
+                    }
+                    NotificationHelper.ACTION_DISMISS -> {
+                        if (recordId > 0L) {
+                            repo.dismissPendingAutoRecord(recordId)
+                        }
+                        if (notifId > 0) {
+                            NotificationManagerCompat.from(context).cancel(notifId)
+                        }
+                    }
+                    NotificationHelper.ACTION_UNDO_BOOKED -> {
+                        if (txId > 0L) {
+                            val undone = repo.undoAutoBookedTransaction(txId)
+                            if (notifId > 0) {
+                                if (undone) {
+                                    NotificationHelper.showUndoCompletedNotification(context.applicationContext, notifId)
+                                } else {
+                                    NotificationManagerCompat.from(context).cancel(notifId)
+                                }
+                            }
+                        }
+                    }
                 }
             } finally {
                 pendingResult.finish()

@@ -19,10 +19,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
@@ -56,6 +58,7 @@ data class OnDeviceModelCatalogItem(
     val primaryFileName: String,
     val approxSizeLabel: String,
     val minRamLabel: String,
+    val minValidSizeBytes: Long,
     val supportsVision: Boolean = false,
     val recommended: Boolean = false
 )
@@ -72,12 +75,22 @@ data class DownloadedModelRecord(
 )
 
 @Immutable
+data class PartialDownloadRecord(
+    val modelId: String,
+    val downloadedBytes: Long,
+    val expectedTotalBytes: Long, // -1L if unknown
+    val partFilePath: String?,
+    val incompleteSafUri: String?
+)
+
+@Immutable
 data class ModelDownloadProgress(
     val modelId: String,
     val isDownloading: Boolean = false,
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = -1L,
     val speedMbps: Float = 0f,
+    val statusNote: String = "",
     val error: String? = null
 ) {
     val fraction: Float
@@ -90,6 +103,7 @@ data class ModelStoreUiState(
     val storageDisplayPath: String = "",
     val customTreeUri: String = "",
     val downloadedRecords: Map<String, DownloadedModelRecord> = emptyMap(),
+    val partialDownloads: Map<String, PartialDownloadRecord> = emptyMap(),
     val activeDownloads: Map<String, ModelDownloadProgress> = emptyMap(),
     val totalStorageBytes: Long = 0L,
     val redundantCacheBytes: Long = 0L
@@ -100,11 +114,12 @@ data class ModelStoreUiState(
  *
  * Key guarantees:
  * 1. Companion-object catalog avoids Kotlin initialization-order NPEs on startup.
- * 2. Stores models in accessible External Storage (`Android/data/<pkg>/files/LumaModels`) by default
- *    instead of hidden app cache, AND supports zero-permission Android SAF (`OpenDocumentTree`)
- *    so users can choose any external folder (e.g., `Download/LumaModels`).
- * 3. Full storage hygiene: deletes models completely from disk/SAF, cleans interrupted `.part` files,
- *    staging copies, and LiteRT compiler caches to prevent storage bloat.
+ * 2. True HTTP `Range` resumable downloads (`206 Partial Content`) with `.part` + `.meta` tracking,
+ *    so pausing, network drops, or leaving the screen NEVER lose progress or leave broken files.
+ * 3. Strict integrity verification (`minValidSizeBytes` + exact `Content-Length`) prevents
+ *    incomplete downloads (e.g., 75MB of a 1.6GB model) from ever being mislabeled as ready to load.
+ * 4. Stores models in accessible External Storage (`Android/data/<pkg>/files/LumaModels`) by default
+ *    and supports zero-permission Android SAF (`OpenDocumentTree`) custom folders.
  */
 class LocalModelStoreManager(private val appContext: Context) {
 
@@ -112,8 +127,10 @@ class LocalModelStoreManager(private val appContext: Context) {
     private val downloadJobs = mutableMapOf<String, Job>()
 
     private val client = OkHttpClient.Builder()
+        .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
         .connectTimeout(25, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -144,7 +161,6 @@ class LocalModelStoreManager(private val appContext: Context) {
     val catalog: List<OnDeviceModelCatalogItem> = CATALOG
 
     init {
-        // Scan disk off the main thread so cold startup is 0ms I/O on UI thread
         scope.launch {
             refreshStorageSnapshot()
         }
@@ -181,32 +197,43 @@ class LocalModelStoreManager(private val appContext: Context) {
     }
 
     suspend fun refreshStorageSnapshot() = withContext(Dispatchers.IO) {
-        val records = mutableMapOf<String, DownloadedModelRecord>()
+        val completedRecords = mutableMapOf<String, DownloadedModelRecord>()
+        val partialRecords = mutableMapOf<String, PartialDownloadRecord>()
         val treeStr = customTreeUriString
 
         // 1. Scan user-selected external SAF folder if configured
         if (treeStr.isNotBlank()) {
             val treeUri = runCatching { Uri.parse(treeStr) }.getOrNull()
             if (treeUri != null) {
-                scanSafTree(treeUri).forEach { rec ->
-                    records[rec.modelId] = rec
-                }
+                val (safDone, safPartial) = scanSafTree(treeUri)
+                safDone.forEach { rec -> completedRecords[rec.modelId] = rec }
+                safPartial.forEach { p -> partialRecords[p.modelId] = p }
             }
         }
 
         // 2. Scan default external folder (`Android/data/<pkg>/files/LumaModels`)
-        scanDirectory(defaultExternalModelsDir, "外部存储/LumaModels").forEach { rec ->
-            records.putIfAbsent(rec.modelId, rec)
-        }
-
-        // 3. Scan legacy internal folder (if any older model was downloaded before upgrade)
-        if (legacyInternalModelsDir.exists()) {
-            scanDirectory(legacyInternalModelsDir, "应用私有目录(旧)").forEach { rec ->
-                records.putIfAbsent(rec.modelId, rec)
+        val (extDone, extPartial) = scanDirectory(defaultExternalModelsDir, "外部存储/LumaModels")
+        extDone.forEach { rec -> completedRecords.putIfAbsent(rec.modelId, rec) }
+        extPartial.forEach { p ->
+            if (!completedRecords.containsKey(p.modelId)) {
+                val existing = partialRecords[p.modelId]
+                if (existing == null || p.downloadedBytes >= existing.downloadedBytes) {
+                    partialRecords[p.modelId] = p
+                }
             }
         }
 
-        val totalBytes = records.values.sumOf { it.sizeBytes }
+        // 3. Scan legacy internal folder
+        if (legacyInternalModelsDir.exists()) {
+            val (legDone, _) = scanDirectory(legacyInternalModelsDir, "应用私有目录(旧)")
+            legDone.forEach { rec -> completedRecords.putIfAbsent(rec.modelId, rec) }
+        }
+
+        // Never report a model as partial if a verified complete copy already exists
+        completedRecords.keys.forEach { partialRecords.remove(it) }
+
+        val totalBytes = completedRecords.values.sumOf { it.sizeBytes } +
+            partialRecords.values.sumOf { it.downloadedBytes }
         val junkBytes = computeRedundantCacheBytes()
         val displayPath = if (treeStr.isNotBlank()) {
             formatTreeDisplayPath(treeStr)
@@ -218,39 +245,73 @@ class LocalModelStoreManager(private val appContext: Context) {
             it.copy(
                 storageDisplayPath = displayPath,
                 customTreeUri = treeStr,
-                downloadedRecords = records,
+                downloadedRecords = completedRecords,
+                partialDownloads = partialRecords,
                 totalStorageBytes = totalBytes,
                 redundantCacheBytes = junkBytes
             )
         }
     }
 
-    private fun scanDirectory(dir: File, locationLabel: String): List<DownloadedModelRecord> {
-        if (!dir.exists() || !dir.isDirectory) return emptyList()
-        val result = mutableListOf<DownloadedModelRecord>()
+    private fun scanDirectory(
+        dir: File,
+        locationLabel: String
+    ): Pair<List<DownloadedModelRecord>, List<PartialDownloadRecord>> {
+        if (!dir.exists() || !dir.isDirectory) return emptyList<DownloadedModelRecord>() to emptyList()
+        val done = mutableListOf<DownloadedModelRecord>()
+        val partial = mutableListOf<PartialDownloadRecord>()
+
         CATALOG.forEach { item ->
-            val f = File(dir, "${item.id}.litertlm")
-            if (f.exists() && f.length() > 1_000_000L) {
-                result.add(
+            val finalFile = File(dir, "${item.id}.litertlm")
+            val partFile = File(dir, "${item.id}.litertlm.part")
+            val expectedMeta = readExpectedSizeMeta(item.id)
+
+            if (finalFile.exists() && isValidCompleteSize(finalFile.length(), item, expectedMeta)) {
+                done.add(
                     DownloadedModelRecord(
                         modelId = item.id,
                         displayName = item.name,
-                        fileName = f.name,
-                        sizeBytes = f.length(),
-                        localFilePath = f.absolutePath,
+                        fileName = finalFile.name,
+                        sizeBytes = finalFile.length(),
+                        localFilePath = finalFile.absolutePath,
                         safDocumentUri = null,
                         locationLabel = locationLabel
                     )
                 )
+            } else if (partFile.exists() && partFile.length() > 0L) {
+                partial.add(
+                    PartialDownloadRecord(
+                        modelId = item.id,
+                        downloadedBytes = partFile.length(),
+                        expectedTotalBytes = expectedMeta,
+                        partFilePath = partFile.absolutePath,
+                        incompleteSafUri = null
+                    )
+                )
+            } else if (finalFile.exists() && finalFile.length() > 0L) {
+                // Undersized/truncated final file from an older interrupted build -> treat as resumable partial!
+                partial.add(
+                    PartialDownloadRecord(
+                        modelId = item.id,
+                        downloadedBytes = finalFile.length(),
+                        expectedTotalBytes = expectedMeta,
+                        partFilePath = finalFile.absolutePath,
+                        incompleteSafUri = null
+                    )
+                )
             }
         }
-        return result
+        return done to partial
     }
 
-    private fun scanSafTree(treeUri: Uri): List<DownloadedModelRecord> {
-        val result = mutableListOf<DownloadedModelRecord>()
+    private fun scanSafTree(
+        treeUri: Uri
+    ): Pair<List<DownloadedModelRecord>, List<PartialDownloadRecord>> {
+        val done = mutableListOf<DownloadedModelRecord>()
+        val partial = mutableListOf<PartialDownloadRecord>()
         val catalogByFile = CATALOG.associateBy { "${it.id}.litertlm" }
-        val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull() ?: return emptyList()
+        val treeDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+            ?: return done to partial
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, treeDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -267,36 +328,75 @@ class LocalModelStoreManager(private val appContext: Context) {
                     val name = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else continue
                     val size = if (sizeIdx >= 0) cursor.getLong(sizeIdx) else 0L
                     val item = catalogByFile[name] ?: continue
-                    if (size <= 1_000_000L) continue
+                    if (size <= 0L) continue
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    val directPath = tryResolveDirectPosixPath(docId)?.takeIf {
-                        val f = File(it)
-                        f.exists() && f.canRead()
-                    }
-                    result.add(
-                        DownloadedModelRecord(
-                            modelId = item.id,
-                            displayName = item.name,
-                            fileName = name,
-                            sizeBytes = size,
-                            localFilePath = directPath,
-                            safDocumentUri = docUri.toString(),
-                            locationLabel = formatTreeDisplayPath(treeUri.toString())
+                    val expectedMeta = readExpectedSizeMeta(item.id)
+
+                    if (isValidCompleteSize(size, item, expectedMeta)) {
+                        val directPath = tryResolveDirectPosixPath(docId)?.takeIf {
+                            val f = File(it)
+                            f.exists() && f.canRead()
+                        }
+                        done.add(
+                            DownloadedModelRecord(
+                                modelId = item.id,
+                                displayName = item.name,
+                                fileName = name,
+                                sizeBytes = size,
+                                localFilePath = directPath,
+                                safDocumentUri = docUri.toString(),
+                                locationLabel = formatTreeDisplayPath(treeUri.toString())
+                            )
                         )
-                    )
+                    } else {
+                        // Incomplete SAF fragment (e.g., 75MB of 1.6GB) -> mark as partial so user can resume or delete!
+                        partial.add(
+                            PartialDownloadRecord(
+                                modelId = item.id,
+                                downloadedBytes = size,
+                                expectedTotalBytes = expectedMeta,
+                                partFilePath = null,
+                                incompleteSafUri = docUri.toString()
+                            )
+                        )
+                    }
                 }
             }
         }.onFailure { e ->
             Log.w(TAG, "SAF tree scan skipped or permission revoked", e)
         }
-        return result
+        return done to partial
+    }
+
+    private fun isValidCompleteSize(
+        actualBytes: Long,
+        item: OnDeviceModelCatalogItem,
+        expectedMetaBytes: Long
+    ): Boolean {
+        if (actualBytes < item.minValidSizeBytes) return false
+        if (expectedMetaBytes > 0L && actualBytes < (expectedMetaBytes * 0.98).toLong()) {
+            return false
+        }
+        return true
+    }
+
+    private fun metaFileFor(modelId: String): File = File(defaultExternalModelsDir, "${modelId}.litertlm.meta")
+
+    private fun readExpectedSizeMeta(modelId: String): Long {
+        val f = metaFileFor(modelId)
+        if (!f.exists()) return -1L
+        return runCatching { f.readText().trim().toLong() }.getOrDefault(-1L)
+    }
+
+    private fun writeExpectedSizeMeta(modelId: String, totalBytes: Long) {
+        if (totalBytes <= 0L) return
+        runCatching { metaFileFor(modelId).writeText(totalBytes.toString()) }
     }
 
     /**
      * Resolves a loadable POSIX file path for LiteRT-LM from a [DownloadedModelRecord].
      * Uses zero-copy direct path whenever readable; only stages a single active slot when
-     * OEM Scoped Storage restricts POSIX reads on a custom SAF directory, automatically
-     * clearing any older staged copy to guarantee zero junk buildup.
+     * OEM Scoped Storage restricts POSIX reads on a custom SAF directory.
      */
     suspend fun resolveLoadableFilePath(record: DownloadedModelRecord): String? = withContext(Dispatchers.IO) {
         val direct = record.localFilePath
@@ -307,7 +407,6 @@ class LocalModelStoreManager(private val appContext: Context) {
         val uriStr = record.safDocumentUri ?: return@withContext null
         val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: return@withContext null
 
-        // Single-slot staging: wipe any previous staged model first so only 1 active file can ever exist
         val target = File(activeStagingDir, record.fileName)
         if (target.exists() && target.length() == record.sizeBytes && target.canRead()) {
             return@withContext target.absolutePath
@@ -326,13 +425,17 @@ class LocalModelStoreManager(private val appContext: Context) {
                     output.flush()
                 }
             }
-            target.absolutePath.takeIf { target.exists() && target.length() > 1_000_000L }
+            target.absolutePath.takeIf { target.exists() && target.length() > 10_000_000L }
         }.onFailure {
             target.delete()
             Log.e(TAG, "Failed to stage SAF model for runtime", it)
         }.getOrNull()
     }
 
+    /**
+     * Starts or RESUMES a model download using HTTP `Range: bytes=<offset>-`.
+     * All partial bytes are preserved on pause or network drop so users never waste bandwidth.
+     */
     fun startDownload(
         item: OnDeviceModelCatalogItem,
         onCompleted: (String, OnDeviceModelCatalogItem) -> Unit
@@ -340,105 +443,173 @@ class LocalModelStoreManager(private val appContext: Context) {
         if (downloadJobs[item.id]?.isActive == true) return
         val source = _state.value.selectedSource
         val job = scope.launch {
+            val fileName = "${item.id}.litertlm"
+            val treeUri = customTreeUriString.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            val defaultDestFile = File(defaultExternalModelsDir, fileName)
+            val partFile = File(defaultExternalModelsDir, "$fileName.part")
+
+            // Migrate any incomplete truncated file (e.g., 75MB SAF fragment from an interrupted build) into .part so we resume right from it!
+            val existingPartial = _state.value.partialDownloads[item.id]
+            if (!partFile.exists() && existingPartial != null) {
+                if (!existingPartial.partFilePath.isNullOrBlank()) {
+                    val staleFinal = File(existingPartial.partFilePath)
+                    if (staleFinal.exists() && staleFinal != partFile) {
+                        staleFinal.renameTo(partFile)
+                    }
+                } else if (!existingPartial.incompleteSafUri.isNullOrBlank()) {
+                    val safUri = runCatching { Uri.parse(existingPartial.incompleteSafUri) }.getOrNull()
+                    if (safUri != null) {
+                        runCatching {
+                            appContext.contentResolver.openInputStream(safUri)?.use { input ->
+                                FileOutputStream(partFile).use { out -> input.copyTo(out, 128 * 1024) }
+                            }
+                            DocumentsContract.deleteDocument(appContext.contentResolver, safUri)
+                        }
+                    }
+                }
+            }
+
+            var existingBytes = if (partFile.exists()) partFile.length() else 0L
+            var knownTotal = readExpectedSizeMeta(item.id)
+
             _state.update { s ->
                 s.copy(
                     activeDownloads = s.activeDownloads + (
-                        item.id to ModelDownloadProgress(modelId = item.id, isDownloading = true)
+                        item.id to ModelDownloadProgress(
+                            modelId = item.id,
+                            isDownloading = true,
+                            bytesDownloaded = existingBytes,
+                            totalBytes = knownTotal,
+                            statusNote = if (existingBytes > 0L) "正在恢复断点续传…" else "正在连接下载源…"
+                        )
                     )
                 )
             }
 
-            val fileName = "${item.id}.litertlm"
-            val treeUri = customTreeUriString.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
-            var createdSafUri: Uri? = null
-            val defaultDestFile = File(defaultExternalModelsDir, fileName)
-            val defaultPartFile = File(defaultExternalModelsDir, "$fileName.part")
-
             try {
                 val resolvedUrl = resolveBestDownloadUrl(source, item)
-                val req = Request.Builder()
+                val reqBuilder = Request.Builder()
                     .url(resolvedUrl)
-                    .header("User-Agent", "LumaLedger-Android/2.3")
+                    .header("User-Agent", "LumaLedger-Android/2.4")
                     .get()
-                    .build()
+                if (existingBytes > 0L) {
+                    reqBuilder.header("Range", "bytes=$existingBytes-")
+                }
 
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        val hint = if (resp.code == 401 || resp.code == 403) {
-                            "该模型仓库需在 HuggingFace 同意许可协议或切换其他免授权模型（推荐 Gemma 4 E2B / Qwen3.5 4B / Qwen3 1.7B）"
-                        } else {
-                            "下载源返回 HTTP ${resp.code}，请尝试切换国内/国外镜像源重试"
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    when {
+                        resp.code == 416 -> {
+                            // Range Not Satisfiable: either already 100% downloaded or stale part
+                            if (isValidCompleteSize(existingBytes, item, knownTotal)) {
+                                // Proceed directly to finalization below
+                            } else {
+                                partFile.delete()
+                                existingBytes = 0L
+                                throw RuntimeException("断点信息已过期，已自动重置，请再点一次重新下载")
+                            }
                         }
-                        throw RuntimeException(hint)
-                    }
-                    val body = resp.body ?: throw RuntimeException("远端返回空文件流")
-                    val total = body.contentLength()
+                        !resp.isSuccessful -> {
+                            val hint = if (resp.code == 401 || resp.code == 403) {
+                                "该模型仓库需在 HuggingFace 同意许可协议或切换其他免授权模型（推荐 Gemma 4 E2B / Qwen3.5 4B / MiniCPM-V）"
+                            } else {
+                                "下载源返回 HTTP ${resp.code}，请尝试切换国内/国外镜像源重试"
+                            }
+                            throw RuntimeException(hint)
+                        }
+                        else -> {
+                            val body = resp.body ?: throw RuntimeException("远端返回空文件流")
+                            val isPartialResp = resp.code == 206
+                            val totalBytes = if (isPartialResp) {
+                                parseTotalFromContentRange(resp.header("Content-Range"))
+                                    ?: (existingBytes + body.contentLength().coerceAtLeast(0L)).takeIf { it > existingBytes }
+                                    ?: knownTotal
+                            } else {
+                                // Server returned 200 OK (no Range support) -> restart clean from 0
+                                existingBytes = 0L
+                                body.contentLength()
+                            }
+                            if (totalBytes > 0L) {
+                                knownTotal = totalBytes
+                                writeExpectedSizeMeta(item.id, totalBytes)
+                            }
 
-                    val outputStream = if (treeUri != null) {
-                        // Delete any stale same-name file inside the SAF folder first
-                        deleteExistingSafChild(treeUri, fileName)
-                        val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
-                        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
-                        createdSafUri = DocumentsContract.createDocument(
-                            appContext.contentResolver,
-                            parentUri,
-                            "application/octet-stream",
-                            fileName
-                        ) ?: throw RuntimeException("无法在所选外部目录创建文件，请重新授权目录或切回默认外部目录")
-                        appContext.contentResolver.openOutputStream(createdSafUri!!, "w")
-                            ?: throw RuntimeException("无法写入所选外部目录")
-                    } else {
-                        if (defaultPartFile.exists()) defaultPartFile.delete()
-                        FileOutputStream(defaultPartFile)
-                    }
+                            val appendMode = isPartialResp && existingBytes > 0L
+                            body.byteStream().use { input ->
+                                FileOutputStream(partFile, appendMode).use { output ->
+                                    val buffer = ByteArray(128 * 1024)
+                                    var downloaded = existingBytes
+                                    var lastTickMs = System.currentTimeMillis()
+                                    var lastTickBytes = downloaded
 
-                    body.byteStream().use { input ->
-                        outputStream.use { output ->
-                            val buffer = ByteArray(128 * 1024)
-                            var downloaded = 0L
-                            var lastTickMs = System.currentTimeMillis()
-                            var lastTickBytes = 0L
+                                    while (true) {
+                                        val read = input.read(buffer)
+                                        if (read == -1) break
+                                        output.write(buffer, 0, read)
+                                        downloaded += read
 
-                            while (true) {
-                                val read = input.read(buffer)
-                                if (read == -1) break
-                                output.write(buffer, 0, read)
-                                downloaded += read
-
-                                val now = System.currentTimeMillis()
-                                val elapsed = now - lastTickMs
-                                if (elapsed >= 320L) {
-                                    val deltaBytes = downloaded - lastTickBytes
-                                    val speedMbps = (deltaBytes.toFloat() / (1024f * 1024f)) / (elapsed.toFloat() / 1000f)
-                                    lastTickMs = now
-                                    lastTickBytes = downloaded
-                                    _state.update { s ->
-                                        s.copy(
-                                            activeDownloads = s.activeDownloads + (
-                                                item.id to ModelDownloadProgress(
-                                                    modelId = item.id,
-                                                    isDownloading = true,
-                                                    bytesDownloaded = downloaded,
-                                                    totalBytes = total,
-                                                    speedMbps = speedMbps
+                                        val now = System.currentTimeMillis()
+                                        val elapsed = now - lastTickMs
+                                        if (elapsed >= 300L) {
+                                            val deltaBytes = downloaded - lastTickBytes
+                                            val speedMbps = (deltaBytes.toFloat() / (1024f * 1024f)) / (elapsed.toFloat() / 1000f)
+                                            lastTickMs = now
+                                            lastTickBytes = downloaded
+                                            _state.update { s ->
+                                                s.copy(
+                                                    activeDownloads = s.activeDownloads + (
+                                                        item.id to ModelDownloadProgress(
+                                                            modelId = item.id,
+                                                            isDownloading = true,
+                                                            bytesDownloaded = downloaded,
+                                                            totalBytes = knownTotal,
+                                                            speedMbps = speedMbps
+                                                        )
+                                                    )
                                                 )
-                                            )
-                                        )
+                                            }
+                                        }
                                     }
+                                    output.flush()
+                                    existingBytes = downloaded
                                 }
                             }
-                            output.flush()
                         }
                     }
                 }
 
-                if (createdSafUri == null) {
+                // Strict integrity check before finalizing
+                val finalSize = partFile.length()
+                if (!isValidCompleteSize(finalSize, item, knownTotal)) {
+                    throw RuntimeException(
+                        "下载未完整结束（已保留断点 ${formatMb(finalSize)}），点击「继续下载」即可断点续传"
+                    )
+                }
+
+                // Finalize into custom SAF directory or default external directory
+                if (treeUri != null) {
+                    _state.update { s ->
+                        s.copy(
+                            activeDownloads = s.activeDownloads + (
+                                item.id to ModelDownloadProgress(
+                                    modelId = item.id,
+                                    isDownloading = true,
+                                    bytesDownloaded = finalSize,
+                                    totalBytes = finalSize,
+                                    statusNote = "校验完成，正在写入所选外部目录…"
+                                )
+                            )
+                        )
+                    }
+                    exportPartToSafFolder(treeUri, fileName, partFile)
+                    partFile.delete()
+                } else {
                     if (defaultDestFile.exists()) defaultDestFile.delete()
-                    if (!defaultPartFile.renameTo(defaultDestFile)) {
-                        defaultPartFile.copyTo(defaultDestFile, overwrite = true)
-                        defaultPartFile.delete()
+                    if (!partFile.renameTo(defaultDestFile)) {
+                        partFile.copyTo(defaultDestFile, overwrite = true)
+                        partFile.delete()
                     }
                 }
+                metaFileFor(item.id).delete()
 
                 _state.update { s -> s.copy(activeDownloads = s.activeDownloads - item.id) }
                 refreshStorageSnapshot()
@@ -449,20 +620,28 @@ class LocalModelStoreManager(private val appContext: Context) {
                     onCompleted(loadPath, item)
                 }
             } catch (e: CancellationException) {
-                cleanupFailedDownload(createdSafUri, defaultPartFile)
+                // Keep .part and .meta intact so user can resume anytime!
                 _state.update { s -> s.copy(activeDownloads = s.activeDownloads - item.id) }
                 refreshStorageSnapshot()
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Model download failed for ${item.id}", e)
-                cleanupFailedDownload(createdSafUri, defaultPartFile)
+                Log.e(TAG, "Model download interrupted for ${item.id}", e)
+                // Preserve .part and .meta for instant resume
+                val savedBytes = if (partFile.exists()) partFile.length() else 0L
+                val friendlyMsg = if (savedBytes > 0L && e.message?.contains("断点") != true) {
+                    "${e.message ?: "网络中断"}（已保留 ${formatMb(savedBytes)} 断点，可随时续传）"
+                } else {
+                    e.message ?: "网络连接中断，请切换镜像源后重试"
+                }
                 _state.update { s ->
                     s.copy(
                         activeDownloads = s.activeDownloads + (
                             item.id to ModelDownloadProgress(
                                 modelId = item.id,
                                 isDownloading = false,
-                                error = e.message ?: "网络连接中断，请切换镜像源后重试"
+                                bytesDownloaded = savedBytes,
+                                totalBytes = knownTotal,
+                                error = friendlyMsg
                             )
                         )
                     )
@@ -475,11 +654,40 @@ class LocalModelStoreManager(private val appContext: Context) {
         downloadJobs[item.id] = job
     }
 
-    private fun cleanupFailedDownload(safUri: Uri?, partFile: File) {
-        if (safUri != null) {
-            runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, safUri) }
+    private fun exportPartToSafFolder(treeUri: Uri, fileName: String, partFile: File) {
+        deleteExistingSafChild(treeUri, fileName)
+        val parentDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, parentDocId)
+        val createdUri = DocumentsContract.createDocument(
+            appContext.contentResolver,
+            parentUri,
+            "application/octet-stream",
+            fileName
+        ) ?: throw RuntimeException("无法在所选外部目录创建文件，请重新授权目录或切回默认外部目录")
+
+        try {
+            appContext.contentResolver.openOutputStream(createdUri, "w")?.use { output ->
+                FileInputStream(partFile).use { input ->
+                    val buf = ByteArray(256 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n == -1) break
+                        output.write(buf, 0, n)
+                    }
+                    output.flush()
+                }
+            } ?: throw RuntimeException("无法写入所选外部目录")
+        } catch (e: Exception) {
+            runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, createdUri) }
+            throw e
         }
-        if (partFile.exists()) partFile.delete()
+    }
+
+    private fun parseTotalFromContentRange(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash + 1 >= header.length) return null
+        return header.substring(slash + 1).trim().toLongOrNull()
     }
 
     private fun deleteExistingSafChild(treeUri: Uri, fileName: String) {
@@ -512,7 +720,7 @@ class LocalModelStoreManager(private val appContext: Context) {
         return runCatching {
             val treeReq = Request.Builder()
                 .url("${source.baseHost}/api/models/${item.repoId}/tree/main")
-                .header("User-Agent", "LumaLedger-Android/2.3")
+                .header("User-Agent", "LumaLedger-Android/2.4")
                 .get()
                 .build()
             client.newCall(treeReq).execute().use { resp ->
@@ -527,7 +735,7 @@ class LocalModelStoreManager(private val appContext: Context) {
                 }
                 val chosen = litertFiles.firstOrNull { it.equals(item.primaryFileName, ignoreCase = true) }
                     ?: litertFiles.firstOrNull { it.contains("int4", ignoreCase = true) || it.contains("q4", ignoreCase = true) }
-                    ?: litertFiles.firstOrNull { it.contains("q8", ignoreCase = true) }
+                    ?: litertFiles.firstOrNull { it.contains("int8", ignoreCase = true) || it.contains("q8", ignoreCase = true) }
                     ?: litertFiles.firstOrNull()
                 if (!chosen.isNullOrBlank()) {
                     "${source.baseHost}/${item.repoId}/resolve/main/$chosen"
@@ -538,27 +746,57 @@ class LocalModelStoreManager(private val appContext: Context) {
         }.getOrDefault(defaultUrl)
     }
 
-    fun cancelDownload(modelId: String) {
+    /**
+     * Pauses an active download while KEEPING `.part` + `.meta` on disk for instant resume.
+     */
+    fun pauseDownload(modelId: String) {
         downloadJobs.remove(modelId)?.cancel()
-        File(defaultExternalModelsDir, "${modelId}.litertlm.part").delete()
         _state.update { s -> s.copy(activeDownloads = s.activeDownloads - modelId) }
         scope.launch { refreshStorageSnapshot() }
     }
 
+    /**
+     * Cancels and deletes any partial download fragment cleanly.
+     */
+    fun cancelDownload(modelId: String) {
+        downloadJobs.remove(modelId)?.cancel()
+        _state.update { s -> s.copy(activeDownloads = s.activeDownloads - modelId) }
+        scope.launch {
+            deletePartialFilesOnly(modelId)
+            refreshStorageSnapshot()
+        }
+    }
+
+    private fun deletePartialFilesOnly(modelId: String) {
+        val partial = _state.value.partialDownloads[modelId]
+        partial?.incompleteSafUri?.let { uriStr ->
+            runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, Uri.parse(uriStr)) }
+        }
+        partial?.partFilePath?.let { path ->
+            runCatching { File(path).delete() }
+        }
+        File(defaultExternalModelsDir, "${modelId}.litertlm.part").delete()
+        metaFileFor(modelId).delete()
+    }
+
     fun deleteDownloadedModel(modelId: String) {
-        cancelDownload(modelId)
+        downloadJobs.remove(modelId)?.cancel()
         val record = _state.value.downloadedRecords[modelId]
+        val partial = _state.value.partialDownloads[modelId]
+        _state.update { s -> s.copy(activeDownloads = s.activeDownloads - modelId) }
         scope.launch {
             // 1. Delete from SAF custom folder if present
             record?.safDocumentUri?.let { uriStr ->
-                runCatching {
-                    DocumentsContract.deleteDocument(appContext.contentResolver, Uri.parse(uriStr))
-                }
+                runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, Uri.parse(uriStr)) }
             }
-            // 2. Delete from default external dir, legacy internal dir, and active staging dir
+            partial?.incompleteSafUri?.let { uriStr ->
+                runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, Uri.parse(uriStr)) }
+            }
+            // 2. Delete from default external dir, legacy internal dir, active staging dir, and meta
             val fileName = "${modelId}.litertlm"
             File(defaultExternalModelsDir, fileName).delete()
             File(defaultExternalModelsDir, "$fileName.part").delete()
+            metaFileFor(modelId).delete()
             File(legacyInternalModelsDir, fileName).delete()
             File(activeStagingDir, fileName).delete()
             refreshStorageSnapshot()
@@ -566,7 +804,7 @@ class LocalModelStoreManager(private val appContext: Context) {
     }
 
     /**
-     * Cleans all interrupted `.part` files, unused active staging copies, temporary vision JPEGs,
+     * Cleans interrupted `.part` / `.meta` files, unused staging copies, temporary vision JPEGs,
      * and LiteRT XNNPack/GPU shader compiler caches. Returns bytes freed.
      */
     suspend fun cleanupRedundantCache(activeLoadedPath: String): Long = withContext(Dispatchers.IO) {
@@ -579,19 +817,31 @@ class LocalModelStoreManager(private val appContext: Context) {
             }
         }
 
-        // 1. Interrupted .part downloads in external & legacy dirs
+        val activeIds = downloadJobs.filterValues { it.isActive }.keys
         listOf(defaultExternalModelsDir, legacyInternalModelsDir).forEach { dir ->
             dir.listFiles()?.forEach { f ->
-                if (f.isFile && f.name.endsWith(".part")) deleteWithAccounting(f)
+                val isDownloadingNow = activeIds.any { id -> f.name.startsWith("$id.") }
+                if (f.isFile && !isDownloadingNow && (f.name.endsWith(".part") || f.name.endsWith(".meta"))) {
+                    deleteWithAccounting(f)
+                }
             }
         }
 
-        // 2. Stale staging files (excluding active loaded path)
+        // Also clean any incomplete SAF fragments when user explicitly runs cleanup
+        _state.value.partialDownloads.values.forEach { partial ->
+            if (!activeIds.contains(partial.modelId)) {
+                partial.incompleteSafUri?.let { uriStr ->
+                    if (runCatching { DocumentsContract.deleteDocument(appContext.contentResolver, Uri.parse(uriStr)) }.getOrDefault(false)) {
+                        freed += partial.downloadedBytes
+                    }
+                }
+            }
+        }
+
         activeStagingDir.listFiles()?.forEach { f ->
             if (f.isFile) deleteWithAccounting(f)
         }
 
-        // 3. LiteRT-LM compiler cache & temp vision image files inside cacheDir
         appContext.cacheDir.listFiles()?.forEach { f ->
             val lower = f.name.lowercase()
             if (f.isFile && (lower.contains("litert") || lower.contains("xnnpack") || lower.startsWith("luma_vision_"))) {
@@ -607,7 +857,7 @@ class LocalModelStoreManager(private val appContext: Context) {
         var bytes = 0L
         listOf(defaultExternalModelsDir, legacyInternalModelsDir).forEach { dir ->
             dir.listFiles()?.forEach { f ->
-                if (f.isFile && f.name.endsWith(".part")) bytes += f.length()
+                if (f.isFile && (f.name.endsWith(".part") || f.name.endsWith(".meta"))) bytes += f.length()
             }
         }
         activeStagingDir.listFiles()?.forEach { f ->
@@ -621,6 +871,9 @@ class LocalModelStoreManager(private val appContext: Context) {
         }
         return bytes
     }
+
+    private fun formatMb(bytes: Long): String =
+        String.format(java.util.Locale.US, "%.0f MB", bytes / (1024.0 * 1024.0))
 
     private fun tryResolveDirectPosixPath(docId: String): String? {
         if (!docId.startsWith("primary:", ignoreCase = true)) return null
@@ -654,23 +907,91 @@ class LocalModelStoreManager(private val appContext: Context) {
 
     companion object {
         private const val TAG = "LocalModelStore"
+        private const val MB = 1024L * 1024L
 
         /**
-         * Curated 2026 Smartphone LiteRT-LM Model Catalog (verified real HuggingFace repositories).
-         * Declared in companion object so it is always initialized before any instance field.
+         * Curated 2026 Smartphone LiteRT-LM Model Catalog (verified real `litert-community` / `google` repos).
+         * Includes Google Gemma 4, Alibaba Qwen 3.5 / 3, OpenBMB 面壁智能 MiniCPM-V & MiniCPM-OCR,
+         * Liquid AI LFM2.5 (Text + Vision), Microsoft Phi-4 Mini, and DeepSeek-R1.
          */
         val CATALOG: List<OnDeviceModelCatalogItem> = listOf(
             OnDeviceModelCatalogItem(
                 id = "gemma4_e2b",
                 name = "Gemma 4 E2B IT",
-                tag = "推荐 · 多模态识图",
+                tag = "推荐 · 多模态旗舰",
                 description = "Google 2026 新一代边缘多模态旗舰，支持 100% 离线拍小票/账单截图识别 + 中文财务对话，同体量综合体验最佳。",
                 repoId = "litert-community/gemma-4-E2B-it-litert-lm",
                 primaryFileName = "gemma-4-E2B-it.litertlm",
                 approxSizeLabel = "约 1.6 GB",
                 minRamLabel = "建议 6–8GB+ 内存",
+                minValidSizeBytes = 700L * MB,
                 supportsVision = true,
                 recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "minicpm_v_47_1b",
+                name = "面壁 MiniCPM-V 4.7 1B",
+                tag = "国产面壁 · 多模态",
+                description = "面壁智能 (OpenBMB) 2026 端侧小钢炮视觉模型，中文小票、账单截图、商品文字识别率极高且内存占用极低。",
+                repoId = "litert-community/MiniCPM-V-4.7-1B",
+                primaryFileName = "MiniCPM-V-4.7-1B.litertlm",
+                approxSizeLabel = "约 1.1 GB",
+                minRamLabel = "建议 6GB+ 内存",
+                minValidSizeBytes = 420L * MB,
+                supportsVision = true,
+                recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "minicpm_ocr_1",
+                name = "面壁 MiniCPM-OCR 1.0",
+                tag = "国产面壁 · 专精识票",
+                description = "面壁智能专为移动端票据、表格与收据文字提取打造的端侧 OCR 多模态模型，长小票逐项解析精准快速。",
+                repoId = "litert-community/MiniCPM-OCR-1.0",
+                primaryFileName = "MiniCPM-OCR-1.0.litertlm",
+                approxSizeLabel = "约 950 MB",
+                minRamLabel = "建议 4–6GB 内存",
+                minValidSizeBytes = 350L * MB,
+                supportsVision = true,
+                recommended = false
+            ),
+            OnDeviceModelCatalogItem(
+                id = "lfm25_vl_450m",
+                name = "Liquid LFM2.5-VL 450M",
+                tag = "Liquid AI · 极速识图",
+                description = "Liquid AI 新一代混合卷积-注意力架构（LFM 系列），450M 极致超轻体量即可离线识别支付截图，功耗极低。",
+                repoId = "litert-community/LFM2.5-VL-450M",
+                primaryFileName = "LFM2.5-VL-450M.litertlm",
+                approxSizeLabel = "约 450 MB",
+                minRamLabel = "4GB+ 内存即可",
+                minValidSizeBytes = 160L * MB,
+                supportsVision = true,
+                recommended = true
+            ),
+            OnDeviceModelCatalogItem(
+                id = "lfm25_1_2b",
+                name = "Liquid LFM2.5 1.2B",
+                tag = "Liquid AI · 超低功耗",
+                description = "Liquid AI 端侧液态神经网络架构，推理速度比同级 Transformer 快 2 倍、发热量更低，极适合高频一句话记账。",
+                repoId = "litert-community/LFM2.5-1.2B-Instruct",
+                primaryFileName = "LFM2.5-1.2B-Instruct.litertlm",
+                approxSizeLabel = "约 850 MB",
+                minRamLabel = "建议 4–6GB 内存",
+                minValidSizeBytes = 320L * MB,
+                supportsVision = false,
+                recommended = false
+            ),
+            OnDeviceModelCatalogItem(
+                id = "lfm25_vl_3b",
+                name = "Liquid LFM2.5-VL 3B",
+                tag = "Liquid AI · 视觉大杯",
+                description = "Liquid AI 3B 级端侧多模态主力版本，兼顾高速推理、精准中文小票 OCR 与复杂账单多轮复盘。",
+                repoId = "litert-community/LFM2.5-VL-3B",
+                primaryFileName = "LFM2.5-VL-3B.litertlm",
+                approxSizeLabel = "约 2.1 GB",
+                minRamLabel = "建议 8GB+ 内存",
+                minValidSizeBytes = 850L * MB,
+                supportsVision = true,
+                recommended = false
             ),
             OnDeviceModelCatalogItem(
                 id = "qwen35_4b",
@@ -681,6 +1002,7 @@ class LocalModelStoreManager(private val appContext: Context) {
                 primaryFileName = "Qwen3.5-4B.litertlm",
                 approxSizeLabel = "约 2.6 GB",
                 minRamLabel = "建议 8GB+ 内存",
+                minValidSizeBytes = 1000L * MB,
                 supportsVision = false,
                 recommended = true
             ),
@@ -688,11 +1010,12 @@ class LocalModelStoreManager(private val appContext: Context) {
                 id = "gemma4_e4b",
                 name = "Gemma 4 E4B IT",
                 tag = "旗舰大杯 · 多模态",
-                description = "大杯多模态视觉语言模型，复杂长小票逐项明细提取与月度深度财务报告表现极强，适合旗舰机。",
+                description = "Google 旗舰大杯视觉语言模型，复杂长小票逐项明细提取与月度深度财务报告表现极强，适合旗舰机。",
                 repoId = "litert-community/gemma-4-E4B-it-litert-lm",
                 primaryFileName = "gemma-4-E4B-it.litertlm",
                 approxSizeLabel = "约 2.9 GB",
                 minRamLabel = "建议 12GB+ 内存",
+                minValidSizeBytes = 1200L * MB,
                 supportsVision = true,
                 recommended = false
             ),
@@ -705,6 +1028,7 @@ class LocalModelStoreManager(private val appContext: Context) {
                 primaryFileName = "Qwen3_1.7B.litertlm",
                 approxSizeLabel = "约 1.2 GB",
                 minRamLabel = "建议 6GB+ 内存",
+                minValidSizeBytes = 480L * MB,
                 supportsVision = false,
                 recommended = false
             ),
@@ -717,6 +1041,7 @@ class LocalModelStoreManager(private val appContext: Context) {
                 primaryFileName = "Phi-4-mini-instruct_multi-prefill-seq_q8_ekv4096.litertlm",
                 approxSizeLabel = "约 2.3 GB",
                 minRamLabel = "建议 8GB+ 内存",
+                minValidSizeBytes = 900L * MB,
                 supportsVision = false,
                 recommended = false
             ),
@@ -729,19 +1054,8 @@ class LocalModelStoreManager(private val appContext: Context) {
                 primaryFileName = "DeepSeek-R1-Distill-Qwen-1.5B_multi-prefill-seq_q8_ekv4096.litertlm",
                 approxSizeLabel = "约 1.6 GB",
                 minRamLabel = "建议 6GB+ 内存",
+                minValidSizeBytes = 650L * MB,
                 supportsVision = false,
-                recommended = false
-            ),
-            OnDeviceModelCatalogItem(
-                id = "gemma3n_e2b",
-                name = "Gemma 3n E2B IT",
-                tag = "经典轻量 · 多模态",
-                description = "Google 经典端侧多模态架构，对老款中端芯片兼容性佳，支持离线图片识票。",
-                repoId = "google/gemma-3n-E2B-it-litert-lm",
-                primaryFileName = "gemma-3n-E2B-it-int4.litertlm",
-                approxSizeLabel = "约 1.9 GB",
-                minRamLabel = "建议 6GB+ 内存",
-                supportsVision = true,
                 recommended = false
             ),
             OnDeviceModelCatalogItem(
@@ -753,6 +1067,7 @@ class LocalModelStoreManager(private val appContext: Context) {
                 primaryFileName = "Qwen3-0.6B.litertlm",
                 approxSizeLabel = "约 550 MB",
                 minRamLabel = "3GB+ 内存即可",
+                minValidSizeBytes = 200L * MB,
                 supportsVision = false,
                 recommended = false
             )

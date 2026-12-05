@@ -497,6 +497,7 @@ class MainActivity : FragmentActivity() {
                             onResetModelFolder = viewModel::resetModelFolderToDefault,
                             onCleanupModelCache = viewModel::cleanupModelCache,
                             onDownloadStoreModel = viewModel::downloadStoreModel,
+                            onPauseStoreDownload = viewModel::pauseStoreModelDownload,
                             onCancelStoreDownload = viewModel::cancelStoreModelDownload,
                             onActivateStoreModel = viewModel::activateDownloadedStoreModel,
                             onDeleteStoreModel = viewModel::deleteDownloadedStoreModel,

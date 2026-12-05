@@ -23,9 +23,11 @@ import java.util.concurrent.TimeUnit
 class OpenAiCompatibleClient {
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(25, TimeUnit.SECONDS)
+        .connectionPool(okhttp3.ConnectionPool(5, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -165,7 +167,8 @@ class OpenAiCompatibleClient {
         }
         val bodyJson = JSONObject().apply {
             put("model", modelName)
-            put("temperature", 0.2)
+            put("temperature", 0.0)
+            put("max_tokens", 1024)
             put("messages", JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -195,7 +198,7 @@ class OpenAiCompatibleClient {
     }
 
     private fun encodeBitmap(bitmap: Bitmap): String {
-        val maxDim = 1024
+        val maxDim = 768
         val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
         val resized = if (scale < 1f) {
             Bitmap.createScaledBitmap(
@@ -206,7 +209,11 @@ class OpenAiCompatibleClient {
             )
         } else bitmap
         val out = ByteArrayOutputStream()
-        resized.compress(Bitmap.CompressFormat.JPEG, 80, out)
+        try {
+            resized.compress(Bitmap.CompressFormat.JPEG, 78, out)
+        } finally {
+            if (resized !== bitmap) runCatching { resized.recycle() }
+        }
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 }

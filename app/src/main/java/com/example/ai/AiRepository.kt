@@ -63,9 +63,10 @@ sealed interface AdvisorStreamEvent {
 }
 
 private const val PRIMARY_MODEL_NAME = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val FAST_MODEL_NAME = "gemini-3.5-flash-lite"
+private const val PRIMARY_TIMEOUT_MS = 22_000L
+private const val FAST_PARSE_TIMEOUT_MS = 10_000L
+private const val FALLBACK_TIMEOUT_MS = 28_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -84,7 +85,8 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
 /**
  * Unified AI Engine Router:
  * - BUILTIN_GEMINI: Real Firebase AI Logic (`Firebase.ai`), works without sign-in via App Check.
- *   Uses `gemini-4-hydrogen` (ThinkingLevel.LOW) with automatic failover to `gemini-3.5-flash-lite` (ThinkingLevel.MINIMAL).
+ *   Uses `gemini-3.5-flash-lite` (ThinkingLevel.MINIMAL) for ultra-fast 1-2s receipt/sentence parsing,
+ *   and `gemini-4-hydrogen` (ThinkingLevel.LOW) for deep multi-turn financial advice with automatic failover.
  * - CUSTOM_CLOUD_API: User-configured OpenAI-compatible cloud providers with Keystore-encrypted keys.
  * - LOCAL_LITERT_LM: On-device LiteRT-LM model (`.litertlm`) with 0ms local Chinese NLP fallback.
  */
@@ -152,7 +154,8 @@ class LumaAiRepository(
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = batchDraftsResponseSchema
-                maxOutputTokens = 4096
+                temperature = 0.0f
+                maxOutputTokens = 1024
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = level
                 }
@@ -164,13 +167,14 @@ class LumaAiRepository(
         createAdvisorModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
     }
     private val fallbackAdvisorModel by lazy {
-        createAdvisorModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+        createAdvisorModel(FAST_MODEL_NAME, ThinkingLevel.MINIMAL)
     }
-    private val primaryParserModel by lazy {
-        createStructuredParserModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
+    // Ultra-fast MINIMAL thinking parser eliminates the 15-25s wait on single-sentence & receipt extraction
+    private val fastParserModel by lazy {
+        createStructuredParserModel(FAST_MODEL_NAME, ThinkingLevel.MINIMAL)
     }
     private val fallbackParserModel by lazy {
-        createStructuredParserModel(FALLBACK_MODEL_NAME, ThinkingLevel.MINIMAL)
+        createStructuredParserModel(PRIMARY_MODEL_NAME, ThinkingLevel.LOW)
     }
 
     private fun isFirebaseInitialized(): Boolean =
@@ -204,21 +208,24 @@ class LumaAiRepository(
 
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel,
+        primaryName: String,
         fallback: GenerativeModel,
+        fallbackName: String,
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
         block: suspend (GenerativeModel, String) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary, PRIMARY_MODEL_NAME) }
+            return withTimeout(primaryTimeoutMs) { block(primary, primaryName) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary Gemini model timed out after ${PRIMARY_TIMEOUT_MS}ms; failing over to $FALLBACK_MODEL_NAME", e)
+            Log.w(TAG, "Primary Gemini model ($primaryName) timed out after ${primaryTimeoutMs}ms; failing over to $fallbackName", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary Gemini model hit transient error; failing over to $FALLBACK_MODEL_NAME", e)
+            Log.w(TAG, "Primary Gemini model ($primaryName) hit transient error; failing over to $fallbackName", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, FALLBACK_MODEL_NAME) }
+        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, fallbackName) }
     }
 
     override fun loadLocalModel(path: String, displayName: String, useGpu: Boolean, expectVision: Boolean) {
@@ -320,7 +327,13 @@ class LumaAiRepository(
                 }
                 val fullPrompt = "$systemPrompt\n\n用户问题：$userPrompt"
                 val usedModel = try {
-                    runWithFallback(primaryAdvisorModel, fallbackAdvisorModel) { model, modelName ->
+                    runWithFallback(
+                        primary = primaryAdvisorModel,
+                        primaryName = PRIMARY_MODEL_NAME,
+                        fallback = fallbackAdvisorModel,
+                        fallbackName = FAST_MODEL_NAME,
+                        primaryTimeoutMs = PRIMARY_TIMEOUT_MS
+                    ) { model, modelName ->
                         val label = "Gemini · $modelName"
                         var receivedAny = false
                         model.generateContentStream(fullPrompt).collect { chunk ->
@@ -416,12 +429,15 @@ class LumaAiRepository(
                     )
                 }
                 try {
-                    val (rawJson, usedModel) = runWithFallback(primaryParserModel, fallbackParserModel) { model, modelName ->
-                        val buffer = StringBuilder()
-                        model.generateContentStream("$systemPrompt\n\n用户文本：\n$text").collect { chunk ->
-                            buffer.append(chunk.text.orEmpty())
-                        }
-                        buffer.toString() to modelName
+                    val (rawJson, usedModel) = runWithFallback(
+                        primary = fastParserModel,
+                        primaryName = FAST_MODEL_NAME,
+                        fallback = fallbackParserModel,
+                        fallbackName = PRIMARY_MODEL_NAME,
+                        primaryTimeoutMs = FAST_PARSE_TIMEOUT_MS
+                    ) { model, modelName ->
+                        val response = model.generateContent("$systemPrompt\n\n用户文本：\n$text")
+                        response.text.orEmpty() to modelName
                     }
                     if (rawJson.isBlank()) {
                         throw IllegalStateException("Gemini 未返回可解析的明细内容。")
@@ -531,22 +547,28 @@ class LumaAiRepository(
                 if (!isFirebaseInitialized()) {
                     throw buildChinaFriendlyGeminiError()
                 }
+                val scaled = downscaleForCloudVision(bitmap, maxDim = 1024)
                 val multimodalPrompt = content {
-                    image(bitmap)
+                    image(scaled)
                     text(promptText)
                 }
                 val (rawJson, usedModel) = try {
-                    runWithFallback(primaryParserModel, fallbackParserModel) { model, modelName ->
-                        val buffer = StringBuilder()
-                        model.generateContentStream(multimodalPrompt).collect { chunk ->
-                            buffer.append(chunk.text.orEmpty())
-                        }
-                        buffer.toString() to modelName
+                    runWithFallback(
+                        primary = fastParserModel,
+                        primaryName = FAST_MODEL_NAME,
+                        fallback = fallbackParserModel,
+                        fallbackName = PRIMARY_MODEL_NAME,
+                        primaryTimeoutMs = 14_000L
+                    ) { model, modelName ->
+                        val response = model.generateContent(multimodalPrompt)
+                        response.text.orEmpty() to modelName
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     throw buildChinaFriendlyGeminiError(e)
+                } finally {
+                    if (scaled !== bitmap) runCatching { scaled.recycle() }
                 }
                 if (rawJson.isBlank()) {
                     throw IllegalStateException("Gemini 视觉识图返回为空，请更换清晰图片重试。")
@@ -554,11 +576,23 @@ class LumaAiRepository(
                 val parsed = parseStructuredItemsObject(rawJson)
                 AiParseResult(
                     drafts = parsed,
-                    engineLabel = "Gemini 视觉识图 · $usedModel",
+                    engineLabel = "Gemini 极速视觉 · $usedModel",
                     requiresFirebaseNotice = false
                 )
             }
         }
+    }
+
+    private fun downscaleForCloudVision(bitmap: Bitmap, maxDim: Int): Bitmap {
+        val longest = maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)
+        if (longest <= maxDim) return bitmap
+        val scale = maxDim.toFloat() / longest.toFloat()
+        return Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
     }
 
     /**

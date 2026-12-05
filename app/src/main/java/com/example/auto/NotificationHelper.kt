@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -21,47 +22,45 @@ object NotificationHelper {
     const val CHANNEL_AUTO_RECORD = "luma_auto_record_channel"
     const val ACTION_CONFIRM = "com.example.auto.ACTION_CONFIRM_RECORD"
     const val ACTION_DISMISS = "com.example.auto.ACTION_DISMISS_RECORD"
+    const val ACTION_UNDO_BOOKED = "com.example.auto.ACTION_UNDO_BOOKED_TX"
     const val EXTRA_RECORD_ID = "extra_record_id"
+    const val EXTRA_TX_ID = "extra_tx_id"
     const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_AUTO_RECORD,
-                "光羽自动记账确认提醒",
+                "光羽全平台自动记账提醒",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "监测到微信、支付宝或银行支付通知时，弹出 1 秒确认记账卡片"
+                description = "监测到微信、支付宝、银行、电商、外卖、打车或短信消费时，弹出 1 秒确认或一键撤回卡片"
             }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
         }
     }
 
-    fun showConfirmationNotification(context: Context, record: PendingAutoRecordEntity) {
-        ensureChannel(context)
+    private fun canPostNotifications(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
+            return ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) return
         }
+        return true
+    }
+
+    fun showConfirmationNotification(context: Context, record: PendingAutoRecordEntity) {
+        ensureChannel(context)
+        if (!canPostNotifications(context)) return
 
         val notifId = (record.id.toInt() and 0x7FFF) + 4000
         val sign = if (record.type == "INCOME") "+" else "-"
         val amountText = "$sign¥${String.format(Locale.US, "%.2f", record.amount)}"
         val catName = FinanceCatalog.findCategory(record.categoryId).name
 
-        val openAppIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val openPending = PendingIntent.getActivity(
-            context,
-            notifId,
-            openAppIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val openPending = buildOpenAppPendingIntent(context, notifId)
 
         val confirmIntent = Intent(context, AutoRecordActionReceiver::class.java).apply {
             action = ACTION_CONFIRM
@@ -89,8 +88,8 @@ object NotificationHelper {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_AUTO_RECORD)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("自动监测到${record.sourceApp} · $amountText")
-            .setContentText("${record.merchant} · 推荐分类「$catName」· 来源：${record.accountHint.ifBlank { record.sourceApp }}")
+            .setContentTitle("监测到${record.sourceApp} · $amountText")
+            .setContentText("${record.merchant} · 推荐分类「$catName」· 账户：${record.accountHint.ifBlank { record.sourceApp }}")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openPending)
@@ -104,11 +103,94 @@ object NotificationHelper {
         }
     }
 
+    /**
+     * Shown immediately after zero-touch background auto-booking (or after tapping "一键入账").
+     * Provides a 1-tap "误记撤回" button directly inside the notification shade so false triggers
+     * are reverted atomically without even opening the app.
+     */
+    fun showAutoBookedWithUndoNotification(
+        context: Context,
+        record: PendingAutoRecordEntity,
+        txId: Long
+    ) {
+        ensureChannel(context)
+        if (!canPostNotifications(context)) return
+
+        val notifId = (txId.toInt() and 0x7FFF) + 9000
+        val sign = if (record.type == "INCOME") "+" else "-"
+        val amountText = "$sign¥${String.format(Locale.US, "%.2f", record.amount)}"
+        val catName = FinanceCatalog.findCategory(record.categoryId).name
+
+        val openPending = buildOpenAppPendingIntent(context, notifId)
+        val undoIntent = Intent(context, AutoRecordActionReceiver::class.java).apply {
+            action = ACTION_UNDO_BOOKED
+            putExtra(EXTRA_TX_ID, txId)
+            putExtra(EXTRA_NOTIFICATION_ID, notifId)
+        }
+        val undoPending = PendingIntent.getBroadcast(
+            context,
+            notifId + 3,
+            undoIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_AUTO_RECORD)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("已自动记账 · ${record.sourceApp} $amountText")
+            .setContentText("${record.merchant} · 分类「$catName」· 如有误判点下方一键撤回")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setTimeoutAfter(30_000L)
+            .setContentIntent(openPending)
+            .addAction(0, "误记撤回", undoPending)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun showUndoCompletedNotification(context: Context, notifId: Int) {
+        ensureChannel(context)
+        if (!canPostNotifications(context)) return
+        val notification = NotificationCompat.Builder(context, CHANNEL_AUTO_RECORD)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("已撤回误记账单")
+            .setContentText("该笔自动记录已删除，账户余额已原样恢复")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setTimeoutAfter(4_000L)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    private fun buildOpenAppPendingIntent(context: Context, requestCode: Int): PendingIntent {
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     fun isNotificationListenerEnabled(context: Context): Boolean {
         val enabledListeners = android.provider.Settings.Secure.getString(
             context.contentResolver,
             "enabled_notification_listeners"
         ) ?: return false
         return enabledListeners.contains(context.packageName)
+    }
+
+    fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+        return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 }
