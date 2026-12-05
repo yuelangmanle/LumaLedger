@@ -61,6 +61,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.ai.AiEngineType
 import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
+import com.example.ai.DownloadedModelRecord
 import com.example.ai.LocalModelRuntimeState
 import com.example.ai.ModelDownloadProgress
 import com.example.ai.ModelMirrorSource
@@ -181,6 +182,9 @@ fun AiEngineHubDialog(
     onDeleteCustomProfile: (String) -> Unit,
     onTestProfile: (ApiProfile) -> Unit,
     onSelectMirrorSource: (ModelMirrorSource) -> Unit,
+    onSelectModelFolder: (Uri) -> Unit,
+    onResetModelFolder: () -> Unit,
+    onCleanupModelCache: () -> Unit,
     onDownloadStoreModel: (OnDeviceModelCatalogItem) -> Unit,
     onCancelStoreDownload: (String) -> Unit,
     onActivateStoreModel: (OnDeviceModelCatalogItem) -> Unit,
@@ -200,6 +204,12 @@ fun AiEngineHubDialog(
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             onImportLocalModel(uri, state.prefs.localModelUseGpu)
+        }
+    }
+
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) {
+            onSelectModelFolder(treeUri)
         }
     }
 
@@ -348,6 +358,16 @@ fun AiEngineHubDialog(
                                 )
                             }
 
+                            // 1.5 External Storage Path & Space Hygiene Manager Card
+                            item {
+                                ModelStorageManagerCard(
+                                    storeState = modelStoreState,
+                                    onPickFolder = { folderPicker.launch(null) },
+                                    onResetDefault = onResetModelFolder,
+                                    onCleanupCache = onCleanupModelCache
+                                )
+                            }
+
                             // 2. Download Mirror Selector
                             item {
                                 LumaGlassCard {
@@ -388,7 +408,7 @@ fun AiEngineHubDialog(
                             // 3. Curated On-Device Models List
                             item {
                                 Text(
-                                    text = "精选端侧大模型商店（LiteRT-LM · 100% 本地离线）",
+                                    text = "2026 精选端侧大模型商店（支持多模态离线识图）",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = luma.textPrimary,
                                     fontWeight = FontWeight.SemiBold,
@@ -397,14 +417,15 @@ fun AiEngineHubDialog(
                             }
 
                             items(modelStoreCatalog, key = { it.id }) { catalogItem ->
-                                val downloadedFile = modelStoreState.downloadedFiles[catalogItem.id]
+                                val downloadedRecord = modelStoreState.downloadedRecords[catalogItem.id]
                                 val progress = modelStoreState.activeDownloads[catalogItem.id]
-                                val isCurrentlyLoaded = downloadedFile != null &&
-                                    state.prefs.localModelPath == downloadedFile.absolutePath &&
-                                    localModelState.isReady
+                                val isCurrentlyLoaded = downloadedRecord != null &&
+                                    localModelState.isReady &&
+                                    (state.prefs.localModelPath == downloadedRecord.localFilePath ||
+                                        state.prefs.localModelPath.endsWith("/${downloadedRecord.fileName}"))
                                 ModelStoreItemCard(
                                     item = catalogItem,
-                                    downloadedFileSizeBytes = downloadedFile?.length(),
+                                    downloadedRecord = downloadedRecord,
                                     progress = progress,
                                     isLoaded = isCurrentlyLoaded,
                                     onDownload = { onDownloadStoreModel(catalogItem) },
@@ -774,9 +795,96 @@ private fun LocalEngineStatusCard(
 }
 
 @Composable
+private fun ModelStorageManagerCard(
+    storeState: ModelStoreUiState,
+    onPickFolder: () -> Unit,
+    onResetDefault: () -> Unit,
+    onCleanupCache: () -> Unit
+) {
+    val luma = LocalLumaColors.current
+    val totalMb = storeState.totalStorageBytes / (1024.0 * 1024.0)
+    val junkMb = storeState.redundantCacheBytes / (1024.0 * 1024.0)
+
+    LumaGlassCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "外部存储与空间管理",
+                style = MaterialTheme.typography.titleSmall,
+                color = luma.textPrimary,
+                fontWeight = FontWeight.SemiBold
+            )
+            StatusPillBadge(
+                text = String.format(Locale.US, "已用 %.0f MB", totalMb),
+                containerColor = luma.champagne.copy(alpha = 0.16f),
+                contentColor = luma.champagne
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "保存目录：${storeState.storageDisplayPath.ifBlank { "外部存储 / Android/data/.../LumaModels" }}",
+            style = MaterialTheme.typography.bodySmall,
+            color = luma.textPrimary.copy(alpha = 0.86f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = if (junkMb >= 0.5) {
+                String.format(Locale.US, "可清理残留/临时缓存：约 %.1f MB（不存入应用缓存，随时可删）", junkMb)
+            } else {
+                "模型保存在外部可见目录，卸载或删除模型均自动清理无垃圾残留。"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = luma.textSecondary
+        )
+
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            LumaFrostedButton(
+                text = "自定义外部目录",
+                icon = LumaIcons.FolderOpen,
+                onClick = onPickFolder,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .testTag("pick_model_folder_button")
+            )
+            LumaFrostedButton(
+                text = "清理冗余缓存",
+                icon = LumaIcons.DeleteSweep,
+                onClick = onCleanupCache,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .testTag("cleanup_model_cache_button")
+            )
+        }
+        if (storeState.customTreeUri.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = "恢复默认外部目录",
+                style = MaterialTheme.typography.labelMedium,
+                color = luma.champagne,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clickable(onClick = onResetDefault)
+                    .padding(vertical = 4.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ModelStoreItemCard(
     item: OnDeviceModelCatalogItem,
-    downloadedFileSizeBytes: Long?,
+    downloadedRecord: DownloadedModelRecord?,
     progress: ModelDownloadProgress?,
     isLoaded: Boolean,
     onDownload: () -> Unit,
@@ -786,7 +894,7 @@ private fun ModelStoreItemCard(
 ) {
     val luma = LocalLumaColors.current
     val isDownloading = progress?.isDownloading == true
-    val isDownloaded = downloadedFileSizeBytes != null && downloadedFileSizeBytes > 0L
+    val isDownloaded = downloadedRecord != null && downloadedRecord.sizeBytes > 0L
 
     LumaGlassCard {
         Row(
@@ -794,11 +902,7 @@ private fun ModelStoreItemCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
-            ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = item.name,
                     style = MaterialTheme.typography.titleMedium,
@@ -807,12 +911,24 @@ private fun ModelStoreItemCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                StatusPillBadge(
-                    text = item.tag,
-                    containerColor = if (item.recommended) luma.incomeGreen.copy(alpha = 0.16f)
-                    else luma.champagne.copy(alpha = 0.16f),
-                    contentColor = if (item.recommended) luma.incomeGreen else luma.champagne
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StatusPillBadge(
+                        text = item.tag,
+                        containerColor = if (item.recommended) luma.incomeGreen.copy(alpha = 0.16f)
+                        else luma.champagne.copy(alpha = 0.16f),
+                        contentColor = if (item.recommended) luma.incomeGreen else luma.champagne
+                    )
+                    if (item.supportsVision) {
+                        StatusPillBadge(
+                            text = "多模态识图",
+                            containerColor = Color(0xFF0E9F6E).copy(alpha = 0.16f),
+                            contentColor = if (luma.isDark) Color(0xFF5EEAD4) else Color(0xFF047857)
+                        )
+                    }
+                }
             }
         }
 
@@ -839,8 +955,8 @@ private fun ModelStoreItemCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = luma.textSecondary
             )
-            if (isDownloaded) {
-                val mb = downloadedFileSizeBytes / (1024.0 * 1024.0)
+            if (isDownloaded && downloadedRecord != null) {
+                val mb = downloadedRecord.sizeBytes / (1024.0 * 1024.0)
                 Text(
                     text = String.format(Locale.US, "已存 %.0f MB", mb),
                     style = MaterialTheme.typography.labelSmall,
@@ -848,6 +964,16 @@ private fun ModelStoreItemCard(
                     fontWeight = FontWeight.SemiBold
                 )
             }
+        }
+        if (isDownloaded && downloadedRecord != null) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = "位置：${downloadedRecord.locationLabel}/${downloadedRecord.fileName}",
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         if (isDownloading && progress != null) {

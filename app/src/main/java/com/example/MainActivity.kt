@@ -267,7 +267,7 @@ class MainActivity : FragmentActivity() {
                             ) {
                                 HorizontalPager(
                                     state = pagerState,
-                                    beyondViewportPageCount = 4,
+                                    beyondViewportPageCount = 2,
                                     userScrollEnabled = !ledgerBatchMode,
                                     modifier = Modifier.fillMaxSize()
                                 ) { pageIdx ->
@@ -493,6 +493,9 @@ class MainActivity : FragmentActivity() {
                             onDeleteCustomProfile = viewModel::deleteCustomApiProfile,
                             onTestProfile = viewModel::testApiProfile,
                             onSelectMirrorSource = viewModel::selectModelMirrorSource,
+                            onSelectModelFolder = viewModel::selectCustomModelFolder,
+                            onResetModelFolder = viewModel::resetModelFolderToDefault,
+                            onCleanupModelCache = viewModel::cleanupModelCache,
                             onDownloadStoreModel = viewModel::downloadStoreModel,
                             onCancelStoreDownload = viewModel::cancelStoreModelDownload,
                             onActivateStoreModel = viewModel::activateDownloadedStoreModel,

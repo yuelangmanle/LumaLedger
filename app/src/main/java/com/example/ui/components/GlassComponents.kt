@@ -63,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -112,60 +113,35 @@ fun LumaAmbientBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     val luma = LocalLumaColors.current
+    val topLight = if (luma.isDark) luma.champagne.copy(alpha = 0.085f) else Color(0xFFE6DAC6).copy(alpha = 0.42f)
+    val midAccent = if (luma.isDark) Color(0xFF4B6988).copy(alpha = 0.09f) else Color(0xFFDCE5EC).copy(alpha = 0.36f)
+    val lowerWarmth = if (luma.isDark) Color(0xFF3A6B6E).copy(alpha = 0.06f) else Color(0xFFEBE4D7).copy(alpha = 0.32f)
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(luma.canvasBackground)
-    ) {
-        Canvas(
-            modifier = Modifier.fillMaxSize()
-        ) {
-            val topLight = if (luma.isDark) {
-                luma.champagne.copy(alpha = 0.085f)
-            } else {
-                Color(0xFFE6DAC6).copy(alpha = 0.42f)
-            }
-            val midAccent = if (luma.isDark) {
-                Color(0xFF4B6988).copy(alpha = 0.09f)
-            } else {
-                Color(0xFFDCE5EC).copy(alpha = 0.36f)
-            }
-            val lowerWarmth = if (luma.isDark) {
-                Color(0xFF3A6B6E).copy(alpha = 0.06f)
-            } else {
-                Color(0xFFEBE4D7).copy(alpha = 0.32f)
-            }
+            .drawWithCache {
+                val c1 = Offset(size.width * 0.18f, size.height * 0.08f)
+                val r1 = (size.width * 0.78f).coerceAtLeast(1f)
+                val b1 = Brush.radialGradient(listOf(topLight, Color.Transparent), center = c1, radius = r1)
 
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(topLight, Color.Transparent),
-                    center = Offset(size.width * 0.18f, size.height * 0.08f),
-                    radius = size.width * 0.78f
-                ),
-                radius = size.width * 0.78f,
-                center = Offset(size.width * 0.18f, size.height * 0.08f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(midAccent, Color.Transparent),
-                    center = Offset(size.width * 0.88f, size.height * 0.34f),
-                    radius = size.width * 0.68f
-                ),
-                radius = size.width * 0.68f,
-                center = Offset(size.width * 0.88f, size.height * 0.34f)
-            )
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(lowerWarmth, Color.Transparent),
-                    center = Offset(size.width * 0.30f, size.height * 0.84f),
-                    radius = size.width * 0.72f
-                ),
-                radius = size.width * 0.72f,
-                center = Offset(size.width * 0.30f, size.height * 0.84f)
-            )
-        }
-        content()
-    }
+                val c2 = Offset(size.width * 0.88f, size.height * 0.34f)
+                val r2 = (size.width * 0.68f).coerceAtLeast(1f)
+                val b2 = Brush.radialGradient(listOf(midAccent, Color.Transparent), center = c2, radius = r2)
+
+                val c3 = Offset(size.width * 0.30f, size.height * 0.84f)
+                val r3 = (size.width * 0.72f).coerceAtLeast(1f)
+                val b3 = Brush.radialGradient(listOf(lowerWarmth, Color.Transparent), center = c3, radius = r3)
+
+                onDrawBehind {
+                    drawCircle(brush = b1, radius = r1, center = c1)
+                    drawCircle(brush = b2, radius = r2, center = c2)
+                    drawCircle(brush = b3, radius = r3, center = c3)
+                }
+            },
+        content = content
+    )
 }
 
 /**
@@ -1183,157 +1159,3 @@ fun LumaLiquidJarCanvas(
     }
 }
 
-data class DonutSlice(
-    val id: String,
-    val label: String,
-    val value: Double,
-    val color: Color
-)
-
-/**
- * Legacy simple Donut Canvas (kept for compatibility; upgraded interactive chart lives in LumaInteractiveCharts.kt).
- */
-@Composable
-fun LumaDonutChartCanvas(
-    slices: List<DonutSlice>,
-    selectedId: String?,
-    centerTitle: String,
-    centerAmount: String,
-    modifier: Modifier = Modifier
-) {
-    val luma = LocalLumaColors.current
-    val total = slices.sumOf { it.value }.coerceAtLeast(0.01)
-    val sweepProgress by animateFloatAsState(
-        targetValue = 1f,
-        animationSpec = tween(650, easing = FastOutSlowInEasing),
-        label = "donut_sweep"
-    )
-
-    Box(modifier = modifier, contentAlignment = Alignment.Center) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokeBase = size.minDimension * 0.14f
-            val pad = strokeBase * 0.85f
-            val arcSize = Size(size.width - pad * 2, size.height - pad * 2)
-            val topLeft = Offset(pad, pad)
-
-            if (slices.isEmpty()) {
-                drawArc(
-                    color = luma.hairline,
-                    startAngle = 0f,
-                    sweepAngle = 360f,
-                    useCenter = false,
-                    topLeft = topLeft,
-                    size = arcSize,
-                    style = Stroke(width = strokeBase, cap = StrokeCap.Round)
-                )
-            } else {
-                var startAngle = -90f
-                slices.forEach { slice ->
-                    val rawSweep = ((slice.value / total) * 360.0).toFloat() * sweepProgress
-                    val gap = if (slices.size > 1) 3.5f else 0f
-                    val sweep = (rawSweep - gap).coerceAtLeast(2f)
-                    val isSelected = slice.id == selectedId
-                    val strokeW = if (isSelected) strokeBase * 1.24f else strokeBase
-                    drawArc(
-                        color = slice.color.copy(alpha = if (selectedId == null || isSelected) 1f else 0.30f),
-                        startAngle = startAngle,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = topLeft,
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
-                    )
-                    startAngle += rawSweep
-                }
-            }
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = centerTitle,
-                style = MaterialTheme.typography.labelMedium,
-                color = luma.textSecondary
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = centerAmount,
-                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-                fontWeight = FontWeight.SemiBold,
-                color = luma.textPrimary
-            )
-        }
-    }
-}
-
-/**
- * Smooth editorial area trend line chart for daily/monthly cashflow cadence.
- */
-@Composable
-fun LumaTrendLineCanvas(
-    points: List<Pair<String, Double>>,
-    lineColor: Color,
-    modifier: Modifier = Modifier
-) {
-    val luma = LocalLumaColors.current
-    Canvas(modifier = modifier) {
-        if (points.isEmpty()) return@Canvas
-        val w = size.width
-        val h = size.height
-        val padTop = 14f
-        val padBottom = 16f
-        val usableH = (h - padTop - padBottom).coerceAtLeast(10f)
-        val maxVal = points.maxOf { it.second }.coerceAtLeast(1.0)
-        val stepX = if (points.size > 1) w / (points.size - 1) else w
-
-        listOf(0.25f, 0.5f, 0.75f).forEach { frac ->
-            val y = padTop + usableH * frac
-            drawLine(
-                color = luma.hairline,
-                start = Offset(0f, y),
-                end = Offset(w, y),
-                strokeWidth = 1f
-            )
-        }
-
-        val coords = points.mapIndexed { idx, (_, v) ->
-            val x = if (points.size == 1) w / 2f else idx * stepX
-            val y = padTop + usableH * (1f - (v / maxVal).toFloat())
-            Offset(x, y)
-        }
-
-        if (coords.size >= 2) {
-            val linePath = Path().apply {
-                moveTo(coords.first().x, coords.first().y)
-                for (i in 0 until coords.lastIndex) {
-                    val p0 = coords[i]
-                    val p1 = coords[i + 1]
-                    val cx = (p0.x + p1.x) / 2f
-                    cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
-                }
-            }
-            val fillPath = Path().apply {
-                addPath(linePath)
-                lineTo(coords.last().x, h - padBottom)
-                lineTo(coords.first().x, h - padBottom)
-                close()
-            }
-            drawPath(
-                path = fillPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(lineColor.copy(alpha = 0.22f), Color.Transparent),
-                    startY = padTop,
-                    endY = h - padBottom
-                )
-            )
-            drawPath(
-                path = linePath,
-                color = lineColor,
-                style = Stroke(width = 4.5f, cap = StrokeCap.Round)
-            )
-        }
-
-        coords.forEach { pt ->
-            drawCircle(color = luma.glassSurface, radius = 6.5f, center = pt)
-            drawCircle(color = lineColor, radius = 4f, center = pt)
-        }
-    }
-}

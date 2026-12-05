@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -35,6 +36,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 private val Context.lumaDataStore: DataStore<Preferences> by preferencesDataStore(name = "luma_secure_prefs")
 
+@Immutable
 data class UserPreferencesState(
     val darkMode: Boolean = false,
     val privacyMask: Boolean = false,
@@ -51,6 +53,8 @@ data class UserPreferencesState(
     val localModelPath: String = "",
     val localModelName: String = "",
     val localModelUseGpu: Boolean = false,
+    val localModelSupportsVision: Boolean = false,
+    val modelStorageTreeUri: String = "",
     val apiProfiles: List<ApiProfile> = defaultApiProfiles(),
     val routing: ScenarioRouting = ScenarioRouting(),
     val updateRepoSlug: String = LocalSecureStore.DEFAULT_UPDATE_REPO_SLUG,
@@ -76,10 +80,10 @@ fun defaultApiProfiles(): List<ApiProfile> = listOf(
         name = "端侧本地大模型（LiteRT-LM 离线商店）",
         engineType = AiEngineType.LOCAL_LITERT_LM,
         baseUrl = "local://litert-lm",
-        modelName = "Qwen3 1.7B / Gemma 4 E2B",
+        modelName = "Gemma 4 E2B 多模态 / Qwen3.5 4B",
         encryptedApiKey = "",
         enableThinking = false,
-        supportsVision = false,
+        supportsVision = true,
         lastLatencyMs = null,
         isBuiltIn = true
     )
@@ -112,6 +116,8 @@ class LocalSecureStore(private val context: Context) {
         val LOCAL_MODEL_PATH = stringPreferencesKey("local_model_path")
         val LOCAL_MODEL_NAME = stringPreferencesKey("local_model_name")
         val LOCAL_MODEL_GPU = booleanPreferencesKey("local_model_gpu")
+        val LOCAL_MODEL_VISION = booleanPreferencesKey("local_model_vision")
+        val MODEL_STORAGE_TREE_URI = stringPreferencesKey("model_storage_tree_uri")
         val API_PROFILES_JSON = stringPreferencesKey("api_profiles_json")
         val ROUTING_ADVISOR = stringPreferencesKey("routing_advisor")
         val ROUTING_BATCH = stringPreferencesKey("routing_batch")
@@ -167,6 +173,8 @@ class LocalSecureStore(private val context: Context) {
             localModelPath = prefs[Keys.LOCAL_MODEL_PATH] ?: "",
             localModelName = prefs[Keys.LOCAL_MODEL_NAME] ?: "",
             localModelUseGpu = prefs[Keys.LOCAL_MODEL_GPU] ?: false,
+            localModelSupportsVision = prefs[Keys.LOCAL_MODEL_VISION] ?: false,
+            modelStorageTreeUri = prefs[Keys.MODEL_STORAGE_TREE_URI] ?: "",
             apiProfiles = allProfiles,
             routing = ScenarioRouting(
                 advisorProfileId = prefs[Keys.ROUTING_ADVISOR] ?: ApiProfile.BUILTIN_GEMINI_ID,
@@ -236,11 +244,23 @@ class LocalSecureStore(private val context: Context) {
         }
     }
 
-    suspend fun setLocalModel(path: String, displayName: String, useGpu: Boolean) {
+    suspend fun setLocalModel(
+        path: String,
+        displayName: String,
+        useGpu: Boolean,
+        supportsVision: Boolean = false
+    ) {
         context.lumaDataStore.edit {
             it[Keys.LOCAL_MODEL_PATH] = path
             it[Keys.LOCAL_MODEL_NAME] = displayName
             it[Keys.LOCAL_MODEL_GPU] = useGpu
+            it[Keys.LOCAL_MODEL_VISION] = supportsVision
+        }
+    }
+
+    suspend fun setModelStorageTreeUri(treeUri: String) {
+        context.lumaDataStore.edit {
+            it[Keys.MODEL_STORAGE_TREE_URI] = treeUri
         }
     }
 

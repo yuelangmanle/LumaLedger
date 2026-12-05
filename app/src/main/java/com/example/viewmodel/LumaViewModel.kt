@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.ai.AdvisorStreamEvent
@@ -64,6 +65,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -98,6 +100,7 @@ data class ToastBanner(
     val onAction: (() -> Unit)? = null
 )
 
+@Immutable
 data class FinanceDashboardState(
     val ledgers: List<LedgerEntity> = emptyList(),
     val selectedLedgerId: Long = 1L,
@@ -111,87 +114,32 @@ data class FinanceDashboardState(
     val savingsChallenges: List<SavingsChallengeEntity> = emptyList(),
     val pendingAutoRecords: List<PendingAutoRecordEntity> = emptyList(),
     val quickTemplates: List<QuickTemplateEntity> = emptyList(),
-    val prefs: UserPreferencesState = UserPreferencesState()
+    val prefs: UserPreferencesState = UserPreferencesState(),
+    // Precomputed off-main-thread aggregates for O(1) Compose reads
+    val selectedLedger: LedgerEntity? = null,
+    val activeCycle: BillingCycleRange = BillingCycleEngine.cycleFor(
+        Calendar.getInstance().get(Calendar.YEAR),
+        Calendar.getInstance().get(Calendar.MONTH) + 1,
+        1
+    ),
+    val cycleTransactions: List<TransactionEntity> = emptyList(),
+    val yearTransactions: List<TransactionEntity> = emptyList(),
+    val monthlyExpense: Double = 0.0,
+    val monthlyIncome: Double = 0.0,
+    val monthlyBalance: Double = 0.0,
+    val pendingReimburseTotal: Double = 0.0,
+    val totalAssets: Double = 0.0,
+    val totalLiabilities: Double = 0.0,
+    val netWorth: Double = 0.0,
+    val dailyAllowance: DailyBudgetAllowance? = null,
+    val overallMonthlyBudget: Double? = null,
+    val allKnownTags: List<String> = DEFAULT_KNOWN_TAGS,
+    val categorySpentMap: Map<String, Double> = emptyMap()
 ) {
-    val selectedLedger: LedgerEntity?
-        get() = ledgers.firstOrNull { it.id == selectedLedgerId } ?: ledgers.firstOrNull()
+    val monthKey: String get() = activeCycle.cycleKey
+    val monthTransactions: List<TransactionEntity> get() = cycleTransactions
 
-    val activeCycle: BillingCycleRange
-        get() = BillingCycleEngine.cycleFor(selectedYear, selectedMonth, prefs.paydayStartDay)
-
-    val monthKey: String
-        get() = activeCycle.cycleKey
-
-    val cycleTransactions: List<TransactionEntity>
-        get() {
-            val targetLedgerId = selectedLedger?.id ?: return emptyList()
-            return BillingCycleEngine.filterTransactionsInCycle(allTransactions, targetLedgerId, activeCycle)
-        }
-
-    val monthTransactions: List<TransactionEntity>
-        get() = cycleTransactions
-
-    val yearTransactions: List<TransactionEntity>
-        get() {
-            val targetLedgerId = selectedLedger?.id ?: return emptyList()
-            return BillingCycleEngine.filterTransactionsInYear(allTransactions, targetLedgerId, selectedYear)
-        }
-
-    val monthlyExpense: Double
-        get() = MoneyMath.roundCents(cycleTransactions.sumOf { it.netExpenseCny })
-
-    val monthlyIncome: Double
-        get() = MoneyMath.roundCents(cycleTransactions.filter { it.type == "INCOME" }.sumOf { it.amountCny })
-
-    val monthlyBalance: Double
-        get() = MoneyMath.roundCents(monthlyIncome - monthlyExpense)
-
-    val pendingReimburseTotal: Double
-        get() = allTransactions
-            .filter { it.reimburseStatus == "PENDING_REIMBURSE" || it.reimburseStatus == "PENDING_AA" }
-            .sumOf { if (it.splitAmount > 0.0) it.splitAmount else it.amountCny }
-
-    val totalAssets: Double
-        get() = accounts.filter { !it.isLiability }.sumOf { it.balance }
-
-    val totalLiabilities: Double
-        get() = accounts.filter { it.isLiability }.sumOf { it.balance }
-
-    val netWorth: Double
-        get() = totalAssets - totalLiabilities
-
-    val dailyAllowance: DailyBudgetAllowance?
-        get() {
-            val targetLedgerId = selectedLedger?.id ?: return null
-            return BudgetRolloverEngine.calculateDailyAllowance(
-                allTransactions = allTransactions,
-                budgets = budgets,
-                ledgerId = targetLedgerId,
-                currentCycle = activeCycle,
-                globalRolloverEnabled = prefs.budgetRolloverEnabled
-            )
-        }
-
-    val overallMonthlyBudget: Double?
-        get() {
-            val targetLedgerId = selectedLedger?.id ?: return null
-            return dailyAllowance?.effectiveBudget ?: budgets.firstOrNull {
-                it.ledgerId == targetLedgerId && it.monthKey == monthKey && it.categoryId == "ALL"
-            }?.limitAmount
-        }
-
-    val allKnownTags: List<String>
-        get() {
-            val defaults = listOf("出差", "报销", "装修", "通勤", "周末", "固定开支", "聚餐")
-            val fromTx = allTransactions.flatMap { it.parsedTags }
-            val fromTemplates = quickTemplates.flatMap { normalizeTagsList(it.tagsCsv) }
-            return (fromTx + fromTemplates + defaults).distinct()
-        }
-
-    fun spentForCategoryInMonth(categoryId: String): Double =
-        MoneyMath.roundCents(
-            cycleTransactions.filter { it.type == "EXPENSE" && it.categoryId == categoryId }.sumOf { it.netExpenseCny }
-        )
+    fun spentForCategoryInMonth(categoryId: String): Double = categorySpentMap[categoryId] ?: 0.0
 
     fun activeProfileFor(scenario: AiScenario): ApiProfile {
         val id = prefs.routing.profileIdFor(scenario)
@@ -199,8 +147,13 @@ data class FinanceDashboardState(
             ?: prefs.apiProfiles.firstOrNull()
             ?: defaultApiProfiles().first()
     }
+
+    companion object {
+        val DEFAULT_KNOWN_TAGS = listOf("出差", "报销", "装修", "通勤", "周末", "固定开支", "聚餐")
+    }
 }
 
+@Immutable
 data class AiUiState(
     val messages: List<AiChatMessage> = emptyList(),
     val isAdvisorStreaming: Boolean = false,
@@ -302,8 +255,68 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _selectedLedgerId,
         _selectedYearMonth
     ) { core, extra, ledgerId, ym ->
-        val resolvedLedgerId = if (core.ledgers.any { it.id == ledgerId }) ledgerId
-        else core.ledgers.firstOrNull()?.id ?: 1L
+        val resolvedLedger = core.ledgers.firstOrNull { it.id == ledgerId } ?: core.ledgers.firstOrNull()
+        val resolvedLedgerId = resolvedLedger?.id ?: 1L
+        val cycle = BillingCycleEngine.cycleFor(ym.first, ym.second, extra.prefs.paydayStartDay)
+        val cycleTxs = if (resolvedLedger != null) {
+            BillingCycleEngine.filterTransactionsInCycle(core.txs, resolvedLedger.id, cycle)
+        } else emptyList()
+        val yearTxs = if (resolvedLedger != null) {
+            BillingCycleEngine.filterTransactionsInYear(core.txs, resolvedLedger.id, ym.first)
+        } else emptyList()
+
+        var expenseSum = 0.0
+        var incomeSum = 0.0
+        val catSpentAcc = HashMap<String, Double>(16)
+        cycleTxs.forEach { tx ->
+            if (tx.type == "EXPENSE") {
+                val net = tx.netExpenseCny
+                expenseSum += net
+                catSpentAcc[tx.categoryId] = (catSpentAcc[tx.categoryId] ?: 0.0) + net
+            } else if (tx.type == "INCOME") {
+                incomeSum += tx.amountCny
+            }
+        }
+        val monthlyExpense = MoneyMath.roundCents(expenseSum)
+        val monthlyIncome = MoneyMath.roundCents(incomeSum)
+        val catSpentMap = catSpentAcc.mapValues { MoneyMath.roundCents(it.value) }
+
+        var pendingReimburse = 0.0
+        val knownTagsSet = LinkedHashSet<String>(32)
+        core.txs.forEach { tx ->
+            if (tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA") {
+                pendingReimburse += if (tx.splitAmount > 0.0) tx.splitAmount else tx.amountCny
+            }
+            if (tx.tagsCsv.isNotBlank()) {
+                knownTagsSet.addAll(tx.parsedTags)
+            }
+        }
+        extra.templates.forEach { tpl ->
+            if (tpl.tagsCsv.isNotBlank()) knownTagsSet.addAll(normalizeTagsList(tpl.tagsCsv))
+        }
+        knownTagsSet.addAll(FinanceDashboardState.DEFAULT_KNOWN_TAGS)
+
+        var assets = 0.0
+        var liabilities = 0.0
+        core.accounts.forEach { acc ->
+            if (acc.isLiability) liabilities += acc.balance else assets += acc.balance
+        }
+
+        val dailyAllowance = resolvedLedger?.let {
+            BudgetRolloverEngine.calculateDailyAllowance(
+                allTransactions = core.txs,
+                budgets = core.budgets,
+                ledgerId = it.id,
+                currentCycle = cycle,
+                globalRolloverEnabled = extra.prefs.budgetRolloverEnabled
+            )
+        }
+        val overallBudget = dailyAllowance?.effectiveBudget ?: resolvedLedger?.let { ledger ->
+            core.budgets.firstOrNull {
+                it.ledgerId == ledger.id && it.monthKey == cycle.cycleKey && it.categoryId == "ALL"
+            }?.limitAmount
+        }
+
         FinanceDashboardState(
             ledgers = core.ledgers,
             selectedLedgerId = resolvedLedgerId,
@@ -317,13 +330,30 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             savingsChallenges = extra.challenges,
             pendingAutoRecords = extra.pending,
             quickTemplates = extra.templates,
-            prefs = extra.prefs
+            prefs = extra.prefs,
+            selectedLedger = resolvedLedger,
+            activeCycle = cycle,
+            cycleTransactions = cycleTxs,
+            yearTransactions = yearTxs,
+            monthlyExpense = monthlyExpense,
+            monthlyIncome = monthlyIncome,
+            monthlyBalance = MoneyMath.roundCents(monthlyIncome - monthlyExpense),
+            pendingReimburseTotal = MoneyMath.roundCents(pendingReimburse),
+            totalAssets = MoneyMath.roundCents(assets),
+            totalLiabilities = MoneyMath.roundCents(liabilities),
+            netWorth = MoneyMath.roundCents(assets - liabilities),
+            dailyAllowance = dailyAllowance,
+            overallMonthlyBudget = overallBudget,
+            allKnownTags = knownTagsSet.toList(),
+            categorySpentMap = catSpentMap
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = FinanceDashboardState()
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = FinanceDashboardState()
+        )
 
     init {
         viewModelScope.launch {
@@ -338,8 +368,16 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     System.currentTimeMillis(),
                     prefs.paydayStartDay
                 )
+                if (prefs.modelStorageTreeUri.isNotBlank()) {
+                    localModelStore.applyPersistedStorageTreeUri(prefs.modelStorageTreeUri)
+                }
                 if (prefs.localModelPath.isNotBlank()) {
-                    aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, prefs.localModelUseGpu)
+                    aiRepo.loadLocalModel(
+                        path = prefs.localModelPath,
+                        displayName = prefs.localModelName,
+                        useGpu = prefs.localModelUseGpu,
+                        expectVision = prefs.localModelSupportsVision
+                    )
                 }
             }.onFailure { err ->
                 android.util.Log.e("LumaViewModel", "Startup initialization warning", err)
@@ -1047,9 +1085,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun importLocalModelFromUri(uri: Uri, useGpu: Boolean) {
         viewModelScope.launch {
             try {
-                showToast("正在复制端侧模型至应用私有目录，请稍候…")
+                showToast("正在复制端侧模型至外部模型目录，请稍候…")
                 val (destPath, displayName) = withContext(Dispatchers.IO) {
-                    val cr = getApplication<Application>().contentResolver
+                    val app = getApplication<Application>()
+                    val cr = app.contentResolver
                     var name = "local_model.litertlm"
                     cr.query(uri, null, null, null, null)?.use { cursor ->
                         val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -1057,7 +1096,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                             name = cursor.getString(idx) ?: name
                         }
                     }
-                    val modelsDir = File(getApplication<Application>().filesDir, "litert_models").apply { mkdirs() }
+                    val modelsDir = (app.getExternalFilesDir("LumaModels") ?: File(app.filesDir, "LumaModels")).apply { mkdirs() }
                     val safeName = name.replace(Regex("[^a-zA-Z0-9._-]"), "_")
                     val target = File(modelsDir, safeName)
                     cr.openInputStream(uri)?.use { input ->
@@ -1065,8 +1104,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     } ?: throw IllegalStateException("无法读取所选模型文件")
                     target.absolutePath to name
                 }
-                secureStore.setLocalModel(destPath, displayName, useGpu)
-                aiRepo.loadLocalModel(destPath, displayName, useGpu)
+                val vision = LiteRtLmEngineManager.inferVisionCapable(displayName, destPath)
+                secureStore.setLocalModel(destPath, displayName, useGpu, vision)
+                aiRepo.loadLocalModel(destPath, displayName, useGpu, vision)
+                localModelStore.refreshStorageSnapshot()
                 showToast("已导入端侧模型「$displayName」，正在加载引擎")
             } catch (e: Exception) {
                 showToast("模型导入失败：${e.localizedMessage}", isWarning = true)
@@ -1077,9 +1118,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleLocalModelGpu(useGpu: Boolean) {
         viewModelScope.launch {
             val prefs = dashboard.value.prefs
-            secureStore.setLocalModel(prefs.localModelPath, prefs.localModelName, useGpu)
+            secureStore.setLocalModel(prefs.localModelPath, prefs.localModelName, useGpu, prefs.localModelSupportsVision)
             if (prefs.localModelPath.isNotBlank()) {
-                aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, useGpu)
+                aiRepo.loadLocalModel(prefs.localModelPath, prefs.localModelName, useGpu, prefs.localModelSupportsVision)
             }
         }
     }
@@ -1093,52 +1134,91 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         localModelStore.selectMirrorSource(source)
     }
 
+    fun selectCustomModelFolder(treeUri: Uri) {
+        viewModelScope.launch {
+            val ok = localModelStore.selectCustomStorageTree(treeUri)
+            if (ok) {
+                secureStore.setModelStorageTreeUri(treeUri.toString())
+                showToast("已切换外部模型保存目录，后续下载将直接存入该文件夹")
+            } else {
+                showToast("目录授权失败，请重新选择一个外部文件夹", isWarning = true)
+            }
+        }
+    }
+
+    fun resetModelFolderToDefault() {
+        viewModelScope.launch {
+            localModelStore.resetToDefaultExternalStorage()
+            secureStore.setModelStorageTreeUri("")
+            showToast("已恢复默认外部存储目录（Android/data/.../LumaModels）")
+        }
+    }
+
+    fun cleanupModelCache() {
+        viewModelScope.launch {
+            val activePath = dashboard.value.prefs.localModelPath
+            val freedBytes = localModelStore.cleanupRedundantCache(activePath)
+            val freedMb = freedBytes / (1024.0 * 1024.0)
+            if (freedBytes > 0L) {
+                showToast(String.format(Locale.US, "已清理冗余缓存与临时文件，释放 %.1f MB 空间", freedMb))
+            } else {
+                showToast("当前存储很干净，暂无多余临时文件")
+            }
+        }
+    }
+
     fun downloadStoreModel(item: OnDeviceModelCatalogItem) {
         showToast("开始下载 ${item.name}（${localModelStore.state.value.selectedSource.label}）")
-        localModelStore.startDownload(item) { file, displayName ->
+        localModelStore.startDownload(item) { loadPath, catalogItem ->
             viewModelScope.launch {
                 val useGpu = dashboard.value.prefs.localModelUseGpu
-                secureStore.setLocalModel(file.absolutePath, displayName, useGpu)
-                aiRepo.loadLocalModel(file.absolutePath, displayName, useGpu)
-                showToast("「$displayName」下载完成，正在加载端侧推理引擎")
+                secureStore.setLocalModel(loadPath, catalogItem.name, useGpu, catalogItem.supportsVision)
+                aiRepo.loadLocalModel(loadPath, catalogItem.name, useGpu, catalogItem.supportsVision)
+                showToast("「${catalogItem.name}」下载完成，正在加载端侧引擎")
             }
         }
     }
 
     fun cancelStoreModelDownload(modelId: String) {
         localModelStore.cancelDownload(modelId)
-        showToast("已取消模型下载")
+        showToast("已取消模型下载并清理临时文件")
     }
 
     fun activateDownloadedStoreModel(item: OnDeviceModelCatalogItem) {
-        val file = localModelStore.state.value.downloadedFiles[item.id]
-        if (file == null || !file.exists()) {
+        val record = localModelStore.state.value.downloadedRecords[item.id]
+        if (record == null) {
             showToast("未找到已下载的模型文件，请重新下载", isWarning = true)
             return
         }
         viewModelScope.launch {
+            showToast("正在准备并加载端侧模型「${item.name}」…")
+            val loadPath = localModelStore.resolveLoadableFilePath(record)
+            if (loadPath.isNullOrBlank()) {
+                showToast("读取外部目录中的模型文件失败，请重新授权目录或重新下载", isWarning = true)
+                return@launch
+            }
             val useGpu = dashboard.value.prefs.localModelUseGpu
-            secureStore.setLocalModel(file.absolutePath, item.name, useGpu)
-            aiRepo.loadLocalModel(file.absolutePath, item.name, useGpu)
-            showToast("正在加载端侧模型「${item.name}」")
+            secureStore.setLocalModel(loadPath, item.name, useGpu, item.supportsVision)
+            aiRepo.loadLocalModel(loadPath, item.name, useGpu, item.supportsVision)
+            localModelStore.refreshStorageSnapshot()
         }
     }
 
     fun deleteDownloadedStoreModel(item: OnDeviceModelCatalogItem) {
         val currentLoaded = dashboard.value.prefs.localModelPath
-        val file = localModelStore.state.value.downloadedFiles[item.id]
+        val record = localModelStore.state.value.downloadedRecords[item.id]
         localModelStore.deleteDownloadedModel(item.id)
-        if (file != null && currentLoaded == file.absolutePath) {
+        if (record != null && (currentLoaded == record.localFilePath || currentLoaded.endsWith("/${record.fileName}"))) {
             clearLocalModel()
         } else {
-            showToast("已删除离线模型「${item.name}」释放存储空间")
+            showToast("已彻底删除「${item.name}」并释放存储空间")
         }
     }
 
     fun clearLocalModel() {
         viewModelScope.launch {
             aiRepo.unloadLocalModel()
-            secureStore.setLocalModel("", "", false)
+            secureStore.setLocalModel("", "", false, false)
             showToast("已卸载本地大模型，切换为轻量离线规则引擎")
         }
     }
@@ -1359,6 +1439,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        localModelStore.shutdown()
         localEngineManager.shutdown()
     }
 

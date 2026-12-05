@@ -1,8 +1,10 @@
 package com.example.ai
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.util.Log
 import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
 import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
@@ -20,17 +22,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.channelFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import java.util.concurrent.Executors
 
 /**
- * Manages the on-device LiteRT-LM Kotlin API lifecycle (e.g., Qwen 2.5 1.5B / Gemma 3 1B .litertlm files).
- * Follows official single-thread executor, Mutex synchronization, and cancelProcess-before-close invariants.
+ * Manages the on-device LiteRT-LM Kotlin API lifecycle (text + multimodal vision).
+ * Supports Gemma 4 E2B/E4B & Gemma 3n on-device vision via `visionBackend` + `Content.ImageFile`,
+ * as well as Qwen3.5 4B / Qwen3 / Phi-4-mini / DeepSeek-R1 text models with `<think>` filtering.
  */
 class LiteRtLmEngineManager(private val appContext: Context) {
 
@@ -49,7 +52,12 @@ class LiteRtLmEngineManager(private val appContext: Context) {
     private val _state = MutableStateFlow(LocalModelRuntimeState())
     val state: StateFlow<LocalModelRuntimeState> = _state.asStateFlow()
 
-    fun loadModel(modelPath: String, displayName: String, useGpu: Boolean) {
+    fun loadModel(
+        modelPath: String,
+        displayName: String,
+        useGpu: Boolean,
+        expectVision: Boolean = false
+    ) {
         scope.launch {
             mutex.withLock {
                 if (modelPath.isBlank()) {
@@ -64,13 +72,18 @@ class LiteRtLmEngineManager(private val appContext: Context) {
                         loadedPath = modelPath,
                         modelDisplayName = displayName,
                         useGpu = useGpu,
-                        statusMessage = "未找到模型文件，请重新导入 .litertlm 文件",
+                        statusMessage = "未找到模型文件，请在离线商店重新下载或导入",
                         error = "模型路径不存在或无读取权限"
                     )
                     return@launch
                 }
 
-                if (engine?.engineConfig?.modelPath == modelPath && _state.value.isReady && _state.value.useGpu == useGpu) {
+                val inferredVision = expectVision || inferVisionCapable(displayName, file.name)
+                if (engine?.engineConfig?.modelPath == modelPath &&
+                    _state.value.isReady &&
+                    _state.value.useGpu == useGpu &&
+                    _state.value.supportsVision == inferredVision
+                ) {
                     return@launch
                 }
 
@@ -79,19 +92,16 @@ class LiteRtLmEngineManager(private val appContext: Context) {
                     loadedPath = modelPath,
                     modelDisplayName = displayName.ifBlank { file.name },
                     useGpu = useGpu,
+                    supportsVision = inferredVision,
                     isLoading = true,
-                    statusMessage = "正在初始化端侧 LiteRT-LM 引擎…"
+                    statusMessage = if (inferredVision) "正在初始化端侧多模态视觉引擎…" else "正在初始化端侧 LiteRT-LM 引擎…"
                 )
 
                 val preferredBackend = if (useGpu) Backend.GPU() else Backend.CPU()
-                val initialized = tryInitialize(modelPath, preferredBackend)
-                    ?: if (useGpu) {
-                        Log.w(TAG, "GPU backend failed, falling back to CPU backend")
-                        tryInitialize(modelPath, Backend.CPU())
-                    } else null
+                val initialized = initializeWithGracefulFallback(modelPath, preferredBackend, inferredVision)
 
                 if (initialized != null) {
-                    val (eng, actualGpu) = initialized
+                    val (eng, actualGpu, actualVision) = initialized
                     engine = eng
                     conversation = eng.createConversation(
                         ConversationConfig(
@@ -101,13 +111,19 @@ class LiteRtLmEngineManager(private val appContext: Context) {
                             samplerConfig = SamplerConfig(topK = 24, topP = 0.9, temperature = 0.35)
                         )
                     )
+                    val modeTag = buildString {
+                        append(if (actualGpu) "GPU 加速" else "CPU 推理")
+                        if (actualVision) append(" · 离线多模态识图")
+                        append(" · 100% 本地隐私")
+                    }
                     _state.value = LocalModelRuntimeState(
                         loadedPath = modelPath,
                         modelDisplayName = displayName.ifBlank { file.name },
                         useGpu = actualGpu,
+                        supportsVision = actualVision,
                         isLoading = false,
                         isReady = true,
-                        statusMessage = "端侧模型已就绪（${if (actualGpu) "GPU 加速" else "CPU 推理"} · 100% 离线隐私）"
+                        statusMessage = "端侧模型已就绪（$modeTag）"
                     )
                 } else {
                     releaseInternal()
@@ -115,39 +131,71 @@ class LiteRtLmEngineManager(private val appContext: Context) {
                         loadedPath = modelPath,
                         modelDisplayName = displayName.ifBlank { file.name },
                         useGpu = useGpu,
+                        supportsVision = false,
                         isLoading = false,
                         isReady = false,
                         statusMessage = "模型加载失败，当前自动回退至轻量离线规则引擎",
-                        error = "请确认导入或下载的是有效的 .litertlm 端侧模型文件（推荐 Qwen3 1.7B、Qwen3 0.6B 或 Gemma 4 E2B）"
+                        error = "请确认模型为完整的 .litertlm 文件（推荐 Gemma 4 E2B、Qwen3.5 4B 或 Qwen3 1.7B）"
                     )
                 }
             }
         }
     }
 
-    private fun tryInitialize(modelPath: String, backend: Backend): Pair<Engine, Boolean>? {
+    private fun initializeWithGracefulFallback(
+        modelPath: String,
+        preferredBackend: Backend,
+        tryVision: Boolean
+    ): Triple<Engine, Boolean, Boolean>? {
+        val candidates = mutableListOf<Pair<Backend, Backend?>>()
+        if (tryVision) {
+            candidates.add(preferredBackend to Backend.GPU())
+            candidates.add(Backend.CPU() to Backend.GPU())
+            candidates.add(Backend.CPU() to Backend.CPU())
+        }
+        candidates.add(preferredBackend to null)
+        if (preferredBackend is Backend.GPU) {
+            candidates.add(Backend.CPU() to null)
+        }
+
+        for ((mainBackend, visionBackend) in candidates) {
+            val created = tryInitialize(modelPath, mainBackend, visionBackend)
+            if (created != null) {
+                return Triple(created, mainBackend is Backend.GPU, visionBackend != null)
+            }
+        }
+        return null
+    }
+
+    private fun tryInitialize(
+        modelPath: String,
+        backend: Backend,
+        visionBackend: Backend?
+    ): Engine? {
         return try {
             val config = EngineConfig(
                 modelPath = modelPath,
                 backend = backend,
+                visionBackend = visionBackend,
                 cacheDir = appContext.cacheDir.path
             )
             val created = Engine(config)
             created.initialize()
-            created to (backend is Backend.GPU)
+            created
         } catch (e: Throwable) {
-            Log.e(TAG, "LiteRT-LM init failed on backend $backend", e)
+            Log.w(TAG, "LiteRT-LM init failed on backend=$backend vision=$visionBackend: ${e.message}")
             null
         }
     }
 
     fun isModelReady(): Boolean = _state.value.isReady && engine != null && conversation != null
 
+    fun isVisionReady(): Boolean = isModelReady() && _state.value.supportsVision
+
     fun generateStream(prompt: String): Flow<String> = channelFlow {
         withContext(dispatcher) {
             mutex.withLock {
-                val conv = conversation
-                    ?: throw IllegalStateException("端侧本地大模型尚未加载")
+                val conv = conversation ?: throw IllegalStateException("端侧本地大模型尚未加载")
                 isGenerating = true
                 var insideThinkBlock = false
                 try {
@@ -198,12 +246,66 @@ class LiteRtLmEngineManager(private val appContext: Context) {
                 stripThinkingTags(sb.toString())
             } finally {
                 isGenerating = false
-                try {
-                    tempConv.close()
-                } catch (_: Exception) {
-                }
+                runCatching { tempConv.close() }
             }
         }
+    }
+
+    /**
+     * Runs 100% offline multimodal vision inference (e.g., receipt / payment screenshot OCR)
+     * using LiteRT-LM `Content.ImageFile`. Resizes to <= 768px for fast mobile GPU/CPU vision encoding
+     * and guarantees temporary JPEG deletion immediately after inference.
+     */
+    suspend fun generateMultimodalSingleTurn(bitmap: Bitmap, prompt: String): String = withContext(dispatcher) {
+        mutex.withLock {
+            val eng = engine ?: throw IllegalStateException("端侧多模态大模型尚未加载")
+            if (!_state.value.supportsVision) {
+                throw IllegalStateException("当前加载的端侧模型不支持视觉输入")
+            }
+            val tempImage = writeTempVisionJpeg(bitmap)
+            val tempConv = eng.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(
+                        "你是离线消费小票与支付截图识别引擎。识别图中全部金额与商户，只返回合法 JSON 数组，不要输出额外解释。"
+                    ),
+                    samplerConfig = SamplerConfig(topK = 10, topP = 0.85, temperature = 0.15)
+                )
+            )
+            isGenerating = true
+            try {
+                val message = Contents.of(
+                    Content.ImageFile(tempImage.absolutePath),
+                    Content.Text(prompt)
+                )
+                val sb = StringBuilder()
+                tempConv.sendMessageAsync(message).collect { msg -> sb.append(msg.toString()) }
+                stripThinkingTags(sb.toString())
+            } finally {
+                isGenerating = false
+                runCatching { tempConv.close() }
+                runCatching { tempImage.delete() }
+            }
+        }
+    }
+
+    private fun writeTempVisionJpeg(bitmap: Bitmap): File {
+        val maxDim = 768
+        val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
+        val scaled = if (scale < 1f) {
+            Bitmap.createScaledBitmap(
+                bitmap,
+                (bitmap.width * scale).toInt().coerceAtLeast(1),
+                (bitmap.height * scale).toInt().coerceAtLeast(1),
+                true
+            )
+        } else bitmap
+        val outFile = File(appContext.cacheDir, "luma_vision_${System.currentTimeMillis()}.jpg")
+        FileOutputStream(outFile).use { fos ->
+            scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+            fos.flush()
+        }
+        if (scaled !== bitmap) scaled.recycle()
+        return outFile
     }
 
     private fun stripThinkingTags(raw: String): String =
@@ -223,23 +325,12 @@ class LiteRtLmEngineManager(private val appContext: Context) {
 
     private suspend fun releaseInternal() {
         while (isGenerating) {
-            try {
-                conversation?.cancelProcess()
-            } catch (_: Exception) {
-            }
+            runCatching { conversation?.cancelProcess() }
             delay(80)
         }
-        try {
-            conversation?.close()
-        } catch (e: Exception) {
-            Log.w(TAG, "Conversation close warning", e)
-        }
+        runCatching { conversation?.close() }
         conversation = null
-        try {
-            engine?.close()
-        } catch (e: Exception) {
-            Log.w(TAG, "Engine close warning", e)
-        }
+        runCatching { engine?.close() }
         engine = null
     }
 
@@ -253,5 +344,17 @@ class LiteRtLmEngineManager(private val appContext: Context) {
     companion object {
         private const val TAG = "LiteRtLmManager"
         private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+
+        fun inferVisionCapable(displayName: String, fileName: String): Boolean {
+            val combined = "$displayName $fileName".lowercase()
+            return combined.contains("gemma-4") ||
+                combined.contains("gemma 4") ||
+                combined.contains("gemma4") ||
+                combined.contains("gemma-3n") ||
+                combined.contains("gemma 3n") ||
+                combined.contains("gemma3n") ||
+                combined.contains("-vl") ||
+                combined.contains("vision")
+        }
     }
 }

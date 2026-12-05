@@ -381,4 +381,32 @@ class CoreLogicUnitTest {
         assertEquals(1080.0, allTagRes.netExpense, 0.01) // 600 + 400 + 80
         assertEquals(100.0, allTagRes.totalRefund, 0.01)
     }
+
+    // --- 9. 2026 On-Device Model Store & Multimodal Detection Tests ---
+    @Test
+    fun modelStoreCatalog_contains2026MultimodalAndQwen35ModelsWithUniqueIds() {
+        val catalog = com.example.ai.LocalModelStoreManager.CATALOG
+        assertTrue(catalog.size >= 8)
+        assertEquals(catalog.size, catalog.map { it.id }.distinct().size)
+        assertTrue(catalog.any { it.id == "gemma4_e2b" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "gemma4_e4b" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "gemma3n_e2b" && it.supportsVision })
+        assertTrue(catalog.any { it.id == "qwen35_4b" && !it.supportsVision })
+        assertTrue(catalog.all { it.repoId.contains("/") && it.primaryFileName.endsWith(".litertlm") })
+
+        assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Gemma 4 E2B IT", "gemma4_e2b.litertlm"))
+        assertTrue(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Gemma 3n E2B", "gemma-3n-E2B.litertlm"))
+        assertFalse(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Qwen3.5 4B", "qwen35_4b.litertlm"))
+        assertFalse(com.example.ai.LiteRtLmEngineManager.inferVisionCapable("Phi-4 Mini", "phi4_mini.litertlm"))
+    }
+
+    @Test
+    fun dashboardState_usesPrecomputedCategorySpentMapInO1() {
+        val state = com.example.viewmodel.FinanceDashboardState(
+            categorySpentMap = mapOf("food" to 328.5, "transport" to 64.0)
+        )
+        assertEquals(328.5, state.spentForCategoryInMonth("food"), 0.001)
+        assertEquals(64.0, state.spentForCategoryInMonth("transport"), 0.001)
+        assertEquals(0.0, state.spentForCategoryInMonth("travel"), 0.001)
+    }
 }

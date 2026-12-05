@@ -1,5 +1,7 @@
 package com.example.ai
 
+import androidx.compose.runtime.Immutable
+
 enum class AiEngineType {
     BUILTIN_GEMINI,
     CUSTOM_CLOUD_API,
@@ -13,6 +15,7 @@ enum class AiScenario(val displayName: String, val subtitle: String) {
     AUTO_NOTIFY("自动记账通知语义增强", "监听微信/支付宝/银行通知并识别用途")
 }
 
+@Immutable
 data class ApiProfile(
     val id: String,
     val name: String,
@@ -31,6 +34,7 @@ data class ApiProfile(
     }
 }
 
+@Immutable
 data class ScenarioRouting(
     val advisorProfileId: String = ApiProfile.BUILTIN_GEMINI_ID,
     val batchParseProfileId: String = ApiProfile.LOCAL_LLM_ID,
@@ -45,6 +49,7 @@ data class ScenarioRouting(
     }
 }
 
+@Immutable
 data class ParsedTransactionDraft(
     val id: String,
     val type: String, // "EXPENSE" or "INCOME"
@@ -58,6 +63,7 @@ data class ParsedTransactionDraft(
     val selected: Boolean = true
 )
 
+@Immutable
 data class AiParseResult(
     val drafts: List<ParsedTransactionDraft>,
     val engineLabel: String,
@@ -65,6 +71,7 @@ data class AiParseResult(
     val infoBanner: String? = null
 )
 
+@Immutable
 data class AiChatMessage(
     val id: String,
     val isUser: Boolean,
@@ -74,12 +81,14 @@ data class AiChatMessage(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class LocalModelRuntimeState(
     val loadedPath: String = "",
     val modelDisplayName: String = "",
     val useGpu: Boolean = false,
+    val supportsVision: Boolean = false,
     val isLoading: Boolean = false,
     val isReady: Boolean = false,
-    val statusMessage: String = "未导入本地模型（当前由轻量离线规则引擎零延迟兜底）",
+    val statusMessage: String = "未加载本地模型（当前由轻量离线规则引擎零延迟兜底）",
     val error: String? = null
 )

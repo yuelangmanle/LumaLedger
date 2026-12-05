@@ -1,8 +1,10 @@
 package com.example.data
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
+@Immutable
 @Entity(tableName = "ledgers")
 data class LedgerEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -14,6 +16,7 @@ data class LedgerEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "accounts")
 data class AccountEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -26,6 +29,7 @@ data class AccountEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "transactions")
 data class TransactionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -69,6 +73,7 @@ fun normalizeTagsList(raw: String): List<String> =
         .filter { it.isNotBlank() }
         .distinct()
 
+@Immutable
 @Entity(tableName = "budgets")
 data class BudgetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -79,6 +84,7 @@ data class BudgetEntity(
     val rolloverEnabled: Boolean = false
 )
 
+@Immutable
 @Entity(tableName = "recurring_rules")
 data class RecurringRuleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -95,6 +101,7 @@ data class RecurringRuleEntity(
     val enabled: Boolean = true
 )
 
+@Immutable
 @Entity(tableName = "savings_goals")
 data class SavingsGoalEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -107,6 +114,7 @@ data class SavingsGoalEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "savings_challenges")
 data class SavingsChallengeEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -119,6 +127,7 @@ data class SavingsChallengeEntity(
     val totalSaved: Double = 0.0
 )
 
+@Immutable
 @Entity(tableName = "pending_auto_records")
 data class PendingAutoRecordEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -132,6 +141,7 @@ data class PendingAutoRecordEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 @Entity(tableName = "quick_templates")
 data class QuickTemplateEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

@@ -34,7 +34,7 @@ import java.util.UUID
 interface AiRepository {
     val localModelState: StateFlow<LocalModelRuntimeState>
 
-    fun loadLocalModel(path: String, displayName: String, useGpu: Boolean)
+    fun loadLocalModel(path: String, displayName: String, useGpu: Boolean, expectVision: Boolean = false)
     fun unloadLocalModel()
 
     suspend fun testApiProfile(profile: ApiProfile): Result<Long>
@@ -221,8 +221,8 @@ class LumaAiRepository(
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, FALLBACK_MODEL_NAME) }
     }
 
-    override fun loadLocalModel(path: String, displayName: String, useGpu: Boolean) {
-        localEngine.loadModel(path, displayName, useGpu)
+    override fun loadLocalModel(path: String, displayName: String, useGpu: Boolean, expectVision: Boolean) {
+        localEngine.loadModel(path, displayName, useGpu, expectVision)
     }
 
     override fun unloadLocalModel() {
@@ -480,23 +480,51 @@ class LumaAiRepository(
             }
 
             AiEngineType.LOCAL_LITERT_LM -> {
-                val hintDrafts = if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint) else emptyList()
-                AiParseResult(
-                    drafts = hintDrafts.ifEmpty {
-                        listOf(
-                            ParsedTransactionDraft(
-                                id = UUID.randomUUID().toString(),
-                                type = "EXPENSE",
-                                amount = 0.0,
-                                categoryId = "shopping",
-                                note = "小票截图（请补充金额）"
+                if (localEngine.isVisionReady()) {
+                    val compactVisionPrompt = """
+                        识别这张消费小票或支付截图中的全部收支明细，只返回合法 JSON 数组。
+                        字段：type("EXPENSE"或"INCOME"), amount(数字), currencyCode("CNY"), categoryId(food/drink/transport/shopping/housing/entertainment/travel/medical/study/social/other_exp/salary/bonus/invest/reimburse_in/gift_in/other_inc), accountHint(微信/支付宝/银行卡/现金), note(商户或商品简述), reimburseStatus("NONE"/"PENDING_REIMBURSE"/"PENDING_AA"), splitAmount(数字)。
+                        补充说明：${captionHint.ifBlank { "无" }}
+                        只输出 JSON 数组：
+                    """.trimIndent()
+                    val parsed = try {
+                        val raw = localEngine.generateMultimodalSingleTurn(bitmap, compactVisionPrompt)
+                        parseJsonDraftArray(raw)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "On-device vision receipt parse failed", e)
+                        emptyList()
+                    }
+                    val fallback = if (parsed.isEmpty() && captionHint.isNotBlank()) {
+                        LocalNlpParser.parseBatchParagraph(captionHint)
+                    } else parsed
+
+                    AiParseResult(
+                        drafts = fallback,
+                        engineLabel = "端侧离线视觉 · ${localEngine.state.value.modelDisplayName}",
+                        requiresFirebaseNotice = false,
+                        infoBanner = if (fallback.isEmpty()) {
+                            "端侧视觉模型未能清晰识别出金额，请更换更清晰的小票截图或在备注中补充文字。"
+                        } else null
+                    )
+                } else {
+                    val hintDrafts = if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint) else emptyList()
+                    AiParseResult(
+                        drafts = hintDrafts.ifEmpty {
+                            listOf(
+                                ParsedTransactionDraft(
+                                    id = UUID.randomUUID().toString(),
+                                    type = "EXPENSE",
+                                    amount = 0.0,
+                                    categoryId = "shopping",
+                                    note = "小票截图（请补充金额）"
+                                )
                             )
-                        )
-                    },
-                    engineLabel = "端侧本地模式",
-                    requiresFirebaseNotice = false,
-                    infoBanner = "纯文本端侧模型暂不支持直接识图，建议在「模型与路由中心」将小票识图指定给内置 Gemini 视觉引擎。"
-                )
+                        },
+                        engineLabel = "端侧文本模式（未启用视觉模型）",
+                        requiresFirebaseNotice = false,
+                        infoBanner = "当前加载的是纯文本端侧模型。如需 100% 离线拍小票，请在「离线商店」下载并启用多模态模型（推荐 Gemma 4 E2B）；或在「场景路由」将识图指定给千问 VL / Gemini。"
+                    )
+                }
             }
 
             AiEngineType.BUILTIN_GEMINI -> {
