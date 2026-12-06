@@ -430,7 +430,8 @@ class MainActivity : FragmentActivity() {
                             onUpdateDraft = viewModel::updateParsedDraft,
                             onSaveBatchDrafts = viewModel::saveParsedDraftsBatch,
                             onPreviewLocalRules = viewModel::previewLocalRules,
-                            onOpenRuleStudio = { ruleStudioOpen = true }
+                            onOpenRuleStudio = { ruleStudioOpen = true },
+                            onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback
                         )
                     }
 
@@ -487,6 +488,8 @@ class MainActivity : FragmentActivity() {
                             onToggleLocalGpu = viewModel::toggleLocalModelGpu,
                             onClearLocalModel = viewModel::clearLocalModel,
                             onSetRuleFirstEnabled = viewModel::setRuleFirstEnabled,
+                            onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
+                            onSaveCustomApilotPackage = viewModel::setApilotCustomPackageName,
                             onDeleteLearnedRule = viewModel::deleteLearnedRule,
                             onClearAllLearnedRules = viewModel::clearAllLearnedRules
                         )
@@ -560,6 +563,7 @@ class MainActivity : FragmentActivity() {
                             onSetSmartBlockGamesAndVideo = viewModel::setSmartBlockGamesAndVideo,
                             onToggleBlockedApp = viewModel::toggleBlockedAppPackage,
                             onAddCustomBlockedApp = viewModel::addCustomBlockedApp,
+                            onSetEdgeStripConfig = viewModel::setEdgeStripConfig,
                             onOpenStrokePad = { strokePadOpen = true }
                         )
                     }

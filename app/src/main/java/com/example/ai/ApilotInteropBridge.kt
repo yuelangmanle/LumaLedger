@@ -385,27 +385,120 @@ object ApilotAndroidBridge {
     const val APILOT_GITHUB_URL = "https://github.com/yuelangmanle/Apilot"
     const val MIME_APILOT_JSON = "application/json"
 
+    val KNOWN_APILOT_PACKAGES = listOf(
+        "com.apilot",
+        "com.yuelangmanle.apilot",
+        "io.github.yuelangmanle.apilot",
+        "com.yuelangmanle.api_manager",
+        "com.apilot.app",
+        "com.apilot.manager",
+        "dev.yuelangmanle.apilot",
+        "com.example.apilot",
+        "com.example.api_manager"
+    )
+
     // Standard Apilot Android interop action candidates (tried in order when user doesn't specify custom prefix)
     val IMPORT_ACTION_CANDIDATES = listOf(
         "com.apilot.action.IMPORT_API_CONFIGS",
-        "io.github.yuelangmanle.apilot.action.IMPORT_API_CONFIGS",
         "com.yuelangmanle.apilot.action.IMPORT_API_CONFIGS",
-        "apilot.action.IMPORT_API_CONFIGS"
+        "io.github.yuelangmanle.apilot.action.IMPORT_API_CONFIGS",
+        "com.yuelangmanle.api_manager.action.IMPORT_API_CONFIGS",
+        "com.apilot.app.action.IMPORT_API_CONFIGS",
+        "apilot.action.IMPORT_API_CONFIGS",
+        "apilot.intent.action.IMPORT_API_CONFIGS"
     )
 
     val PICK_ACTION_CANDIDATES = listOf(
         "com.apilot.action.PICK_API_CONFIG",
-        "io.github.yuelangmanle.apilot.action.PICK_API_CONFIG",
         "com.yuelangmanle.apilot.action.PICK_API_CONFIG",
-        "apilot.action.PICK_API_CONFIG"
+        "io.github.yuelangmanle.apilot.action.PICK_API_CONFIG",
+        "com.yuelangmanle.api_manager.action.PICK_API_CONFIG",
+        "com.apilot.app.action.PICK_API_CONFIG",
+        "apilot.action.PICK_API_CONFIG",
+        "apilot.intent.action.PICK_API_CONFIG"
     )
 
     val GATEWAY_ACTION_CANDIDATES = listOf(
         "com.apilot.action.GRANT_GATEWAY",
-        "io.github.yuelangmanle.apilot.action.GRANT_GATEWAY",
         "com.yuelangmanle.apilot.action.GRANT_GATEWAY",
-        "apilot.action.GRANT_GATEWAY"
+        "io.github.yuelangmanle.apilot.action.GRANT_GATEWAY",
+        "com.yuelangmanle.api_manager.action.GRANT_GATEWAY",
+        "com.apilot.app.action.GRANT_GATEWAY",
+        "apilot.action.GRANT_GATEWAY",
+        "apilot.intent.action.GRANT_GATEWAY"
     )
+
+    /**
+     * Pure-Kotlin action candidate builder that prepends package-derived actions whenever the user
+     * specifies a custom or self-built Apilot package ID.
+     */
+    fun resolveActionCandidates(
+        baseCandidates: List<String>,
+        actionSuffix: String,
+        customPackageName: String = ""
+    ): List<String> {
+        val pkg = customPackageName.trim()
+        if (pkg.isBlank()) return baseCandidates
+        val derived = listOf(
+            "$pkg.action.$actionSuffix",
+            "$pkg.intent.action.$actionSuffix",
+            "$pkg.$actionSuffix"
+        )
+        return (derived + baseCandidates).distinct()
+    }
+
+    /**
+     * Probes known Apilot package names (plus any user-entered package) visible through `<queries>`.
+     * Purely diagnostic — we never rely on this to block direct Intent launches!
+     */
+    fun detectInstalledApilotPackages(context: Context, customPackageName: String = ""): List<String> {
+        val pm = context.packageManager
+        val candidates = buildList {
+            val custom = customPackageName.trim()
+            if (custom.isNotBlank()) add(custom)
+            addAll(KNOWN_APILOT_PACKAGES)
+        }.distinct()
+        return candidates.filter { pkg ->
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkg, android.content.pm.PackageManager.PackageInfoFlags.of(0))
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getPackageInfo(pkg, 0)
+                }
+                true
+            }.getOrDefault(false)
+        }
+    }
+
+    /**
+     * Builds an `apilot://` DeepLink fallback Intent for Apilot versions exposing URI scheme handlers.
+     */
+    fun buildApilotDeepLinkIntent(
+        context: Context,
+        hostAction: String,
+        customPackageName: String = "",
+        contentUri: Uri? = null
+    ): Intent {
+        val uriBuilder = Uri.Builder()
+            .scheme("apilot")
+            .authority(hostAction)
+            .appendQueryParameter("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION.toString())
+            .appendQueryParameter("protocolVersion", ApilotInteropCodec.PROTOCOL_VERSION.toString())
+            .appendQueryParameter("sourceApp", "LumaLedger")
+            .appendQueryParameter("sourcePackage", context.packageName)
+        if (contentUri != null) {
+            uriBuilder.appendQueryParameter("payloadUri", contentUri.toString())
+        }
+        return Intent(Intent.ACTION_VIEW, uriBuilder.build()).apply {
+            val pkg = customPackageName.trim()
+            if (pkg.isNotBlank()) setPackage(pkg)
+            if (contentUri != null) {
+                clipData = ClipData.newRawUri("apilot_api_profiles_v2", contentUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+    }
 
     private const val TRANSFER_SUBDIR = "apilot_transfer"
     private const val STALE_TEMP_MS = 10 * 60 * 1000L
@@ -434,9 +527,12 @@ object ApilotAndroidBridge {
         action: String,
         contentUri: Uri,
         profileCount: Int,
-        includeApiKeys: Boolean
+        includeApiKeys: Boolean,
+        targetPackage: String = ""
     ): Intent {
         return Intent(action).apply {
+            val pkg = targetPackage.trim()
+            if (pkg.isNotBlank()) setPackage(pkg)
             setDataAndType(contentUri, MIME_APILOT_JSON)
             putExtra(Intent.EXTRA_STREAM, contentUri)
             putExtra("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION)
@@ -453,8 +549,14 @@ object ApilotAndroidBridge {
     /**
      * Builds a V2 `PICK_API_CONFIG` Intent requesting Apilot to let the user authorize & pick a profile.
      */
-    fun buildPickFromApilotIntent(context: Context, action: String): Intent {
+    fun buildPickFromApilotIntent(
+        context: Context,
+        action: String,
+        targetPackage: String = ""
+    ): Intent {
         return Intent(action).apply {
+            val pkg = targetPackage.trim()
+            if (pkg.isNotBlank()) setPackage(pkg)
             putExtra("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION)
             putExtra("protocolVersion", ApilotInteropCodec.PROTOCOL_VERSION)
             putExtra("sourceApp", "光羽记账 LumaLedger")
@@ -466,8 +568,14 @@ object ApilotAndroidBridge {
     /**
      * Builds a V2 `GRANT_GATEWAY` Intent requesting Apilot to authorize its local OpenAI-compatible AI gateway.
      */
-    fun buildGrantGatewayIntent(context: Context, action: String): Intent {
+    fun buildGrantGatewayIntent(
+        context: Context,
+        action: String,
+        targetPackage: String = ""
+    ): Intent {
         return Intent(action).apply {
+            val pkg = targetPackage.trim()
+            if (pkg.isNotBlank()) setPackage(pkg)
             putExtra("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION)
             putExtra("protocolVersion", ApilotInteropCodec.PROTOCOL_VERSION)
             putExtra("sourceApp", "光羽记账 LumaLedger")

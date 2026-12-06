@@ -54,57 +54,23 @@ data class ReceiptSpatialResult(
 )
 
 /**
- * Ultra-fast (~80–180ms, ~15MB RAM, 100% offline bundled model, zero GMS download)
- * Chinese Receipt & Payment Screenshot 2D Spatial Layout OCR Engine.
- *
- * Extracts full 2D bounding boxes (`left, top, right, bottom`) from ML Kit Chinese Text Recognition v2,
- * performs status-bar/nav-bar cropping, Y-axis row clustering, left-key/right-value pairing,
- * visual-prominence scoring (font height × centering), and platform-specific layout parsing
- * (WeChat/Alipay bills, PDD/Taobao/JD/Meituan multi-order lists, and paper receipts).
+ * Pluggable on-device OCR provider contract.
+ * Defaults to bundled ML Kit Chinese Text Recognition v2; allows hot-swapping RapidOCR / PP-OCRv4 ONNX
+ * without touching downstream 2D spatial layout parsers or UI flows.
  */
-object OnDeviceReceiptOcrEngine {
+interface ReceiptOcrProvider {
+    val providerName: String
+    suspend fun recognizeLines(bitmap: Bitmap): Pair<String, List<OcrSpatialLine>>
+}
+
+object MlKitChineseOcrProvider : ReceiptOcrProvider {
+    override val providerName: String = "ML Kit 中文 v2"
 
     private val recognizer by lazy {
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
 
-    suspend fun recognizeAndExtract(
-        bitmap: Bitmap,
-        captionHint: String = "",
-        learnedRules: List<LearnedCorrectionRule> = emptyList(),
-        customRules: List<CustomLocalRule> = emptyList()
-    ): ReceiptOcrExtraction {
-        val start = System.currentTimeMillis()
-        val (rawText, spatialLines) = recognizeSpatial(bitmap)
-        val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-
-        val spatialResult = if (spatialLines.isNotEmpty()) {
-            ReceiptOcrTextParser.extractFromSpatialLines(
-                spatialLines = spatialLines,
-                captionHint = captionHint,
-                customRules = customRules,
-                learnedRules = learnedRules
-            )
-        } else {
-            val (drafts, conf) = ReceiptOcrTextParser.extractFromOcrText(
-                ocrText = rawText,
-                captionHint = captionHint,
-                learnedRules = learnedRules,
-                customRules = customRules
-            )
-            ReceiptSpatialResult(drafts, conf, "离线文本 OCR")
-        }
-
-        return ReceiptOcrExtraction(
-            drafts = spatialResult.drafts,
-            rawOcrText = rawText,
-            confidence = spatialResult.confidence,
-            elapsedMs = elapsed,
-            templateLabel = spatialResult.templateLabel
-        )
-    }
-
-    private suspend fun recognizeSpatial(bitmap: Bitmap): Pair<String, List<OcrSpatialLine>> =
+    override suspend fun recognizeLines(bitmap: Bitmap): Pair<String, List<OcrSpatialLine>> =
         suspendCancellableCoroutine { cont ->
             val pageW = bitmap.width.toFloat().coerceAtLeast(1f)
             val pageH = bitmap.height.toFloat().coerceAtLeast(1f)
@@ -141,9 +107,127 @@ object OnDeviceReceiptOcrEngine {
 }
 
 /**
+ * Ultra-fast (~90–220ms, ~15MB RAM, 100% offline bundled model, zero GMS download)
+ * Enhanced Chinese Receipt & Payment Screenshot 2D Spatial Layout OCR Engine.
+ *
+ * Pipeline:
+ * 1. ReceiptImagePreprocessor: dark-mode auto-inversion, faded paper contrast boost, long-screenshot overlapping tiling.
+ * 2. Pluggable ReceiptOcrProvider (default ML Kit Chinese v2) with global Y-coordinate stitching & seam deduplication.
+ * 3. Split-font amount span stitching ("¥" + "38" + ".50" -> "¥38.50").
+ * 4. 6 platform templates (Multi-Order E-Commerce, WeChat/Alipay Bill Lists, Payment Success / Bill Detail,
+ *    Thermal Paper Receipts, Single Actual-Paid Anchor, and Conservative Visual Prominence Fallback).
+ */
+object OnDeviceReceiptOcrEngine {
+
+    @Volatile
+    var activeProvider: ReceiptOcrProvider = MlKitChineseOcrProvider
+
+    suspend fun recognizeAndExtract(
+        bitmap: Bitmap,
+        captionHint: String = "",
+        learnedRules: List<LearnedCorrectionRule> = emptyList(),
+        customRules: List<CustomLocalRule> = emptyList()
+    ): ReceiptOcrExtraction {
+        val start = System.currentTimeMillis()
+        val (rawText, spatialLines, preprocessNotes) = recognizePreprocessedSpatial(bitmap)
+        val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+
+        val spatialResult = if (spatialLines.isNotEmpty()) {
+            ReceiptOcrTextParser.extractFromSpatialLines(
+                spatialLines = spatialLines,
+                captionHint = captionHint,
+                customRules = customRules,
+                learnedRules = learnedRules
+            )
+        } else {
+            val (drafts, conf) = ReceiptOcrTextParser.extractFromOcrText(
+                ocrText = rawText,
+                captionHint = captionHint,
+                learnedRules = learnedRules,
+                customRules = customRules
+            )
+            ReceiptSpatialResult(drafts, conf, "离线文本 OCR")
+        }
+
+        val finalLabel = if (preprocessNotes.isNotBlank()) {
+            "${spatialResult.templateLabel} · $preprocessNotes"
+        } else {
+            spatialResult.templateLabel
+        }
+
+        return ReceiptOcrExtraction(
+            drafts = spatialResult.drafts,
+            rawOcrText = rawText,
+            confidence = spatialResult.confidence,
+            elapsedMs = elapsed,
+            templateLabel = finalLabel
+        )
+    }
+
+    private suspend fun recognizePreprocessedSpatial(bitmap: Bitmap): Triple<String, List<OcrSpatialLine>, String> {
+        val tiles = ReceiptImagePreprocessor.prepareTilesForOcr(bitmap)
+        val allMappedLines = mutableListOf<OcrSpatialLine>()
+        val rawParts = mutableListOf<String>()
+        var anyDarkInverted = false
+        var anyContrastBoosted = false
+
+        try {
+            for (tile in tiles) {
+                if (tile.wasDarkInverted) anyDarkInverted = true
+                if (tile.wasContrastEnhanced) anyContrastBoosted = true
+                val (tileText, tileLines) = activeProvider.recognizeLines(tile.bitmap)
+                if (tileText.isNotBlank()) rawParts.add(tileText)
+                val fullW = tile.fullPreparedWidth.toFloat().coerceAtLeast(1f)
+                val fullH = tile.fullPreparedHeight.toFloat().coerceAtLeast(1f)
+                val offsetY = tile.offsetYInPrepared.toFloat()
+                tileLines.forEach { line ->
+                    allMappedLines.add(
+                        OcrSpatialLine(
+                            text = line.text,
+                            left = line.left,
+                            top = line.top + offsetY,
+                            right = line.right,
+                            bottom = line.bottom + offsetY,
+                            pageWidth = fullW,
+                            pageHeight = fullH
+                        )
+                    )
+                }
+            }
+        } finally {
+            tiles.forEach { tile ->
+                if (tile.ownsBitmap && !tile.bitmap.isRecycled) {
+                    runCatching { tile.bitmap.recycle() }
+                }
+            }
+        }
+
+        val stitched = if (tiles.size > 1) {
+            ReceiptImagePreprocessor.deduplicateStitchedLines(allMappedLines)
+        } else {
+            allMappedLines
+        }
+
+        val notes = buildList {
+            if (anyDarkInverted) add("暗色反色增强")
+            else if (anyContrastBoosted) add("热敏增强")
+            if (tiles.size > 1) add("长图${tiles.size}片缝合")
+        }.joinToString("+")
+
+        val combinedRaw = if (stitched.isNotEmpty()) {
+            stitched.sortedWith(compareBy<OcrSpatialLine> { it.top }.thenBy { it.left })
+                .joinToString("\n") { it.text }
+        } else {
+            rawParts.joinToString("\n")
+        }
+        return Triple(combinedRaw, stitched, notes)
+    }
+}
+
+/**
  * Pure-Kotlin deterministic 2D Spatial Layout + Text Receipt/Screenshot Parser (100% JVM unit-testable!).
- * Handles WeChat/Alipay payment-success & bill detail screens, Taobao/PDD/JD/Meituan/Ele.me multi-order
- * screenshots, and paper receipts without invoking an LLM.
+ * Handles WeChat/Alipay payment-success & bill detail screens, bill list screenshots, Taobao/PDD/JD/Meituan/Ele.me
+ * multi-order screenshots, and thermal paper receipts without invoking an LLM.
  */
 object ReceiptOcrTextParser {
 
@@ -156,14 +240,15 @@ object ReceiptOcrTextParser {
         val combinedText: String
     )
 
-    // Priority 1: Explicit actual-paid amount anchors (beats strikethrough item price / original price!)
+    // Priority 1: Explicit actual-paid amount anchors (beats strikethrough item price / original price / change!)
     private val ACTUAL_PAID_REGEX = Regex(
-        """(?:实付(?:款|金额)?|实际支付|实际付款|合计(?:金额)?|总计|应付(?:金额)?|支付金额|付款金额|交易金额|扣款金额|本次支付|已支付|已付款|收款金额|到账金额)\s*[：:]*\s*(?:人民币|RMB|CNY|¥|￥|\$)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?""",
+        """(?:实付(?:款|金额)?|实际支付|实际付款|合计(?:金额)?|总计|应付(?:金额)?|应收(?:金额)?|实收(?:金额)?|支付金额|付款金额|交易金额|扣款金额|本次支付|已支付|已付款|收款金额|到账金额|微信支付|支付宝支付|刷卡金额|TOTAL)\s*[：:=]*\s*(?:人民币|RMB|CNY|¥|￥|\$)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?""",
         RegexOption.IGNORE_CASE
     )
 
     private val ACTUAL_PAID_ANCHOR_ONLY_REGEX = Regex(
-        """(?:实付(?:款|金额)?|实际支付|实际付款|合计(?:金额)?|总计|应付(?:金额)?|支付金额|付款金额|交易金额|扣款金额|本次支付|已支付|已付款|收款金额|到账金额|小计|实收)"""
+        """(?:实付(?:款|金额)?|实际支付|实际付款|合计(?:金额)?|总计|应付(?:金额)?|应收(?:金额)?|实收(?:金额)?|支付金额|付款金额|交易金额|扣款金额|本次支付|已支付|已付款|收款金额|到账金额|小计|刷卡|扫码付|TOTAL)""",
+        RegexOption.IGNORE_CASE
     )
 
     // Priority 2: Standalone signed/currency-prefixed amount lines (e.g. "-38.50", "¥28.00", "￥6", "+200.00")
@@ -178,11 +263,22 @@ object ReceiptOcrTextParser {
         RegexOption.IGNORE_CASE
     )
 
+    // Signed/currency amount for right-aligned Bill List rows (WeChat/Alipay/Bank transaction lists)
+    private val BILL_LIST_AMOUNT_REGEX = Regex(
+        """^\s*([+-])\s*(?:¥|￥)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?\s*$"""
+    )
+
     private val RIGHTMOST_AMOUNT_REGEX = Regex(
         """([+-])?\s*(?:¥|￥|RMB|CNY)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?"""
     )
 
-    private val DISCOUNT_OR_ORIG_NOISE_REGEX = Regex("""(?:立减|优惠|折扣|满减|抵扣|原价|红包|省|减免|运费险|配送费|包装费)""")
+    private val DECIMAL_SPACE_FIX_REGEX = Regex("""(\d)\s*[.。]\s*(\d{1,2})\b""")
+    private val CURRENCY_SPACE_FIX_REGEX = Regex("""([+-]?)\s*([¥￥])\s+(\d)""")
+    private val SPLIT_PREFIX_TOKEN_REGEX = Regex("""^[+-]?[¥￥]?$""")
+    private val SPLIT_INT_TOKEN_REGEX = Regex("""^[+-]?(?:[¥￥])?\d{1,6}(?:,\d{3})*\.?$""")
+    private val SPLIT_DEC_TOKEN_REGEX = Regex("""^\.?\d{1,2}元?$""")
+
+    private val DISCOUNT_OR_ORIG_NOISE_REGEX = Regex("""(?:立减|优惠|折扣|满减|抵扣|原价|红包|省|减免|运费险|配送费|包装费|找零|抹零|余额|积分|单价|数量)""")
     private val STATUS_BAR_NOISE_REGEX = Regex("""^(?:\d{1,2}:\d{2}|[45]G|Wi-?Fi|HD|VoLTE|\d{1,3}%|\d+(?:\.\d+)?\s*[KMG]B/s|中国移动|中国联通|中国电信)$""", RegexOption.IGNORE_CASE)
     private val FULL_DATETIME_EXTRACT_REGEX = Regex("""(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号]?(?:\s+(\d{1,2}):(\d{2}))?""")
 
@@ -192,11 +288,17 @@ object ReceiptOcrTextParser {
         "退换无忧", "联系客服", "全部订单", "复制", "详情", "展开", "收起", "开发票", "申请售后",
         "查看账单", "订单编号", "下单时间", "付款时间", "支付时间", "交易时间", "支付方式", "付款方式",
         "商户单号", "交易单号", "当前状态", "收货地址", "账单详情", "完成", "返回商家", "账单分类",
-        "对此订单有疑惑", "常见问题", "查看往来记录", "标签和备注", "记一笔", "收款方备注", "支付成功"
+        "对此订单有疑惑", "常见问题", "查看往来记录", "标签和备注", "记一笔", "收款方备注",
+        "全部交易类型", "统计", "筛选", "收支明细", "账单", "欢迎光临", "谢谢惠顾", "请保管好小票"
     )
 
     private val BILL_DETAIL_MARKERS = listOf(
         "账单详情", "当前状态", "商户单号", "交易单号", "支付方式", "付款方式", "支付成功", "付款成功", "收款成功", "微信支付"
+    )
+
+    private val PAPER_RECEIPT_MARKERS = listOf(
+        "收银", "小票", "单价", "数量", "找零", "实收", "应收", "桌号", "收银员", "流水号",
+        "欢迎光临", "谢谢惠顾", "品名", "商品名称", "POS", "TOTAL", "门店"
     )
 
     private val KV_MERCHANT_KEYS = listOf("商户全称", "商品说明", "商品", "收款方", "收款商户", "商户名称", "对方账户", "门店")
@@ -223,33 +325,43 @@ object ReceiptOcrTextParser {
             return ReceiptSpatialResult(drafts, conf, "离线文本 OCR")
         }
 
-        // 1. Safe-area cropping: drop phone status bar (top 5.2%) & bottom gesture/nav bar (bottom 3.5%)
-        val cropped = spatialLines.filter { line ->
-            val t = line.text.trim()
-            if (t.isBlank()) return@filter false
-            if (line.pageHeight > 0f && line.normTop < 0.052f && (STATUS_BAR_NOISE_REGEX.matches(t) || t.length <= 6)) {
-                return@filter false
+        // 1. Safe-area cropping + OCR text normalization (fixes spaced decimals "38 . 50" -> "38.50")
+        val cropped = spatialLines.mapNotNull { raw ->
+            val normalizedText = normalizeOcrToken(raw.text)
+            if (normalizedText.isBlank()) return@mapNotNull null
+            if (raw.pageHeight > 0f && raw.normTop < 0.048f && (STATUS_BAR_NOISE_REGEX.matches(normalizedText) || normalizedText.length <= 6)) {
+                return@mapNotNull null
             }
-            if (line.pageHeight > 0f && line.normBottom > 0.965f && t.length <= 6 && !t.contains("¥") && !t.contains("￥")) {
-                return@filter false
+            if (raw.pageHeight > 0f && raw.normBottom > 0.968f && normalizedText.length <= 6 &&
+                !normalizedText.contains("¥") && !normalizedText.contains("￥")
+            ) {
+                return@mapNotNull null
             }
-            true
+            raw.copy(text = normalizedText)
         }.ifEmpty { spatialLines }
 
-        // 2. Cluster into logical horizontal rows by Y-center overlap
-        val rows = clusterIntoRows(cropped)
+        // 2. Stitch split-font amount spans BEFORE row analysis ("¥" + "38" + ".50" -> "¥38.50")
+        val stitchedLines = mergeSplitAmountSpans(cropped)
+
+        // 3. Detect thermal paper receipt cues (relaxes row tilt tolerance)
+        val rawJoinedPreview = stitchedLines.joinToString(" ") { it.text }
+        val isPaperReceipt = PAPER_RECEIPT_MARKERS.count { rawJoinedPreview.contains(it, ignoreCase = true) } >= 2
+        val rowToleranceFactor = if (isPaperReceipt) 0.92f else 0.68f
+
+        // 4. Cluster into logical horizontal rows by Y-center overlap
+        val rows = clusterIntoRows(stitchedLines, rowToleranceFactor)
         val reconstructedText = rows.joinToString("\n") { it.combinedText }
         val fullText = listOf(reconstructedText, captionHint).filter { it.isNotBlank() }.joinToString("\n")
 
-        // 3. Extract left-key / right-value structured metadata from rows
+        // 5. Extract left-key / right-value structured metadata from rows
         val kvMeta = extractKeyValueMetadata(rows)
         val extractedTs = kvMeta.timestampMillis ?: extractExplicitTimestamp(fullText)
 
-        // 4. Template A: Multi-Order E-Commerce / Delivery Screenshots (2+ actual-paid rows -> Y-band clustering)
+        // 6. Template A1: Multi-Order E-Commerce / Delivery Screenshots (2+ actual-paid rows -> Y-band clustering)
         val actualPaidRowHits = rows.mapIndexedNotNull { idx, row ->
             extractActualPaidFromRow(row)?.let { amt -> idx to amt }
         }
-        if (actualPaidRowHits.size >= 2) {
+        if (actualPaidRowHits.size >= 2 && !isPaperReceipt) {
             val drafts = actualPaidRowHits.mapIndexedNotNull { hitIdx, (rowIdx, amount) ->
                 val bandStartRow = if (hitIdx == 0) 0 else (actualPaidRowHits[hitIdx - 1].first + 1)
                 val bandRows = rows.subList(bandStartRow.coerceAtMost(rowIdx), (rowIdx + 1).coerceAtMost(rows.size))
@@ -272,15 +384,21 @@ object ReceiptOcrTextParser {
             }
         }
 
-        // 5. Template B: WeChat / Alipay Payment-Success or Bill Detail Page (Big Centered Hero Amount!)
+        // 7. Template A2 (NEW): WeChat / Alipay / Bank Bill List Screenshot (2+ rows with left merchant + right "-xx.xx" / "+xx.xx")
+        val billListDrafts = extractBillListDrafts(rows, fullText, kvMeta.accountHint, customRules, learnedRules)
+        if (billListDrafts.size >= 2) {
+            return ReceiptSpatialResult(billListDrafts, 0.92f, "2D 空间布局 · 账单流水列表(${billListDrafts.size}笔)")
+        }
+
+        // 8. Template B: WeChat / Alipay Payment-Success or Bill Detail Page (Big Centered Hero Amount!)
         val billMarkerCount = BILL_DETAIL_MARKERS.count { fullText.contains(it) }
-        val hasBillLayout = billMarkerCount >= 2 || (billMarkerCount >= 1 && kvMeta.accountHint.isNotBlank())
+        val hasBillLayout = !isPaperReceipt && (billMarkerCount >= 2 || (billMarkerCount >= 1 && kvMeta.accountHint.isNotBlank()))
         if (hasBillLayout) {
-            val heroCandidate = findVisualHeroAmount(cropped)
+            val heroCandidate = findVisualHeroAmount(stitchedLines)
             if (heroCandidate != null) {
                 val (heroLine, sign, amount) = heroCandidate
                 val aboveMerchant = kvMeta.merchant.ifBlank {
-                    findCenteredMerchantAbove(cropped, heroLine)
+                    findCenteredMerchantAbove(stitchedLines, heroLine)
                 }.ifBlank {
                     extractMerchantFromRows(rows, "")
                 }
@@ -304,9 +422,30 @@ object ReceiptOcrTextParser {
             }
         }
 
-        // 6. Template C: Single Explicit Actual-Paid Row (left anchor "实付款" paired with right "¥38.50")
-        if (actualPaidRowHits.size == 1) {
-            val (rowIdx, amount) = actualPaidRowHits.first()
+        // 9. Template C (NEW): Thermal Paper Receipt (handles tilted rows, next-line total, filters change & unit prices)
+        if (isPaperReceipt) {
+            val paperAmount = extractPaperReceiptTotal(rows)
+            if (paperAmount != null) {
+                val merchant = kvMeta.merchant.ifBlank { extractMerchantFromRows(rows.take(5), "") }
+                    .ifBlank { extractMerchantFromRows(rows, "") }
+                val draft = buildEnrichedDraft(
+                    amount = paperAmount,
+                    windowText = fullText,
+                    fullText = fullText,
+                    merchant = merchant,
+                    accountHintOverride = kvMeta.accountHint,
+                    timestampMillis = extractedTs,
+                    signHint = "-",
+                    customRules = customRules,
+                    learnedRules = learnedRules
+                )
+                return ReceiptSpatialResult(listOf(draft), 0.90f, "2D 空间布局 · 纸质小票模板")
+            }
+        }
+
+        // 10. Template D: Single Explicit Actual-Paid Row (left anchor "实付款" paired with right "¥38.50")
+        if (actualPaidRowHits.isNotEmpty()) {
+            val (rowIdx, amount) = actualPaidRowHits.last()
             val bandRows = rows.subList(0, (rowIdx + 1).coerceAtMost(rows.size))
             val merchant = kvMeta.merchant.ifBlank { extractMerchantFromRows(bandRows, "") }
             val draft = buildEnrichedDraft(
@@ -323,12 +462,12 @@ object ReceiptOcrTextParser {
             return ReceiptSpatialResult(listOf(draft), 0.94f, "2D 空间布局 · 实付锚点对齐")
         }
 
-        // 7. Template D: Visual prominence fallback (largest non-discount currency amount)
-        val visualFallback = findVisualHeroAmount(cropped)
+        // 11. Template E: Visual prominence fallback (honestly calibrated below 0.78 so Cloud Vision can rescue if enabled!)
+        val visualFallback = findVisualHeroAmount(stitchedLines)
         if (visualFallback != null) {
             val (heroLine, sign, amount) = visualFallback
             val merchant = kvMeta.merchant.ifBlank {
-                findCenteredMerchantAbove(cropped, heroLine)
+                findCenteredMerchantAbove(stitchedLines, heroLine)
             }.ifBlank {
                 extractMerchantFromRows(rows, "")
             }
@@ -343,22 +482,199 @@ object ReceiptOcrTextParser {
                 customRules = customRules,
                 learnedRules = learnedRules
             )
-            return ReceiptSpatialResult(listOf(draft), 0.86f, "2D 空间布局 · 字号权重识别")
+            val honestConf = if (sign.isNotBlank() || heroLine.text.contains("¥") || heroLine.text.contains("￥")) 0.72f else 0.64f
+            return ReceiptSpatialResult(listOf(draft), honestConf, "2D 空间布局 · 字号推测")
         }
 
-        // 8. Final pure-text fallback
+        // 12. Final pure-text fallback
         val (textDrafts, textConf) = extractFromOcrText(reconstructedText, captionHint, learnedRules, customRules)
-        return ReceiptSpatialResult(textDrafts, textConf, "2D 空间文本回退")
+        return ReceiptSpatialResult(textDrafts, textConf.coerceAtMost(0.70f), "2D 空间文本回退")
     }
 
-    private fun clusterIntoRows(lines: List<OcrSpatialLine>): List<SpatialRow> {
+    private fun normalizeOcrToken(raw: String): String {
+        var s = raw.trim()
+            .replace('：', ':')
+            .replace('－', '-')
+            .replace('＋', '+')
+        s = DECIMAL_SPACE_FIX_REGEX.replace(s, "$1.$2")
+        s = CURRENCY_SPACE_FIX_REGEX.replace(s, "$1$2$3")
+        return s.trim()
+    }
+
+    /**
+     * Pure-Kotlin split-font amount stitcher.
+     * Fixes the #1 real-world Chinese e-commerce/payment OCR failure where UI renders `¥`, integer `38`,
+     * and decimal `.50` in different font sizes, causing ML Kit to emit 2-3 separate bounding boxes.
+     */
+    internal fun mergeSplitAmountSpans(lines: List<OcrSpatialLine>): List<OcrSpatialLine> {
+        if (lines.size <= 1) return lines
+        // Sort by left-to-right within approximate baseline bands so a left currency symbol ("¥")
+        // is processed before a taller adjacent integer ("38"), even if "38" has a smaller centerY.
+        val sorted = lines.sortedWith(
+            compareBy<OcrSpatialLine> { (it.bottom / 28f).toInt() }.thenBy { it.left }
+        )
+        val result = mutableListOf<OcrSpatialLine>()
+        val consumed = BooleanArray(sorted.size)
+
+        for (i in sorted.indices) {
+            if (consumed[i]) continue
+            var cur = sorted[i]
+            consumed[i] = true
+
+            var mergedAny = true
+            while (mergedAny) {
+                mergedAny = false
+                val curText = cur.text.trim()
+                val looksLikeAmountPrefix = SPLIT_PREFIX_TOKEN_REGEX.matches(curText) ||
+                    SPLIT_INT_TOKEN_REGEX.matches(curText) ||
+                    HERO_AMOUNT_REGEX.matches(curText)
+                if (!looksLikeAmountPrefix) break
+
+                for (j in sorted.indices) {
+                    if (consumed[j]) continue
+                    val next = sorted[j]
+                    val maxH = max(cur.height, next.height)
+                    val verticalOverlap = min(cur.bottom, next.bottom) - max(cur.top, next.top)
+                    val baselineDelta = abs(cur.bottom - next.bottom)
+                    if (verticalOverlap < -maxH * 0.12f && baselineDelta > maxH * 0.45f) continue
+
+                    val nextText = next.text.trim()
+
+                    // Case 1: `next` sits immediately to the RIGHT of `cur`
+                    val gapRight = next.left - cur.right
+                    val rightAdjacent = gapRight >= -min(cur.width, next.width) * 0.25f && gapRight <= maxH * 1.45f
+                    val canMergeRight = rightAdjacent && when {
+                        SPLIT_PREFIX_TOKEN_REGEX.matches(curText) &&
+                            (SPLIT_INT_TOKEN_REGEX.matches(nextText) || HERO_AMOUNT_REGEX.matches(nextText)) -> true
+                        SPLIT_INT_TOKEN_REGEX.matches(curText) &&
+                            (nextText.startsWith(".") || curText.endsWith(".")) &&
+                            SPLIT_DEC_TOKEN_REGEX.matches(nextText) -> true
+                        SPLIT_INT_TOKEN_REGEX.matches(curText) && nextText == "元" -> true
+                        else -> false
+                    }
+                    if (canMergeRight) {
+                        val combined = normalizeOcrToken(curText + nextText)
+                        cur = OcrSpatialLine(
+                            text = combined,
+                            left = min(cur.left, next.left),
+                            top = min(cur.top, next.top),
+                            right = max(cur.right, next.right),
+                            bottom = max(cur.bottom, next.bottom),
+                            pageWidth = max(cur.pageWidth, next.pageWidth),
+                            pageHeight = max(cur.pageHeight, next.pageHeight)
+                        )
+                        consumed[j] = true
+                        mergedAny = true
+                        break
+                    }
+
+                    // Case 2: `next` is a currency/sign prefix sitting immediately to the LEFT of `cur`
+                    val gapLeft = cur.left - next.right
+                    val leftAdjacent = gapLeft >= -min(cur.width, next.width) * 0.25f && gapLeft <= maxH * 1.45f
+                    val canMergeLeft = leftAdjacent &&
+                        SPLIT_PREFIX_TOKEN_REGEX.matches(nextText) &&
+                        (SPLIT_INT_TOKEN_REGEX.matches(curText) || HERO_AMOUNT_REGEX.matches(curText))
+                    if (canMergeLeft) {
+                        val combined = normalizeOcrToken(nextText + curText)
+                        cur = OcrSpatialLine(
+                            text = combined,
+                            left = min(cur.left, next.left),
+                            top = min(cur.top, next.top),
+                            right = max(cur.right, next.right),
+                            bottom = max(cur.bottom, next.bottom),
+                            pageWidth = max(cur.pageWidth, next.pageWidth),
+                            pageHeight = max(cur.pageHeight, next.pageHeight)
+                        )
+                        consumed[j] = true
+                        mergedAny = true
+                        break
+                    }
+                }
+            }
+            result.add(cur)
+        }
+        return result
+    }
+
+    private fun extractBillListDrafts(
+        rows: List<SpatialRow>,
+        fullText: String,
+        defaultAccount: String,
+        customRules: List<CustomLocalRule>,
+        learnedRules: List<LearnedCorrectionRule>
+    ): List<ParsedTransactionDraft> {
+        val hits = mutableListOf<ParsedTransactionDraft>()
+        for (idx in rows.indices) {
+            val row = rows[idx]
+            if (row.lines.size < 2) continue
+            val rightLine = row.lines.last()
+            if (rightLine.pageWidth > 0f && rightLine.normCenterX < 0.58f) continue
+            val amtMatch = BILL_LIST_AMOUNT_REGEX.matchEntire(rightLine.text.trim()) ?: continue
+            val sign = amtMatch.groupValues[1]
+            val amt = amtMatch.groupValues[2].replace(",", "").toDoubleOrNull() ?: continue
+            if (amt <= 0.0 || amt > 500_000.0) continue
+
+            val leftText = row.lines.dropLast(1).joinToString(" ") { it.text.trim() }
+                .replace(TRAILING_ARROW_REGEX, "").trim()
+            if (!isValidMerchantCandidate(leftText)) continue
+
+            // Check optional date/time hint on the row right beneath this bill item
+            val nextRowText = rows.getOrNull(idx + 1)?.combinedText.orEmpty()
+            val rowTs = extractExplicitTimestamp("$leftText $nextRowText")
+
+            hits.add(
+                buildEnrichedDraft(
+                    amount = amt,
+                    windowText = "$leftText ${rightLine.text} $nextRowText",
+                    fullText = fullText,
+                    merchant = leftText.take(22),
+                    accountHintOverride = defaultAccount,
+                    timestampMillis = rowTs,
+                    signHint = sign,
+                    customRules = customRules,
+                    learnedRules = learnedRules
+                )
+            )
+        }
+        return hits
+    }
+
+    private fun extractPaperReceiptTotal(rows: List<SpatialRow>): Double? {
+        val hasChangeRow = rows.any { it.combinedText.contains("找零") }
+        // Scan bottom-up because thermal receipts put the grand total near the bottom (above change/footer)
+        for (idx in rows.indices.reversed()) {
+            val row = rows[idx]
+            val text = row.combinedText
+            if (text.contains("找零") || text.contains("抹零") || text.contains("单价")) continue
+            // If receipt lists cash tendered alongside 找零 (e.g. "现金实收 50.00" + "找零 19.50"),
+            // skip the tendered cash line so we lock onto the true 应收合计 / 合计 total!
+            if (hasChangeRow && (text.contains("现金") || text.contains("收现") || text.contains("付现"))) continue
+
+            extractActualPaidFromRow(row)?.let { return it }
+
+            // Handle next-line total on tilted/wrapped paper receipts: row[idx]="应收合计" -> row[idx+1]="¥30.50"
+            if (ACTUAL_PAID_ANCHOR_ONLY_REGEX.containsMatchIn(text) && idx + 1 < rows.size) {
+                val nextText = rows[idx + 1].combinedText
+                if (!DISCOUNT_OR_ORIG_NOISE_REGEX.containsMatchIn(nextText)) {
+                    val m = RIGHTMOST_AMOUNT_REGEX.findAll(
+                        nextText.replace(DATE_TIME_STRIP_REGEX, " ").replace(LONG_DIGIT_STRIP_REGEX, " ")
+                    ).lastOrNull()
+                    val v = m?.groupValues?.getOrNull(2)?.replace(",", "")?.toDoubleOrNull()
+                    if (v != null && v > 0.0 && v <= 500_000.0) return v
+                }
+            }
+        }
+        return null
+    }
+
+    private fun clusterIntoRows(lines: List<OcrSpatialLine>, toleranceFactor: Float = 0.68f): List<SpatialRow> {
         val sorted = lines.sortedWith(compareBy<OcrSpatialLine> { it.centerY }.thenBy { it.left })
         val buckets = mutableListOf<MutableList<OcrSpatialLine>>()
         for (line in sorted) {
             val matchBucket = buckets.lastOrNull { bucket ->
                 val refY = bucket.map { it.centerY }.average().toFloat()
                 val refH = bucket.maxOf { it.height }
-                val tolerance = max(min(refH, line.height) * 0.65f, line.pageHeight * 0.015f)
+                val tolerance = max(min(refH, line.height) * toleranceFactor, line.pageHeight * 0.015f)
                 abs(line.centerY - refY) <= tolerance
             }
             if (matchBucket != null) {

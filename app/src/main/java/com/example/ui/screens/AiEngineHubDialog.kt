@@ -77,6 +77,7 @@ import com.example.ai.ApilotAndroidBridge
 import com.example.ai.ApilotTransferProfile
 import com.example.ai.PendingApilotImport
 import com.example.ui.components.LumaAmbientBackdrop
+import com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassChip
@@ -137,6 +138,8 @@ fun AiEngineHubDialog(
     onToggleLocalGpu: (Boolean) -> Unit,
     onClearLocalModel: () -> Unit,
     onSetRuleFirstEnabled: (Boolean) -> Unit = {},
+    onSetReceiptCloudVisionFallback: (Boolean) -> Unit = {},
+    onSaveCustomApilotPackage: (String) -> Unit = {},
     onDeleteLearnedRule: (String) -> Unit = {},
     onClearAllLearnedRules: () -> Unit = {}
 ) {
@@ -153,6 +156,7 @@ fun AiEngineHubDialog(
     var showApilotExportDialog by remember { mutableStateOf(false) }
     var showApilotJsonDialog by remember { mutableStateOf(false) }
     var apilotMissingReason by remember { mutableStateOf<String?>(null) }
+    var lastApilotActionRetry by remember { mutableStateOf<((String) -> Unit)?>(null) }
 
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -186,29 +190,77 @@ fun AiEngineHubDialog(
     }
 
     fun launchDirectApilotAction(
-        actions: List<String>,
-        buildIntent: (String) -> Intent,
+        baseActions: List<String>,
+        actionSuffix: String,
+        deepLinkHost: String,
+        targetPkgOverride: String = state.prefs.apilotCustomPackageName,
+        buildIntent: (action: String, targetPkg: String) -> Intent,
+        deepLinkContentUri: Uri? = null,
         launchWithResult: ((Intent) -> Unit)? = null,
         missingMessage: String
     ) {
+        val customPkg = targetPkgOverride.trim()
+        val actions = ApilotAndroidBridge.resolveActionCandidates(baseActions, actionSuffix, customPkg)
+        val installedDetected = ApilotAndroidBridge.detectInstalledApilotPackages(context, customPkg)
+        val candidatePackages = buildList {
+            if (customPkg.isNotBlank()) add(customPkg)
+            addAll(installedDetected)
+            add("") // Unscoped implicit fallback last
+        }.distinct()
+
         var launched = false
-        for (action in actions) {
-            try {
-                val intent = buildIntent(action)
-                if (launchWithResult != null) {
-                    launchWithResult(intent)
-                } else {
-                    context.startActivity(intent)
+        outer@ for (pkg in candidatePackages) {
+            for (action in actions) {
+                try {
+                    val intent = buildIntent(action, pkg)
+                    if (launchWithResult != null) {
+                        launchWithResult(intent)
+                    } else {
+                        context.startActivity(intent)
+                    }
+                    launched = true
+                    break@outer
+                } catch (_: ActivityNotFoundException) {
+                } catch (_: SecurityException) {
                 }
-                launched = true
-                break
-            } catch (_: ActivityNotFoundException) {
-                // Continue trying standard Apilot V2 action candidates without brittle resolveActivity pre-checks
-            } catch (_: SecurityException) {
-                // Skip unexported / permission-restricted candidate
+            }
+        }
+        // Fallback: try apilot:// DeepLink scheme
+        if (!launched) {
+            for (pkg in candidatePackages) {
+                try {
+                    val dlIntent = ApilotAndroidBridge.buildApilotDeepLinkIntent(
+                        context = context,
+                        hostAction = deepLinkHost,
+                        customPackageName = pkg,
+                        contentUri = deepLinkContentUri
+                    )
+                    if (launchWithResult != null) {
+                        launchWithResult(dlIntent)
+                    } else {
+                        context.startActivity(dlIntent)
+                    }
+                    launched = true
+                    break
+                } catch (_: ActivityNotFoundException) {
+                } catch (_: SecurityException) {
+                }
             }
         }
         if (!launched) {
+            lastApilotActionRetry = { retryPkg ->
+                onSaveCustomApilotPackage(retryPkg)
+                launchDirectApilotAction(
+                    baseActions = baseActions,
+                    actionSuffix = actionSuffix,
+                    deepLinkHost = deepLinkHost,
+                    targetPkgOverride = retryPkg,
+                    buildIntent = buildIntent,
+                    deepLinkContentUri = deepLinkContentUri,
+                    launchWithResult = launchWithResult,
+                    missingMessage = missingMessage
+                )
+            }
             apilotMissingReason = missingMessage
         }
     }
@@ -233,6 +285,7 @@ fun AiEngineHubDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        LumaEdgeToEdgeDialogWindowEffect()
         BackHandler(onBack = onDismiss)
         LumaAmbientBackdrop {
             Column(
@@ -323,10 +376,16 @@ fun AiEngineHubDialog(
                             item {
                                 ApilotBridgeHubCard(
                                     customProviderCount = customCloudCount,
+                                    customApilotPackage = state.prefs.apilotCustomPackageName,
+                                    onSaveCustomApilotPackage = onSaveCustomApilotPackage,
                                     onPickFromApilot = {
                                         launchDirectApilotAction(
-                                            actions = ApilotAndroidBridge.PICK_ACTION_CANDIDATES,
-                                            buildIntent = { action -> ApilotAndroidBridge.buildPickFromApilotIntent(context, action) },
+                                            baseActions = ApilotAndroidBridge.PICK_ACTION_CANDIDATES,
+                                            actionSuffix = "PICK_API_CONFIG",
+                                            deepLinkHost = "pick-api-config",
+                                            buildIntent = { action, pkg ->
+                                                ApilotAndroidBridge.buildPickFromApilotIntent(context, action, pkg)
+                                            },
                                             launchWithResult = { apilotPickLauncher.launch(it) },
                                             missingMessage = "无法唤起本机 Apilot 授权选择页（PICK_API_CONFIG）"
                                         )
@@ -340,8 +399,12 @@ fun AiEngineHubDialog(
                                     },
                                     onGrantApilotGateway = {
                                         launchDirectApilotAction(
-                                            actions = ApilotAndroidBridge.GATEWAY_ACTION_CANDIDATES,
-                                            buildIntent = { action -> ApilotAndroidBridge.buildGrantGatewayIntent(context, action) },
+                                            baseActions = ApilotAndroidBridge.GATEWAY_ACTION_CANDIDATES,
+                                            actionSuffix = "GRANT_GATEWAY",
+                                            deepLinkHost = "grant-gateway",
+                                            buildIntent = { action, pkg ->
+                                                ApilotAndroidBridge.buildGrantGatewayIntent(context, action, pkg)
+                                            },
                                             launchWithResult = { apilotGatewayLauncher.launch(it) },
                                             missingMessage = "无法唤起本机 Apilot 本地网关授权页（GRANT_GATEWAY）"
                                         )
@@ -698,8 +761,46 @@ fun AiEngineHubDialog(
                             }
 
                             item {
+                                val visionProviders = cloudProfiles.filter { it.hasAnyVisionModel }
+                                LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Text(
+                                                text = "小票低置信度自动走云端视觉",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = luma.textPrimary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = if (visionProviders.isNotEmpty()) {
+                                                    "离线 2D OCR 识别把握不足（<78%）或未检出金额时，自动交由「${visionProviders.first().name}」精析；关闭则严格 100% 纯离线。"
+                                                } else {
+                                                    "开启后，离线 OCR 把握不足时会自动升级至云端视觉模型（当前尚未配置支持识图的云端服务商，可在「云端 API」页添加）。"
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = luma.textSecondary
+                                            )
+                                        }
+                                        Spacer(Modifier.width(10.dp))
+                                        Switch(
+                                            checked = state.prefs.receiptCloudVisionFallbackEnabled,
+                                            onCheckedChange = onSetReceiptCloudVisionFallback,
+                                            modifier = Modifier.testTag("receipt_cloud_vision_fallback_switch")
+                                        )
+                                    }
+                                }
+                            }
+
+                            item {
                                 Text(
-                                    text = "精细场景路由：可为每个场景精确指定某个云端模型、内置 ML Kit 极速 OCR，或某个已下载的端侧离线模型。",
+                                    text = "精细场景路由：可为每个场景精确指定某个云端 API 模型、内置极速离线 OCR，或实验性端侧模型。若已指定云端识图模型，将优先直连云端不被本地截胡。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = luma.textSecondary,
                                     modifier = Modifier
@@ -732,7 +833,7 @@ fun AiEngineHubDialog(
                                     // 1. Built-in 100ms ML Kit Offline OCR (Receipt OCR scenario)
                                     if (scenario == AiScenario.RECEIPT_OCR) {
                                         Spacer(Modifier.height(10.dp))
-                                        Text("内置极速离线识图（推荐 · 0.1秒）", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen)
+                                        Text("内置极速离线识图（推荐 · 0.1秒 + 可选云端视觉兜底）", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen)
                                         Spacer(Modifier.height(6.dp))
                                         FlowRow(
                                             modifier = Modifier.fillMaxWidth(),
@@ -740,7 +841,7 @@ fun AiEngineHubDialog(
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             LumaGlassChip(
-                                                text = "ML Kit 极速离线 OCR (0.1s)",
+                                                text = "2D 增强离线 OCR (0.1s)",
                                                 selected = activeId == ApiProfile.MLKIT_OFFLINE_OCR_ID,
                                                 accentColor = luma.incomeGreen,
                                                 onClick = { onSetScenarioRoute(scenario, ApiProfile.MLKIT_OFFLINE_OCR_ID) },
@@ -749,11 +850,36 @@ fun AiEngineHubDialog(
                                         }
                                     }
 
-                                    // 2. Cloud API Specific Models (Provider -> Multi-Model Granular Routing!)
-                                    if (cloudOptions.isNotEmpty()) {
-                                        Spacer(Modifier.height(10.dp))
-                                        Text("云端模型（同一服务商可按具体模型细分指定）", style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
-                                        Spacer(Modifier.height(6.dp))
+                                    // 2. Cloud API Specific Models (ALWAYS visible — shows add shortcut when empty!)
+                                    Spacer(Modifier.height(10.dp))
+                                    Text(
+                                        text = "云端 API 模型（同一服务商可按具体模型细分指定）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.textTertiary
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    if (cloudOptions.isEmpty()) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(luma.champagne.copy(alpha = 0.10f))
+                                                .border(0.7.dp, luma.champagne.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+                                                .clickable { activeSectionTab = 0 }
+                                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                                                .testTag("route_empty_add_cloud_${scenario.name}"),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "尚未添加自定义云端 API，点此前往配置或从 Apilot 导入 →",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = luma.champagne,
+                                                fontWeight = FontWeight.Medium,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    } else {
                                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                             val builtInCloud = cloudOptions.filter { it.isBuiltIn }
                                             if (builtInCloud.isNotEmpty()) {
@@ -773,7 +899,9 @@ fun AiEngineHubDialog(
                                                 }
                                             }
                                             cloudOptions.filter { !it.isBuiltIn }.forEach { provider ->
-                                                val models = provider.effectiveModels
+                                                val models = provider.effectiveModels.ifEmpty {
+                                                    listOf(provider.modelName.ifBlank { "default-model" })
+                                                }
                                                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                                     Text(
                                                         text = "${provider.name}（${models.size} 个模型）",
@@ -879,16 +1007,20 @@ fun AiEngineHubDialog(
                 } else {
                     val uri = ApilotAndroidBridge.createOneTimeTransferUri(context, json)
                     launchDirectApilotAction(
-                        actions = ApilotAndroidBridge.IMPORT_ACTION_CANDIDATES,
-                        buildIntent = { action ->
+                        baseActions = ApilotAndroidBridge.IMPORT_ACTION_CANDIDATES,
+                        actionSuffix = "IMPORT_API_CONFIGS",
+                        deepLinkHost = "import-api-configs",
+                        buildIntent = { action, pkg ->
                             ApilotAndroidBridge.buildPushToApilotIntent(
                                 context = context,
                                 action = action,
                                 contentUri = uri,
                                 profileCount = selectedIds.size,
-                                includeApiKeys = includeApiKeys
+                                includeApiKeys = includeApiKeys,
+                                targetPackage = pkg
                             )
                         },
+                        deepLinkContentUri = uri,
                         launchWithResult = null,
                         missingMessage = "无法唤起本机 Apilot 接收页面（IMPORT_API_CONFIGS）"
                     )
@@ -936,6 +1068,10 @@ fun AiEngineHubDialog(
     if (apilotMissingReason != null) {
         ApilotInstallFallbackDialog(
             reasonMessage = apilotMissingReason.orEmpty(),
+            customApilotPackage = state.prefs.apilotCustomPackageName,
+            onSaveCustomApilotPackageAndRetry = { retryPkg ->
+                lastApilotActionRetry?.invoke(retryPkg)
+            },
             onDismiss = { apilotMissingReason = null },
             onOpenJsonFallback = { showApilotJsonDialog = true }
         )

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +56,7 @@ import com.example.data.QuickTemplateEntity
 import com.example.firebase.CloudLiveStatus
 import com.example.firebase.isFirebaseConfigured
 import com.example.ui.components.LumaAmbientBackdrop
+import com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassDialog
@@ -98,16 +100,21 @@ fun LedgerPreferencesDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        LumaEdgeToEdgeDialogWindowEffect()
         BackHandler(onBack = onDismiss)
         LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding(),
-                contentPadding = PaddingValues(16.dp),
+                    .navigationBarsPadding()
+                    .imePadding(),
+                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 52.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {

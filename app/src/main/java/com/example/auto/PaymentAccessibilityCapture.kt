@@ -131,6 +131,49 @@ object PaymentScreenNodeParser {
 
     fun isAllowlistedPackage(packageName: String): Boolean = packageName in ALLOWED_PACKAGES
 
+    /**
+     * Pure-Kotlin user-triggered fallback screen parser (used when auto-accounting missed a payment
+     * and the user explicitly summons the capture gesture in ANY foreground app).
+     *
+     * Still strictly rejects password & OTP entry screens, then leverages the upgraded 2D Spatial Layout
+     * OCR parser (`ReceiptOcrTextParser`) on exact screen bounding boxes of accessibility nodes.
+     */
+    fun parseUserTriggeredScreen(
+        packageName: String,
+        spatialLines: List<com.example.ai.OcrSpatialLine>,
+        customRules: List<CustomLocalRule> = emptyList(),
+        learnedRules: List<LearnedCorrectionRule> = emptyList()
+    ): Pair<ParsedNotificationRecord, Float>? {
+        if (spatialLines.isEmpty()) return null
+        val joined = spatialLines.joinToString(" ") { it.text.trim() }
+        // Hard privacy guard even on manual trigger: never capture password/OTP input sheets
+        val strictPrivacyWords = listOf("输入支付密码", "请输入支付密码", "验证码", "动态口令", "短信校验码")
+        if (strictPrivacyWords.any { joined.contains(it) }) return null
+
+        val spatialResult = ReceiptOcrTextParser.extractFromSpatialLines(
+            spatialLines = spatialLines,
+            captionHint = sourceAppLabel(packageName),
+            customRules = customRules,
+            learnedRules = learnedRules
+        )
+        val topDraft = spatialResult.drafts.firstOrNull() ?: return null
+        if (topDraft.amount <= 0.0 || topDraft.amount > 500_000.0) return null
+
+        val sourceLabel = sourceAppLabel(packageName).ifBlank { "当前页面" }
+        val account = topDraft.accountHint.ifBlank { defaultAccountForPackage(packageName) }
+        val record = ParsedNotificationRecord(
+            sourceApp = "$sourceLabel·手势补记",
+            accountHint = account,
+            merchant = topDraft.note.ifBlank { "${sourceLabel}消费" },
+            amount = topDraft.amount,
+            type = topDraft.type,
+            categoryId = topDraft.categoryId,
+            rawText = joined.take(180),
+            tags = topDraft.tags
+        )
+        return record to spatialResult.confidence
+    }
+
     fun parsePaymentScreen(
         packageName: String,
         nodeTexts: List<String>,
@@ -304,7 +347,7 @@ object PaymentScreenNodeParser {
         return ""
     }
 
-    private fun sourceAppLabel(pkg: String): String = when (pkg) {
+    internal fun sourceAppLabel(pkg: String): String = when (pkg) {
         "com.tencent.mm" -> "微信"
         "com.eg.android.AlipayGphone" -> "支付宝"
         "com.unionpay" -> "云闪付"
@@ -314,10 +357,10 @@ object PaymentScreenNodeParser {
         "com.xunmeng.pinduoduo" -> "拼多多"
         "com.jingdong.app.mall" -> "京东"
         "com.sdu.didi.psnger" -> "滴滴"
-        else -> "支付应用"
+        else -> "当前应用"
     }
 
-    private fun defaultAccountForPackage(pkg: String): String = when (pkg) {
+    internal fun defaultAccountForPackage(pkg: String): String = when (pkg) {
         "com.tencent.mm" -> "微信"
         "com.eg.android.AlipayGphone" -> "支付宝"
         "com.unionpay" -> "储蓄卡"
@@ -326,30 +369,71 @@ object PaymentScreenNodeParser {
 }
 
 /**
- * Optional, opt-in lightweight Android Accessibility Service for direct zero-screenshot capture
- * of WeChat / Alipay / UnionPay / Meituan / E-commerce payment completion screens.
- *
- * Privacy & performance guarantees:
- * - Strict allowlist of 10 payment/commerce packages (configured both in XML and code).
- * - Explicitly skips all password fields (`isPassword == true`) and chat/OTP screens.
- * - Debounced 380ms traversal capped at 120 nodes / depth 14 (<2ms CPU).
- * - 100% local processing, zero network transmission, deduplicated against PaymentNotificationListenerService.
+ * Optional, opt-in lightweight Android Accessibility Service providing:
+ * 1. Passive payment-completion page capture (strictly allowlisted to 10 payment/commerce apps).
+ * 2. Cross-app ball-free Invisible Edge Gesture Strip (auto-hidden in games/videos & LumaLedger).
+ * 3. User-triggered 2-stage fallback capture (5ms spatial accessibility tree -> Android 11+ in-memory
+ *    silent screenshot OCR) with selectable floating quick-confirm card or silent booking with Undo.
  */
 class PaymentAccessibilityService : AccessibilityService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pendingCaptureJob: Job? = null
+    private var prefsObserverJob: Job? = null
+    private var edgeOverlayManager: CrossAppEdgeOverlayManager? = null
+
+    @Volatile
+    private var latestForegroundPackage: String = ""
+
+    @Volatile
+    private var latestGestureConfig: CustomGestureConfig = CustomGestureConfig()
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        activeInstanceRef = java.lang.ref.WeakReference(this)
         NotificationCaptureDiagnostics.setAccessibilityBound(true)
         Log.i(TAG, "PaymentAccessibilityService connected")
+
+        val overlay = CrossAppEdgeOverlayManager(
+            context = this,
+            onSwipeOpenPad = { launchCrossAppGesturePad() },
+            onLongPressCapture = { triggerManualFallbackCapture() }
+        )
+        edgeOverlayManager = overlay
+
+        // Live-observe user preferences so edge strip side/height/shield changes apply immediately
+        val store = LocalSecureStore(applicationContext)
+        prefsObserverJob?.cancel()
+        prefsObserverJob = serviceScope.launch {
+            var isFirst = true
+            store.preferencesFlow.collect { prefs ->
+                val prev = latestGestureConfig
+                latestGestureConfig = prefs.gestureConfig
+                val movedEdge = !isFirst && (
+                    prev.edgeSide != prefs.gestureConfig.edgeSide ||
+                        prev.edgeVerticalFraction != prefs.gestureConfig.edgeVerticalFraction ||
+                        prev.edgeHeightDp != prefs.gestureConfig.edgeHeightDp
+                    )
+                isFirst = false
+                overlay.updateConfig(prefs.gestureConfig, showBriefCalibrationPulse = movedEdge)
+                updateEdgeVisibilityForPackage(latestForegroundPackage)
+            }
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
-        if (!PaymentScreenNodeParser.isAllowlistedPackage(pkg)) return
         val type = event.eventType
+
+        // Track foreground app changes for Game/Video Shield & hiding edge strip inside LumaLedger
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "android" && pkg != "com.android.systemui") {
+            latestForegroundPackage = pkg
+            updateEdgeVisibilityForPackage(pkg)
+        }
+
+        // Passive auto-capture stays STRICTLY scoped to the 10 allowlisted payment apps!
+        if (!PaymentScreenNodeParser.isAllowlistedPackage(pkg)) return
         if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) return
@@ -370,8 +454,272 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (activeInstanceRef?.get() === this) {
+            activeInstanceRef = null
+        }
+        edgeOverlayManager?.destroy()
+        edgeOverlayManager = null
+        prefsObserverJob?.cancel()
         NotificationCaptureDiagnostics.setAccessibilityBound(false)
         serviceScope.cancel()
+    }
+
+    private fun updateEdgeVisibilityForPackage(pkg: String) {
+        val shouldHide = pkg == applicationContext.packageName ||
+            GestureAppShield.isPackageBlocked(pkg, latestGestureConfig)
+        edgeOverlayManager?.setTemporarilyHidden(shouldHide)
+    }
+
+    private fun launchCrossAppGesturePad() {
+        val intent = android.content.Intent(this, GestureOverlayActivity::class.java).apply {
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(GestureOverlayActivity.EXTRA_SOURCE_PACKAGE, latestForegroundPackage)
+        }
+        runCatching { startActivity(intent) }
+    }
+
+    /**
+     * Two-stage user-triggered fallback capture:
+     * Stage 1 (~5ms): Walk active window accessibility tree with screen 2D bounds -> 2D spatial layout parser.
+     * Stage 2 (~150ms, Android 11+): If Stage 1 misses or has low confidence (Mini-Program / WebView / Canvas),
+     *         call `AccessibilityService.takeScreenshot()` in memory (zero gallery writes!) -> enhanced 2D OCR.
+     */
+    fun triggerManualFallbackCapture(delayMs: Long = 0L) {
+        serviceScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            try {
+                val store = LocalSecureStore(applicationContext)
+                val prefs = store.getPreferencesOnce()
+                val fgPkg = latestForegroundPackage.ifBlank {
+                    runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull().orEmpty()
+                }
+
+                // Stage 1: Spatial accessibility node tree (5ms, zero screenshot!)
+                val spatialNodes = collectSpatialNodesSafely()
+                val stage1 = PaymentScreenNodeParser.parseUserTriggeredScreen(
+                    packageName = fgPkg,
+                    spatialLines = spatialNodes,
+                    customRules = prefs.customRules,
+                    learnedRules = prefs.learnedRules
+                )
+
+                var bestRecord: ParsedNotificationRecord? = stage1?.first
+                var bestConfidence: Float = stage1?.second ?: 0f
+                var stageLabel = "控件树直读"
+
+                // Stage 2: Android 11+ in-memory silent screenshot OCR fallback when tree missed (WebView/MiniProgram/Canvas)
+                if ((bestRecord == null || bestConfidence < 0.78f) &&
+                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+                ) {
+                    edgeOverlayManager?.setTemporarilyHidden(true)
+                    delay(70L)
+                    val bmp = captureScreenBitmapApi30()
+                    updateEdgeVisibilityForPackage(fgPkg)
+
+                    if (bmp != null) {
+                        try {
+                            val ocr = com.example.ai.OnDeviceReceiptOcrEngine.recognizeAndExtract(
+                                bitmap = bmp,
+                                captionHint = PaymentScreenNodeParser.sourceAppLabel(fgPkg),
+                                learnedRules = prefs.learnedRules,
+                                customRules = prefs.customRules
+                            )
+                            val topDraft = ocr.drafts.firstOrNull()
+                            if (topDraft != null && topDraft.amount > 0.0 && (bestRecord == null || ocr.confidence > bestConfidence)) {
+                                val srcName = PaymentScreenNodeParser.sourceAppLabel(fgPkg)
+                                bestRecord = ParsedNotificationRecord(
+                                    sourceApp = "$srcName·截屏补记",
+                                    accountHint = topDraft.accountHint.ifBlank { PaymentScreenNodeParser.defaultAccountForPackage(fgPkg) },
+                                    merchant = topDraft.note.ifBlank { "${srcName}消费" },
+                                    amount = topDraft.amount,
+                                    type = topDraft.type,
+                                    categoryId = topDraft.categoryId,
+                                    rawText = ocr.rawOcrText.take(180),
+                                    tags = topDraft.tags
+                                )
+                                bestConfidence = ocr.confidence
+                                stageLabel = "静默截屏 OCR"
+                            }
+                        } finally {
+                            runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                        }
+                    }
+                }
+
+                val matched = bestRecord
+                if (matched == null) {
+                    showBriefToast("当前页面未检测到明确实付金额，可手动打开光羽记一笔")
+                    NotificationCaptureDiagnostics.record(
+                        pkg = "$fgPkg(手势补记)",
+                        snippet = "未识别到实付金额",
+                        outcome = "两阶段扫描未命中",
+                        matched = false
+                    )
+                    return@launch
+                }
+
+                // Shared 20s cross-channel deduplication guard
+                val now = System.currentTimeMillis()
+                if (!AutoCaptureDeduplicator.tryAccept(matched.type, matched.amount, now)) {
+                    showBriefToast("20 秒内已记过 ¥${String.format(Locale.US, "%.2f", matched.amount)}，已自动防重复")
+                    return@launch
+                }
+
+                val mode = prefs.gestureConfig.captureResultMode
+                if (mode == GestureCaptureResultMode.SILENT_WITH_UNDO && bestConfidence >= 0.80f) {
+                    bookCapturedRecord(matched, matched.categoryId, stageLabel, silentWithUndo = true)
+                } else {
+                    edgeOverlayManager?.showFloatingConfirmCard(
+                        record = matched,
+                        stageLabel = stageLabel,
+                        darkTheme = prefs.darkMode,
+                        onConfirm = { chosenCatId ->
+                            serviceScope.launch {
+                                bookCapturedRecord(matched, chosenCatId, stageLabel, silentWithUndo = false)
+                            }
+                        },
+                        onDismiss = {}
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Manual fallback capture failed", e)
+                showBriefToast("补记识别失败，请重试或手动记一笔")
+            }
+        }
+    }
+
+    private suspend fun bookCapturedRecord(
+        parsed: ParsedNotificationRecord,
+        categoryId: String,
+        stageLabel: String,
+        silentWithUndo: Boolean
+    ) {
+        val store = LocalSecureStore(applicationContext)
+        val db = AppDatabase.getInstance(applicationContext)
+        val repo = FinanceRepository(db, store)
+        repo.ensureSeedData()
+        val entity = PendingAutoRecordEntity(
+            sourceApp = parsed.sourceApp,
+            accountHint = parsed.accountHint,
+            merchant = parsed.merchant,
+            amount = parsed.amount,
+            type = parsed.type,
+            categoryId = categoryId,
+            rawText = parsed.rawText,
+            createdAt = System.currentTimeMillis()
+        )
+        val txId = repo.bookAutoRecordDirectly(entity)
+        if (silentWithUndo) {
+            NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
+        }
+        val sign = if (parsed.type == "INCOME") "+" else "-"
+        showBriefToast("光羽已入账：$sign¥${String.format(Locale.US, "%.2f", parsed.amount)} · ${parsed.merchant}")
+        NotificationCaptureDiagnostics.record(
+            pkg = "手势补记($stageLabel)",
+            snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
+            outcome = if (silentWithUndo) "静默入账(可撤回)" else "悬浮确认卡入账",
+            matched = true
+        )
+    }
+
+    private fun showBriefToast(message: String) {
+        mainHandler.post {
+            runCatching {
+                android.widget.Toast.makeText(applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.R)
+    private suspend fun captureScreenBitmapApi30(): android.graphics.Bitmap? =
+        kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+            runCatching {
+                takeScreenshot(
+                    android.view.Display.DEFAULT_DISPLAY,
+                    mainExecutor,
+                    object : TakeScreenshotCallback {
+                        override fun onSuccess(screenshot: ScreenshotResult) {
+                            val bmp = runCatching {
+                                val hw = android.graphics.Bitmap.wrapHardwareBuffer(
+                                    screenshot.hardwareBuffer,
+                                    screenshot.colorSpace
+                                )
+                                val sw = hw?.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+                                runCatching { hw?.recycle() }
+                                runCatching { screenshot.hardwareBuffer.close() }
+                                sw
+                            }.getOrNull()
+                            if (cont.isActive) cont.resumeWith(Result.success(bmp))
+                        }
+
+                        override fun onFailure(errorCode: Int) {
+                            Log.w(TAG, "takeScreenshot failed with errorCode=$errorCode")
+                            if (cont.isActive) cont.resumeWith(Result.success(null))
+                        }
+                    }
+                )
+            }.onFailure {
+                if (cont.isActive) cont.resumeWith(Result.success(null))
+            }
+        }
+
+    private fun collectSpatialNodesSafely(): List<com.example.ai.OcrSpatialLine> {
+        val root = runCatching { rootInActiveWindow }.getOrNull() ?: return emptyList()
+        val dm = resources.displayMetrics
+        val pageW = dm.widthPixels.toFloat().coerceAtLeast(1f)
+        val pageH = dm.heightPixels.toFloat().coerceAtLeast(1f)
+        val result = ArrayList<com.example.ai.OcrSpatialLine>(64)
+        val rect = android.graphics.Rect()
+        try {
+            traverseSpatialNodes(root, depth = 0, pageW = pageW, pageH = pageH, scratchRect = rect, out = result)
+        } finally {
+            runCatching { root.recycle() }
+        }
+        return result
+    }
+
+    private fun traverseSpatialNodes(
+        node: AccessibilityNodeInfo,
+        depth: Int,
+        pageW: Float,
+        pageH: Float,
+        scratchRect: android.graphics.Rect,
+        out: MutableList<com.example.ai.OcrSpatialLine>
+    ) {
+        if (depth > MAX_TREE_DEPTH || out.size >= MAX_CAPTURED_NODES) return
+        if (node.isPassword) return
+
+        val label = node.text?.toString()?.trim()?.takeIf { it.isNotBlank() && it.length <= 64 }
+            ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotBlank() && it.length <= 48 }
+        if (label != null) {
+            node.getBoundsInScreen(scratchRect)
+            if (scratchRect.width() > 4 && scratchRect.height() > 4 &&
+                scratchRect.bottom > 0 && scratchRect.top < pageH.toInt()
+            ) {
+                out.add(
+                    com.example.ai.OcrSpatialLine(
+                        text = label,
+                        left = scratchRect.left.toFloat().coerceAtLeast(0f),
+                        top = scratchRect.top.toFloat().coerceAtLeast(0f),
+                        right = scratchRect.right.toFloat().coerceAtMost(pageW),
+                        bottom = scratchRect.bottom.toFloat().coerceAtMost(pageH),
+                        pageWidth = pageW,
+                        pageHeight = pageH
+                    )
+                )
+            }
+        }
+
+        val count = node.childCount
+        for (i in 0 until count) {
+            if (out.size >= MAX_CAPTURED_NODES) break
+            val child = runCatching { node.getChild(i) }.getOrNull() ?: continue
+            try {
+                traverseSpatialNodes(child, depth + 1, pageW, pageH, scratchRect, out)
+            } finally {
+                runCatching { child.recycle() }
+            }
+        }
     }
 
     private fun collectVisibleTextsSafely(): List<String> {
@@ -486,6 +834,15 @@ class PaymentAccessibilityService : AccessibilityService() {
         private const val TAG = "PaymentA11yService"
         private const val DEBOUNCE_MS = 380L
         private const val MAX_TREE_DEPTH = 14
-        private const val MAX_CAPTURED_NODES = 120
+        private const val MAX_CAPTURED_NODES = 140
+
+        @Volatile
+        private var activeInstanceRef: java.lang.ref.WeakReference<PaymentAccessibilityService>? = null
+
+        fun requestFallbackCaptureFromExternal(delayMs: Long = 260L): Boolean {
+            val svc = activeInstanceRef?.get() ?: return false
+            svc.triggerManualFallbackCapture(delayMs = delayMs)
+            return true
+        }
     }
 }

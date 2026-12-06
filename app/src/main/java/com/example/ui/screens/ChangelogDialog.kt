@@ -27,6 +27,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.ui.components.LumaAmbientBackdrop
+import com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
@@ -48,6 +49,19 @@ fun ChangelogDialog(
 ) {
     val luma = LocalLumaColors.current
     val releases = listOf(
+        ReleaseNoteEntry(
+            version = "v2.7.0",
+            buildLabel = "Build 9 · 无悬浮球跨应用热区补记、小票五层预处理与全界面防遮挡版",
+            date = "2026-12",
+            headline = "彻底解决 Apilot 导入未检测到、场景路由云端 API 不可选与云端视觉开关、长截图与热敏小票识别率、无悬浮球跨应用侧边隐形热区补记，以及全应用底部 UI 遮挡五大真机痛点",
+            highlights = listOf(
+                "Apilot 跨应用精准探测与手动包名直连：补齐 Android 11+ Manifest <queries> 协议与 9 个包名候选、支持 apilot:// DeepLink 回退，并在弹窗内提供手动指定包名与一键重试。",
+                "场景路由云端 API 常驻可选 + 云端视觉开关：修复显式云端视觉路由被离线 OCR 劫持的问题，在场景路由与极速识图页均提供「低置信度自动升级云端视觉」开关，并支持查看离线 OCR 识别原文。",
+                "小票与长截图 5 层图像预处理 + 6 模板深度引擎：自动分辨率归一、暗黑模式反色、热敏纸拉伸增强、长截图重叠切片与接缝去重，新增微信/支付宝账单列表多行模板、热敏纸歪斜/跨行总计模板与裂字金额拼接，置信度诚实分级。",
+                "无悬浮球「跨应用侧边隐形热区」+ 二阶段手势补记当前页：基于无障碍覆盖层在任意 App 生效（无需悬浮窗权限、彻底无悬浮球），向内轻滑唤起画板、长按热区或画「C」即可先 5ms 读控件树再无缝回退内存截屏识图，支持用户自选「轻量悬浮确认卡」或「极速静默入账 + 撤回通知」。",
+                "全应用 Edge-to-Edge 底部防遮挡系统修复：统一修复五大主页、AI 顾问底部输入栏及全部全屏/磨砂弹窗在不同导航栏与键盘状态下的底部遮挡问题。"
+            )
+        ),
         ReleaseNoteEntry(
             version = "v2.6.0",
             buildLabel = "Build 8 · 极速非 LLM 轻引擎、2D 空间布局 OCR 与无障碍直读版",
@@ -153,15 +167,19 @@ fun ChangelogDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        LumaEdgeToEdgeDialogWindowEffect()
         LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 52.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 item {

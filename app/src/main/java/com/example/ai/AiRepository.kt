@@ -672,6 +672,23 @@ class LumaAiRepository(
         )
     }
 
+    private fun resolveBestFallbackCloudVisionProfile(prefs: UserPreferencesState): ApiProfile? {
+        // 1. Prefer custom cloud provider with explicit/inferred vision model
+        for (provider in prefs.apiProfiles) {
+            if (!provider.isBuiltIn && provider.engineType == AiEngineType.CUSTOM_CLOUD_API) {
+                val visionModel = provider.effectiveModels.firstOrNull { provider.modelSupportsVision(it) }
+                if (visionModel != null) {
+                    return provider.copy(modelName = visionModel, supportsVision = true)
+                }
+            }
+        }
+        // 2. Fallback to built-in Firebase Gemini only if Firebase is initialized
+        if (isFirebaseInitialized()) {
+            return prefs.apiProfiles.firstOrNull { it.engineType == AiEngineType.BUILTIN_GEMINI }
+        }
+        return null
+    }
+
     override suspend fun parseReceiptImage(
         bitmap: Bitmap,
         captionHint: String,
@@ -680,9 +697,9 @@ class LumaAiRepository(
     ): AiParseResult {
         val startMs = System.currentTimeMillis()
         val learnedRules = prefs.learnedRules
-        val route = resolveRoute(AiScenario.RECEIPT_OCR, prefs)
+        val initialRoute = resolveRoute(AiScenario.RECEIPT_OCR, prefs)
 
-        // Stage 1: Built-in Offline 2D Spatial Layout OCR (ML Kit Chinese bundled, ~120ms, ~15MB RAM, zero GMS download!)
+        // Stage 1: Built-in Enhanced Offline 2D Spatial Layout OCR (preprocessed + tiled + span-stitched)
         val ocrResult = runCatching {
             OnDeviceReceiptOcrEngine.recognizeAndExtract(
                 bitmap = bitmap,
@@ -692,56 +709,73 @@ class LumaAiRepository(
             )
         }.getOrNull()
 
-        val shouldReturnOcrImmediately = ocrResult != null &&
-            ocrResult.drafts.isNotEmpty() &&
-            (route == ResolvedRoute.MlKitOfflineOcr || (prefs.ruleFirstEnabled && !forceAi && ocrResult.confidence >= 0.80f))
+        val ocrHighConfidence = ocrResult != null && ocrResult.drafts.isNotEmpty() && ocrResult.confidence >= 0.78f
 
-        if (shouldReturnOcrImmediately && ocrResult != null) {
-            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
-            return AiParseResult(
-                drafts = UserLearningEngine.applyGuardAndPersonalMemory(
-                    drafts = ocrResult.drafts,
-                    sourceText = "${ocrResult.rawText} $captionHint",
-                    learnedRules = learnedRules,
-                    customRules = prefs.customRules
-                ),
-                engineLabel = "${ocrResult.templateLabel} · ${elapsed}ms",
-                requiresFirebaseNotice = false,
-                usedRuleFirst = true,
-                elapsedMs = elapsed,
-                rawSourceText = "${ocrResult.rawText}\n$captionHint".trim()
-            )
+        // Never hijack when user explicitly chose a Cloud API for RECEIPT_OCR (unless forceAi is false AND route is MLKIT_OFFLINE_OCR_ID)
+        val effectiveRoute: ResolvedRoute = when {
+            forceAi && initialRoute == ResolvedRoute.MlKitOfflineOcr -> {
+                val cloudFallback = resolveBestFallbackCloudVisionProfile(prefs)
+                if (cloudFallback != null) ResolvedRoute.CloudProfile(cloudFallback) else initialRoute
+            }
+            initialRoute == ResolvedRoute.MlKitOfflineOcr && ocrHighConfidence -> {
+                val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                return AiParseResult(
+                    drafts = UserLearningEngine.applyGuardAndPersonalMemory(
+                        drafts = ocrResult!!.drafts,
+                        sourceText = "${ocrResult.rawText} $captionHint",
+                        learnedRules = learnedRules,
+                        customRules = prefs.customRules
+                    ),
+                    engineLabel = "${ocrResult.templateLabel} · ${elapsed}ms",
+                    requiresFirebaseNotice = false,
+                    usedRuleFirst = true,
+                    elapsedMs = elapsed,
+                    rawSourceText = "${ocrResult.rawText}\n$captionHint".trim()
+                )
+            }
+            initialRoute == ResolvedRoute.MlKitOfflineOcr && prefs.receiptCloudVisionFallbackEnabled -> {
+                val cloudFallback = resolveBestFallbackCloudVisionProfile(prefs)
+                if (cloudFallback != null) ResolvedRoute.CloudProfile(cloudFallback) else initialRoute
+            }
+            else -> initialRoute
         }
 
-        val ocrGrounding = ocrResult?.rawText?.take(500).orEmpty()
+        val ocrGrounding = ocrResult?.rawText?.take(700).orEmpty()
         val fewShotHints = UserLearningEngine.buildFewShotPromptHints("$ocrGrounding $captionHint", learnedRules)
         val catGuide = buildCategoryIdGuide()
         val promptText = buildString {
             appendLine("请仔细识别这张消费小票或支付截图中的全部收支明细。")
-            appendLine("优先提取「实付金额/合计/总计/支付金额」，不要把原价、运费、商品编号或单价当作实付金额。")
+            appendLine("优先提取「实付金额/合计/总计/支付金额」，不要把原价、优惠立减、找零、运费、商品编号或单价当作实付金额。")
             appendLine("可用 categoryId：$catGuide")
             if (captionHint.isNotBlank()) appendLine("用户补充说明：$captionHint")
-            if (ocrGrounding.isNotBlank()) appendLine("本地 OCR 预提取文字供参考：\n$ocrGrounding")
+            if (ocrGrounding.isNotBlank()) appendLine("本地 2D OCR 预提取文字供参考：\n$ocrGrounding")
             if (fewShotHints.isNotBlank()) appendLine(fewShotHints)
         }.trim()
 
-        val rawResult: AiParseResult = when (route) {
+        val rawResult: AiParseResult = when (effectiveRoute) {
             ResolvedRoute.MlKitOfflineOcr -> {
                 val fallback = ocrResult?.drafts.orEmpty().ifEmpty {
-                    if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules) else emptyList()
+                    if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules, prefs.customRules) else emptyList()
                 }
+                val confPct = ((ocrResult?.confidence ?: 0f) * 100f).toInt()
                 AiParseResult(
                     drafts = fallback,
-                    engineLabel = "极速离线 OCR (ML Kit)",
+                    engineLabel = if (fallback.isNotEmpty()) "${ocrResult?.templateLabel ?: "离线 OCR"} (把握 $confPct%)" else "离线 2D OCR",
                     requiresFirebaseNotice = false,
-                    infoBanner = if (fallback.isEmpty()) {
-                        "离线 OCR 未检测到明确实付金额，可点击「改用 AI 深度重析」或更换更清晰的小票截图。"
-                    } else null
+                    infoBanner = when {
+                        fallback.isEmpty() && !prefs.receiptCloudVisionFallbackEnabled ->
+                            "离线 OCR 未检测到明确实付金额（当前已关闭「云端视觉兜底」开关，可开启后重试或点「云端视觉重析」）。"
+                        fallback.isEmpty() ->
+                            "离线 OCR 未检测到明确实付金额，且尚未配置支持识图的云端 API。可在「引擎中心 → 云端 API」添加视觉模型或更换更清晰截图。"
+                        confPct < 78 ->
+                            "离线识别置信度偏低（$confPct%），建议核对金额或开启「低置信度走云端视觉」。"
+                        else -> null
+                    }
                 )
             }
 
             is ResolvedRoute.LocalModel -> {
-                val ready = ensureTargetLocalModelReady(route.specificModelId, prefs)
+                val ready = ensureTargetLocalModelReady(effectiveRoute.specificModelId, prefs)
                 if (ready && localEngine.isVisionReady()) {
                     val compactVisionPrompt = buildString {
                         appendLine("识别小票/支付截图全部明细，优先取实付金额，仅输出JSON数组。")
@@ -761,7 +795,7 @@ class LumaAiRepository(
                     }
                     val fallback = parsed
                         .ifEmpty { ocrResult?.drafts.orEmpty() }
-                        .ifEmpty { if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules) else emptyList() }
+                        .ifEmpty { if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules, prefs.customRules) else emptyList() }
                     AiParseResult(
                         drafts = fallback,
                         engineLabel = "端侧离线视觉 · ${localEngine.state.value.modelDisplayName}",
@@ -772,40 +806,59 @@ class LumaAiRepository(
                     )
                 } else {
                     val fallback = ocrResult?.drafts.orEmpty().ifEmpty {
-                        if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules) else emptyList()
+                        if (captionHint.isNotBlank()) LocalNlpParser.parseBatchParagraph(captionHint, learnedRules, prefs.customRules) else emptyList()
                     }
                     AiParseResult(
                         drafts = fallback,
                         engineLabel = if (fallback.isNotEmpty()) "极速离线 OCR (自动兜底)" else "端侧文本模式（未启用视觉模型）",
                         requiresFirebaseNotice = false,
                         infoBanner = if (fallback.isEmpty()) {
-                            "当前加载的是纯文本端侧模型，且 OCR 未检出金额。可在「离线商店」下载 FastVLM-0.5B / Qwen2-VL-2B / Gemma 4 E2B 多模态模型。"
+                            "当前加载的是纯文本端侧模型，且 OCR 未检出金额。可在「高级实验室」下载视觉模型或配置云端视觉 API。"
                         } else null
                     )
                 }
             }
 
             is ResolvedRoute.CloudProfile -> {
-                val profile = route.profile
+                val profile = effectiveRoute.profile
                 when (profile.engineType) {
                     AiEngineType.CUSTOM_CLOUD_API -> {
                         val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
-                        val raw = concurrencyController.runCloudTask("custom_receipt_ocr") {
-                            customCloudClient.completeJson(
-                                baseUrl = profile.baseUrl,
-                                modelName = profile.modelName,
-                                apiKey = apiKey,
-                                systemPrompt = "你是消费小票识别器，只返回 JSON 数组。",
-                                userPrompt = promptText,
-                                bitmap = bitmap
+                        val scaled = downscaleForCloudVision(bitmap, maxDim = 1280)
+                        try {
+                            val raw = concurrencyController.runCloudTask("custom_receipt_ocr") {
+                                customCloudClient.completeJson(
+                                    baseUrl = profile.baseUrl,
+                                    modelName = profile.modelName,
+                                    apiKey = apiKey,
+                                    systemPrompt = "你是专业消费小票与支付截图识别器，严格只返回 JSON 数组（每项含 type/amount/categoryId/accountHint/note/tags）。",
+                                    userPrompt = promptText,
+                                    bitmap = scaled
+                                )
+                            }
+                            val parsed = parseJsonDraftArray(raw).ifEmpty { ocrResult?.drafts.orEmpty() }
+                            val tagSuffix = if (initialRoute == ResolvedRoute.MlKitOfflineOcr) "（低置信度兜底）" else ""
+                            AiParseResult(
+                                drafts = parsed,
+                                engineLabel = "云端视觉 · ${profile.modelName}$tagSuffix",
+                                requiresFirebaseNotice = false
                             )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (!ocrResult?.drafts.isNullOrEmpty()) {
+                                AiParseResult(
+                                    drafts = ocrResult!!.drafts,
+                                    engineLabel = "${ocrResult.templateLabel}（云端失败回退）",
+                                    requiresFirebaseNotice = false,
+                                    infoBanner = "云端视觉调用失败（${e.localizedMessage?.take(48) ?: "网络异常"}），已回退本地离线 OCR 结果。"
+                                )
+                            } else {
+                                throw e
+                            }
+                        } finally {
+                            if (scaled !== bitmap) runCatching { scaled.recycle() }
                         }
-                        val parsed = parseJsonDraftArray(raw).ifEmpty { ocrResult?.drafts.orEmpty() }
-                        AiParseResult(
-                            drafts = parsed,
-                            engineLabel = "云端视觉 · ${profile.name}",
-                            requiresFirebaseNotice = false
-                        )
                     }
 
                     AiEngineType.BUILTIN_GEMINI -> {

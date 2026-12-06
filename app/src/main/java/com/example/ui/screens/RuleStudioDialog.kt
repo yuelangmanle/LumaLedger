@@ -63,6 +63,7 @@ import com.example.ai.RuleMatchMode
 import com.example.ai.RuleTraceReport
 import com.example.data.FinanceCatalog
 import com.example.ui.components.LumaAmbientBackdrop
+import com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassDialog
@@ -123,6 +124,7 @@ fun RuleStudioDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        LumaEdgeToEdgeDialogWindowEffect()
         BackHandler(onBack = onDismiss)
         LumaAmbientBackdrop {
             Column(

@@ -6,6 +6,77 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
 
+    <!-- Android 11+ (API 30+) Package Visibility for bidirectional Apilot V2 interop -->
+    <queries>
+        <package android:name="com.apilot" />
+        <package android:name="com.apilot.app" />
+        <package android:name="com.apilot.manager" />
+        <package android:name="com.yuelangmanle.apilot" />
+        <package android:name="com.yuelangmanle.api_manager" />
+        <package android:name="io.github.yuelangmanle.apilot" />
+        <package android:name="dev.yuelangmanle.apilot" />
+        <package android:name="com.example.apilot" />
+        <package android:name="com.example.api_manager" />
+
+        <intent>
+            <action android:name="com.apilot.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
+            <action android:name="com.yuelangmanle.apilot.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
+            <action android:name="io.github.yuelangmanle.apilot.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
+            <action android:name="com.yuelangmanle.api_manager.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
+            <action android:name="apilot.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
+            <action android:name="apilot.intent.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
+            <action android:name="com.apilot.action.IMPORT_API_CONFIGS" />
+            <data android:mimeType="application/json" />
+        </intent>
+        <intent>
+            <action android:name="com.yuelangmanle.apilot.action.IMPORT_API_CONFIGS" />
+            <data android:mimeType="application/json" />
+        </intent>
+        <intent>
+            <action android:name="io.github.yuelangmanle.apilot.action.IMPORT_API_CONFIGS" />
+            <data android:mimeType="application/json" />
+        </intent>
+        <intent>
+            <action android:name="com.yuelangmanle.api_manager.action.IMPORT_API_CONFIGS" />
+            <data android:mimeType="application/json" />
+        </intent>
+        <intent>
+            <action android:name="apilot.action.IMPORT_API_CONFIGS" />
+            <data android:mimeType="application/json" />
+        </intent>
+        <intent>
+            <action android:name="com.apilot.action.GRANT_GATEWAY" />
+        </intent>
+        <intent>
+            <action android:name="com.yuelangmanle.apilot.action.GRANT_GATEWAY" />
+        </intent>
+        <intent>
+            <action android:name="io.github.yuelangmanle.apilot.action.GRANT_GATEWAY" />
+        </intent>
+        <intent>
+            <action android:name="com.yuelangmanle.api_manager.action.GRANT_GATEWAY" />
+        </intent>
+        <intent>
+            <action android:name="apilot.action.GRANT_GATEWAY" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="apilot" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"

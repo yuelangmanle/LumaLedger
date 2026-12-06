@@ -31,9 +31,12 @@ import com.example.ai.ModelStoreUiState
 import com.example.ai.OnDeviceModelCatalogItem
 import com.example.ai.ParsedTransactionDraft
 import com.example.ai.RuleTraceReport
+import com.example.auto.EdgeSide
 import com.example.auto.GestureAction
+import com.example.auto.GestureCaptureResultMode
 import com.example.auto.GestureTrigger
 import com.example.auto.NotificationHelper
+import com.example.auto.PaymentAccessibilityService
 import com.example.widget.LumaSummaryWidgetProvider
 import com.example.firebase.CloudLiveStatus
 import com.example.firebase.CloudSyncRepository
@@ -589,6 +592,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             GestureAction.OPEN_AI_ADVISOR -> {
                 selectTab(MainTab.AI_ADVISOR)
                 showToast("${trigger.title} · 已直达私人财务顾问")
+            }
+            GestureAction.CAPTURE_CURRENT_SCREEN -> {
+                val triggered = PaymentAccessibilityService.requestFallbackCaptureFromExternal(delayMs = 150L)
+                if (triggered) {
+                    showToast("${trigger.title} · 正在智能识别当前页面消费金额…")
+                } else {
+                    showToast(
+                        "请先开启「无障碍服务」，即可在任意 App 中手势触发补记当前页",
+                        isWarning = true
+                    )
+                }
             }
         }
     }
@@ -1148,6 +1162,48 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun setGestureBinding(trigger: GestureTrigger, action: GestureAction) = viewModelScope.launch {
         secureStore.setGestureBinding(trigger, action)
         showToast("「${trigger.title}」已绑定至「${action.label}」")
+    }
+    fun setEdgeStripConfig(
+        enabled: Boolean? = null,
+        side: EdgeSide? = null,
+        verticalFraction: Float? = null,
+        heightDp: Int? = null,
+        longPressCapture: Boolean? = null,
+        resultMode: GestureCaptureResultMode? = null
+    ) = viewModelScope.launch {
+        secureStore.setEdgeStripConfig(
+            enabled = enabled,
+            side = side,
+            verticalFraction = verticalFraction,
+            heightDp = heightDp,
+            longPressCapture = longPressCapture,
+            resultMode = resultMode
+        )
+        when {
+            enabled == true -> showToast("已开启跨应用侧边隐形热区（无悬浮球，向内轻滑或长按即触发）")
+            enabled == false -> showToast("已关闭跨应用侧边隐形热区")
+            side != null -> showToast("热区已切换至${side.label}，边缘将高亮预览位置 1.8 秒")
+            verticalFraction != null -> showToast("已调整热区高度，边缘将高亮预览位置 1.8 秒")
+            longPressCapture != null -> showToast(
+                if (longPressCapture) "已开启长按侧边热区直接补记当前页" else "已关闭长按热区补记"
+            )
+            resultMode != null -> showToast("补记入账方式已设为「${resultMode.label}」")
+        }
+    }
+    fun setReceiptCloudVisionFallback(enabled: Boolean) = viewModelScope.launch {
+        secureStore.setReceiptCloudVisionFallbackEnabled(enabled)
+        showToast(
+            if (enabled) "已开启小票低置信度自动升级云端视觉识别"
+            else "已关闭云端视觉兜底，小票仅使用本地离线识别"
+        )
+    }
+    fun setApilotCustomPackageName(packageName: String) = viewModelScope.launch {
+        val clean = packageName.trim()
+        secureStore.setApilotCustomPackageName(clean)
+        showToast(
+            if (clean.isNotBlank()) "已保存自定义 Apilot 包名：$clean"
+            else "已恢复自动探测 Apilot 包名"
+        )
     }
     fun setAutoListenSources(
         wechat: Boolean,

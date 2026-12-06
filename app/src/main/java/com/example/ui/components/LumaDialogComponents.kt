@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -52,7 +53,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import com.example.ui.theme.LocalLumaColors
+
+/**
+ * Forces edge-to-edge WindowInsets delivery inside Jetpack Compose Dialog windows across
+ * Android 11–16 and OEM skins (HyperOS / ColorOS / OriginOS / OneUI) so navigationBarsPadding()
+ * and imePadding() always receive accurate real-device insets instead of 0dp.
+ */
+@Composable
+fun LumaEdgeToEdgeDialogWindowEffect() {
+    val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+    SideEffect {
+        dialogWindow?.let { window ->
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+        }
+    }
+}
 
 /**
  * Unified Apple Liquid Glass / Ceramic Editorial Level-2 & Level-3 Dialog container.
@@ -77,20 +95,44 @@ fun LumaGlassDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
-        Column(
-            modifier = modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 440.dp)
-                .lumaLiquidGlass(
-                    shape = RoundedCornerShape(28.dp),
-                    elevation = 20.dp,
-                    tintAlpha = if (luma.isDark) 0.92f else 0.95f,
-                    borderWidth = 0.9.dp
+        LumaEdgeToEdgeDialogWindowEffect()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = if (luma.isDark) 0.54f else 0.32f))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss
                 )
-                .padding(22.dp)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(vertical = 16.dp),
+            contentAlignment = Alignment.Center
         ) {
+            Column(
+                modifier = modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 440.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { }
+                    )
+                    .lumaLiquidGlass(
+                        shape = RoundedCornerShape(28.dp),
+                        elevation = 20.dp,
+                        tintAlpha = if (luma.isDark) 0.92f else 0.95f,
+                        borderWidth = 0.9.dp
+                    )
+                    .padding(22.dp)
+            ) {
             // Editorial Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -178,6 +220,7 @@ fun LumaGlassDialog(
             }
         }
     }
+}
 }
 
 /**
@@ -459,10 +502,7 @@ fun LumaBottomSheet(
             dismissOnClickOutside = true
         )
     ) {
-        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            dialogWindow?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
-        }
+        LumaEdgeToEdgeDialogWindowEffect()
         androidx.activity.compose.BackHandler(onBack = onDismiss)
         Box(
             modifier = Modifier

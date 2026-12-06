@@ -24,6 +24,7 @@ enum class GestureTrigger(val title: String, val subtitle: String, val glyph: St
 
 enum class GestureAction(val label: String, val shortLabel: String) {
     NONE("关闭（不触发）", "未绑定"),
+    CAPTURE_CURRENT_SCREEN("识别当前页自动补记（漏记补救）", "补记当前页"),
     QUICK_MANUAL("极速手写记账", "极速记账"),
     AI_SINGLE_CLIPBOARD("剪贴板 / 一句话速记", "智能速记"),
     AI_BATCH("一段话批量整理", "批量整理"),
@@ -41,6 +42,25 @@ enum class GestureAction(val label: String, val shortLabel: String) {
     }
 }
 
+enum class EdgeSide(val label: String) {
+    RIGHT("屏幕右侧"),
+    LEFT("屏幕左侧");
+
+    companion object {
+        fun fromKey(raw: String?): EdgeSide = entries.firstOrNull { it.name == raw } ?: RIGHT
+    }
+}
+
+enum class GestureCaptureResultMode(val label: String, val subtitle: String) {
+    CONFIRM_CARD("轻量悬浮确认卡", "识别后在当前页弹出玻璃卡片，1秒核对点入账"),
+    SILENT_WITH_UNDO("极速静默入账 + 撤回通知", "高置信度直接入账并弹可撤回通知，低置信度仍弹确认卡");
+
+    companion object {
+        fun fromKey(raw: String?): GestureCaptureResultMode =
+            entries.firstOrNull { it.name == raw } ?: CONFIRM_CARD
+    }
+}
+
 @Immutable
 data class CustomGestureConfig(
     val screenGesturesEnabled: Boolean = true,
@@ -49,11 +69,17 @@ data class CustomGestureConfig(
     val strokeZAction: GestureAction = GestureAction.AI_BATCH,
     val strokeVAction: GestureAction = GestureAction.QUICK_MANUAL,
     val strokeOAction: GestureAction = GestureAction.TOGGLE_PRIVACY,
-    val strokeCAction: GestureAction = GestureAction.BACKGROUND_CLIPBOARD_PARSE,
+    val strokeCAction: GestureAction = GestureAction.CAPTURE_CURRENT_SCREEN,
     val strokeMAction: GestureAction = GestureAction.OPEN_STATS,
     val strokeSAction: GestureAction = GestureAction.OPEN_SAVINGS,
     val smartBlockGamesAndVideo: Boolean = true,
-    val blockedAppPackages: Set<String> = emptySet()
+    val blockedAppPackages: Set<String> = emptySet(),
+    val edgeStripEnabled: Boolean = true,
+    val edgeSide: EdgeSide = EdgeSide.RIGHT,
+    val edgeVerticalFraction: Float = 0.34f,
+    val edgeHeightDp: Int = 148,
+    val edgeLongPressCapture: Boolean = true,
+    val captureResultMode: GestureCaptureResultMode = GestureCaptureResultMode.CONFIRM_CARD
 ) {
     fun actionFor(trigger: GestureTrigger): GestureAction = when (trigger) {
         GestureTrigger.TWO_FINGER_SWIPE_DOWN -> twoFingerDownAction

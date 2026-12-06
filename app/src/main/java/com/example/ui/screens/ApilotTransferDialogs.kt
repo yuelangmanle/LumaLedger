@@ -66,6 +66,8 @@ import com.example.ui.theme.LocalLumaColors
 @Composable
 fun ApilotBridgeHubCard(
     customProviderCount: Int,
+    customApilotPackage: String = "",
+    onSaveCustomApilotPackage: (String) -> Unit = {},
     onPickFromApilot: () -> Unit,
     onOpenExportToApilot: () -> Unit,
     onGrantApilotGateway: () -> Unit,
@@ -73,6 +75,11 @@ fun ApilotBridgeHubCard(
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
+    var showPackageConfig by remember { mutableStateOf(false) }
+    var packageInput by remember(customApilotPackage) { mutableStateOf(customApilotPackage) }
+    val detectedPackages = remember(customApilotPackage) {
+        ApilotAndroidBridge.detectInstalledApilotPackages(context, customApilotPackage)
+    }
 
     LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -106,25 +113,121 @@ fun ApilotBridgeHubCard(
                     }
                 }
                 Text(
-                    text = "支持双向互传多模型方案与本地网关授权 · 密钥默认不外发",
+                    text = when {
+                        detectedPackages.isNotEmpty() -> "已探测到本机包名：${detectedPackages.first()} · 密钥默认不外发"
+                        customApilotPackage.isNotBlank() -> "已指定包名：$customApilotPackage · 密钥默认不外发"
+                        else -> "支持双向互传多模型方案与本地网关授权 · 密钥默认不外发"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (detectedPackages.isNotEmpty()) luma.incomeGreen else luma.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (showPackageConfig) "收起包名" else "指定包名",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showPackageConfig = !showPackageConfig }
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                        .testTag("apilot_toggle_custom_pkg")
+                )
+                Text(
+                    text = "GitHub ↗",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.champagne,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ApilotAndroidBridge.APILOT_GITHUB_URL)))
+                            }
+                        }
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                )
+            }
+        }
+
+        if (showPackageConfig) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(luma.hairline.copy(alpha = 0.25f))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "若手机已装 Apilot 仍提示未检测到，可手动填写其 Android 包名（可在系统「应用信息」或包名查看器看到）：",
                     style = MaterialTheme.typography.labelSmall,
                     color = luma.textSecondary
                 )
-            }
-            Text(
-                text = "GitHub ↗",
-                style = MaterialTheme.typography.labelSmall,
-                color = luma.champagne,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ApilotAndroidBridge.APILOT_GITHUB_URL)))
+                LumaTextField(
+                    value = packageInput,
+                    onValueChange = { packageInput = it },
+                    label = "本机 Apilot 包名（留空则自动轮询）",
+                    placeholder = "例如 com.apilot 或 com.yuelangmanle.apilot",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("apilot_custom_pkg_input")
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("com.apilot", "com.yuelangmanle.apilot", "com.yuelangmanle.api_manager").forEach { preset ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (packageInput.trim() == preset) luma.champagne.copy(alpha = 0.20f)
+                                    else luma.glassSurface
+                                )
+                                .border(
+                                    0.6.dp,
+                                    if (packageInput.trim() == preset) luma.champagne else luma.glassBorderSubtle,
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .clickable {
+                                    packageInput = preset
+                                    onSaveCustomApilotPackage(preset)
+                                }
+                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = preset.substringAfterLast('.'),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.textPrimary
+                            )
                         }
                     }
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
-            )
+                    Spacer(Modifier.weight(1f))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(luma.incomeGreen.copy(alpha = 0.16f))
+                            .clickable {
+                                onSaveCustomApilotPackage(packageInput.trim())
+                                showPackageConfig = false
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("apilot_save_custom_pkg")
+                    ) {
+                        Text(
+                            text = "保存",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.incomeGreen,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -695,14 +798,20 @@ fun ApilotJsonTransferDialog(
 @Composable
 fun ApilotInstallFallbackDialog(
     reasonMessage: String,
+    customApilotPackage: String = "",
+    onSaveCustomApilotPackageAndRetry: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onOpenJsonFallback: () -> Unit
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
+    var pkgInput by remember(customApilotPackage) { mutableStateOf(customApilotPackage) }
+    val detected = remember(customApilotPackage) {
+        ApilotAndroidBridge.detectInstalledApilotPackages(context, customApilotPackage)
+    }
 
     LumaGlassDialog(
-        title = "未检测到本机 Apilot 应用",
+        title = "未直接唤起本机 Apilot",
         eyebrow = "APILOT COMPANION",
         subtitle = reasonMessage,
         onDismiss = onDismiss,
@@ -715,23 +824,54 @@ fun ApilotInstallFallbackDialog(
                 },
                 modifier = Modifier.weight(1f)
             )
-            LumaPrimaryButton(
-                text = "下载 Apilot ↗",
-                onClick = {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ApilotAndroidBridge.APILOT_GITHUB_URL)))
-                    }
-                    onDismiss()
-                },
-                modifier = Modifier.weight(1f)
-            )
+            if (onSaveCustomApilotPackageAndRetry != null && pkgInput.isNotBlank()) {
+                LumaPrimaryButton(
+                    text = "按包名重试",
+                    onClick = {
+                        val clean = pkgInput.trim()
+                        onDismiss()
+                        onSaveCustomApilotPackageAndRetry(clean)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                LumaPrimaryButton(
+                    text = "下载 Apilot ↗",
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ApilotAndroidBridge.APILOT_GITHUB_URL)))
+                        }
+                        onDismiss()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     ) {
-        Text(
-            text = "Apilot 是开源的多平台 API 管理与本地网关工具（github.com/yuelangmanle/Apilot）。安装后即可与光羽记账直接通过 V2 协议双向传输方案；未安装时也可通过「JSON 文件 / 剪贴板」与电脑端或其它设备无缝互传。",
-            style = MaterialTheme.typography.bodySmall,
-            color = luma.textSecondary
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (detected.isNotEmpty()) {
+                Text(
+                    text = "已检测到本机已安装：${detected.joinToString("、")}，但对方版本可能暂未开放该 Intent 动作，可直接点「改用 JSON 互传」或点击下方包名尝试定向唤起。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = luma.incomeGreen
+                )
+            } else {
+                Text(
+                    text = "如果你已安装 Apilot（含自编译或改包名版本），可在下方填写它的包名后点击「按包名重试」；也可直接用「改用 JSON 互传」与 Apilot 无缝互通。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = luma.textSecondary
+                )
+            }
+            if (onSaveCustomApilotPackageAndRetry != null) {
+                LumaTextField(
+                    value = pkgInput,
+                    onValueChange = { pkgInput = it },
+                    label = "手动指定本机 Apilot 包名",
+                    placeholder = "如 com.yuelangmanle.apilot / com.yuelangmanle.api_manager",
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
     }
 }
 

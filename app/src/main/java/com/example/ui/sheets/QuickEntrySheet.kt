@@ -107,7 +107,8 @@ fun QuickEntrySheet(
     onUpdateDraft: (ParsedTransactionDraft, Boolean) -> Unit,
     onSaveBatchDrafts: (List<ParsedTransactionDraft>, String, Long?) -> Unit,
     onPreviewLocalRules: (String) -> RuleTraceReport = { LocalRuleEngine.evaluateWithTrace(it) },
-    onOpenRuleStudio: () -> Unit = {}
+    onOpenRuleStudio: () -> Unit = {},
+    onSetReceiptCloudVisionFallback: (Boolean) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     var activeTabIdx by remember(initialTab) { mutableIntStateOf(QuickEntryTab.entries.indexOf(initialTab).coerceAtLeast(0)) }
@@ -852,6 +853,42 @@ fun QuickEntrySheet(
                         )
                     }
 
+                    // Inline Cloud Vision fallback switch for receipt/screenshot recognition
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(luma.glassSurface)
+                            .border(0.6.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                            .clickable {
+                                onSetReceiptCloudVisionFallback(!state.prefs.receiptCloudVisionFallbackEnabled)
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                            .testTag("quick_entry_cloud_vision_toggle"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (state.prefs.receiptCloudVisionFallbackEnabled) {
+                                "低置信度自动走云端视觉：已开启（离线识图把握不足自动补救）"
+                            } else {
+                                "低置信度自动走云端视觉：已关闭（100% 纯离线识别）"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (state.prefs.receiptCloudVisionFallbackEnabled) luma.incomeGreen else luma.textSecondary,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (state.prefs.receiptCloudVisionFallbackEnabled) "切换关闭" else "开启兜底",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.champagne,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
                     // Non-blocking multi-queue submit button: never disabled, clears input immediately so user can queue 2nd, 3rd, Nth!
                     if (aiSingleInput.isNotBlank() || pickedPhotoUris.isNotEmpty()) {
                         LumaFrostedButton(
@@ -978,7 +1015,7 @@ fun QuickEntrySheet(
                 }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(28.dp))
         }
     }
 
@@ -1168,6 +1205,7 @@ private fun ParsedDraftsPreviewSection(
     }
 
     aiState.parseResult?.let { result ->
+        var showRawOcrText by remember(result.rawSourceText) { mutableStateOf(false) }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1182,17 +1220,46 @@ private fun ParsedDraftsPreviewSection(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (result.usedRuleFirst && !aiState.isParsing) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (result.rawSourceText.isNotBlank()) {
+                        Text(
+                            text = if (showRawOcrText) "收起原文" else "识别原文",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(luma.hairline.copy(alpha = 0.45f))
+                                .clickable { showRawOcrText = !showRawOcrText }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (!aiState.isParsing) {
+                        Text(
+                            text = "云端重析",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.champagne,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(luma.champagne.copy(alpha = 0.14f))
+                                .clickable(onClick = onForceAiReparse)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+            }
+            if (showRawOcrText && result.rawSourceText.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(luma.hairline.copy(alpha = 0.28f))
+                        .padding(10.dp)
+                ) {
                     Text(
-                        text = "改用 AI 重析",
+                        text = result.rawSourceText.take(600),
                         style = MaterialTheme.typography.labelSmall,
-                        color = luma.champagne,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(luma.champagne.copy(alpha = 0.14f))
-                            .clickable(onClick = onForceAiReparse)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                        color = luma.textSecondary
                     )
                 }
             }
