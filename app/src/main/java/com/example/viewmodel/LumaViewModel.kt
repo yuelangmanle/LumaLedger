@@ -31,12 +31,14 @@ import com.example.ai.ModelStoreUiState
 import com.example.ai.OnDeviceModelCatalogItem
 import com.example.ai.ParsedTransactionDraft
 import com.example.ai.RuleTraceReport
+import com.example.auto.CornerHotzoneMode
 import com.example.auto.EdgeSide
 import com.example.auto.GestureAction
 import com.example.auto.GestureCaptureResultMode
 import com.example.auto.GestureTrigger
 import com.example.auto.NotificationHelper
 import com.example.auto.PaymentAccessibilityService
+import com.example.auto.VolumeKeyTriggerMode
 import com.example.widget.LumaSummaryWidgetProvider
 import com.example.firebase.CloudLiveStatus
 import com.example.firebase.CloudSyncRepository
@@ -155,7 +157,10 @@ data class FinanceDashboardState(
     val dailyAllowance: DailyBudgetAllowance? = null,
     val overallMonthlyBudget: Double? = null,
     val allKnownTags: List<String> = DEFAULT_KNOWN_TAGS,
-    val categorySpentMap: Map<String, Double> = emptyMap()
+    val categorySpentMap: Map<String, Double> = emptyMap(),
+    val selectedDayFilterKey: String? = null,
+    val selectedDayFilterMillis: Long? = null,
+    val dailySpendByDayKey: Map<String, Double> = emptyMap()
 ) {
     val monthKey: String get() = activeCycle.cycleKey
     val monthTransactions: List<TransactionEntity> get() = cycleTransactions
@@ -253,6 +258,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedYearMonth = MutableStateFlow(
         Calendar.getInstance().let { it.get(Calendar.YEAR) to (it.get(Calendar.MONTH) + 1) }
     )
+    private val _selectedDayMillis = MutableStateFlow<Long?>(null)
 
     private val _activeTab = MutableStateFlow(MainTab.LEDGER)
     val activeTab: StateFlow<MainTab> = _activeTab.asStateFlow()
@@ -315,8 +321,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         coreDataFlow,
         extraDataFlow,
         _selectedLedgerId,
-        _selectedYearMonth
-    ) { core, extra, ledgerId, ym ->
+        _selectedYearMonth,
+        _selectedDayMillis
+    ) { core, extra, ledgerId, ym, selectedDayMs ->
         val resolvedLedger = core.ledgers.firstOrNull { it.id == ledgerId } ?: core.ledgers.firstOrNull()
         val resolvedLedgerId = resolvedLedger?.id ?: 1L
         val cycle = BillingCycleEngine.cycleFor(ym.first, ym.second, extra.prefs.paydayStartDay)
@@ -385,16 +392,27 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
         val accountsById = core.accounts.associateBy { it.id }
 
-        // Precompute day headers & HH:mm strings off-main-thread so LedgerScreen scrolls at locked 120Hz
+        // Precompute day headers, daily spend calendar dot map, and HH:mm strings off-main-thread
         val dayFmt = SimpleDateFormat("M月d日 EEEE", Locale.CHINA)
+        val isoDayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         val formattedTimes = HashMap<Long, String>(cycleTxs.size)
+        val dailySpendAcc = HashMap<String, Double>(64)
+        core.txs.forEach { tx ->
+            if (tx.ledgerId == resolvedLedgerId && tx.type == "EXPENSE") {
+                val iso = isoDayFmt.format(Date(tx.timestamp))
+                dailySpendAcc[iso] = (dailySpendAcc[iso] ?: 0.0) + tx.netExpenseCny
+            }
+        }
+        val selectedDayKey = selectedDayMs?.let { isoDayFmt.format(Date(it)) }
         val groupedLinked = LinkedHashMap<String, MutableList<TransactionEntity>>()
         cycleTxs.forEach { tx ->
             val d = Date(tx.timestamp)
             formattedTimes[tx.id] = timeFmt.format(d)
-            val dayKey = dayFmt.format(d)
-            groupedLinked.getOrPut(dayKey) { ArrayList() }.add(tx)
+            if (selectedDayKey == null || isoDayFmt.format(d) == selectedDayKey) {
+                val dayKey = dayFmt.format(d)
+                groupedLinked.getOrPut(dayKey) { ArrayList() }.add(tx)
+            }
         }
         val precomputedDayGroups = groupedLinked.map { (dayLabel, list) ->
             var dayExp = 0.0
@@ -442,7 +460,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             dailyAllowance = dailyAllowance,
             overallMonthlyBudget = overallBudget,
             allKnownTags = knownTagsSet.toList(),
-            categorySpentMap = catSpentMap
+            categorySpentMap = catSpentMap,
+            selectedDayFilterKey = selectedDayKey,
+            selectedDayFilterMillis = selectedDayMs,
+            dailySpendByDayKey = dailySpendAcc
         )
     }
         .flowOn(Dispatchers.Default)
@@ -493,7 +514,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun shiftMonth(delta: Int) {
         val (y, m) = _selectedYearMonth.value
+        _selectedDayMillis.value = null
         _selectedYearMonth.value = BillingCycleEngine.shiftAnchor(y, m, delta)
+    }
+
+    fun selectCalendarDay(epochMillis: Long) {
+        val payday = dashboard.value.prefs.paydayStartDay
+        _selectedYearMonth.value = BillingCycleEngine.currentCycleAnchor(epochMillis, payday)
+        _selectedDayMillis.value = epochMillis
+    }
+
+    fun clearSelectedCalendarDay() {
+        _selectedDayMillis.value = null
     }
 
     fun openQuickEntry(tab: QuickEntryTab = QuickEntryTab.MANUAL, editTx: TransactionEntity? = null) {
@@ -692,20 +724,86 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 ?: accounts.firstOrNull()?.id
                 ?: TransactionEntity.NO_ACCOUNT_ID
 
-            val txs = selected.map { draft ->
+            val bankAliases = state.prefs.accountBankAliases
+            val refundDrafts = selected.filter { it.type == "REFUND" }
+            val standardDrafts = selected.filter { it.type != "REFUND" }
+
+            var refundLinkedCount = 0
+            val fallbackIncomeFromUnmatchedRefunds = mutableListOf<TransactionEntity>()
+
+            refundDrafts.forEach { draft ->
+                val cur = FinanceCatalog.findCurrency(draft.currencyCode)
+                val amtCny = draft.amount * cur.defaultRateToCny
+                val receiveAccountId = when {
+                    accountIdOverride != null && accountIdOverride > 0L -> accountIdOverride
+                    else -> com.example.auto.FundingAccountResolver.resolveAccount(
+                        fundingHint = draft.accountHint,
+                        platformFallback = draft.accountHint,
+                        accounts = accounts,
+                        bankAliases = bankAliases
+                    )?.id ?: preferredDefaultId
+                }
+                val targetId = when (draft.matchedOriginalTxId) {
+                    -1L -> null
+                    null -> com.example.auto.RefundAutoMatcher.findCandidates(
+                        refundAmount = amtCny,
+                        merchantOrNote = draft.note,
+                        orderNo = draft.orderNo,
+                        refundTimestampMs = draft.timestampMillis ?: System.currentTimeMillis(),
+                        recentExpenses = state.allTransactions
+                    ).firstOrNull()?.expenseTx?.id
+                    else -> draft.matchedOriginalTxId
+                }
+
+                val offsetResult = if (targetId != null) {
+                    financeRepo.recordRefundOffset(
+                        originalExpenseId = targetId,
+                        refundAmountCny = amtCny,
+                        receiveAccountId = receiveAccountId,
+                        note = draft.note
+                    )
+                } else null
+
+                if (offsetResult != null) {
+                    refundLinkedCount++
+                } else {
+                    fallbackIncomeFromUnmatchedRefunds.add(
+                        TransactionEntity(
+                            ledgerId = ledgerId,
+                            accountId = receiveAccountId,
+                            type = "INCOME",
+                            amountCny = amtCny,
+                            originalAmount = draft.amount,
+                            currencyCode = cur.code,
+                            exchangeRate = cur.defaultRateToCny,
+                            categoryId = "reimburse_in",
+                            note = draft.note.ifBlank { "退款入账" },
+                            timestamp = draft.timestampMillis ?: System.currentTimeMillis(),
+                            entrySource = entrySource,
+                            tagsCsv = normalizeTagsCsv(draft.tags.joinToString(","))
+                        )
+                    )
+                }
+            }
+
+            val txs = standardDrafts.map { draft ->
                 val cur = FinanceCatalog.findCurrency(draft.currencyCode)
                 val resolvedAccountId = when {
                     accountIdOverride != null && draft.type != "TRANSFER" -> accountIdOverride
-                    else -> accounts.firstOrNull { acc ->
-                        draft.accountHint.isNotBlank() && acc.name.contains(draft.accountHint, ignoreCase = true)
-                    }?.id ?: preferredDefaultId
+                    else -> com.example.auto.FundingAccountResolver.resolveAccount(
+                        fundingHint = draft.accountHint,
+                        platformFallback = draft.accountHint,
+                        accounts = accounts,
+                        bankAliases = bankAliases
+                    )?.id ?: preferredDefaultId
                 }
                 val resolvedTargetId = if (draft.type == "TRANSFER") {
-                    accounts.firstOrNull { acc ->
-                        acc.id != resolvedAccountId &&
-                            draft.toAccountHint.isNotBlank() &&
-                            acc.name.contains(draft.toAccountHint, ignoreCase = true)
-                    }?.id ?: accounts.firstOrNull { it.id != resolvedAccountId }?.id
+                    com.example.auto.FundingAccountResolver.resolveAccount(
+                        fundingHint = draft.toAccountHint,
+                        platformFallback = draft.toAccountHint,
+                        accounts = accounts.filter { it.id != resolvedAccountId },
+                        bankAliases = bankAliases
+                    )?.id ?: accounts.firstOrNull { it.id != resolvedAccountId }?.id
                 } else null
 
                 val effectiveType = if (draft.type == "TRANSFER" && resolvedTargetId == null) "EXPENSE" else draft.type
@@ -726,8 +824,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     splitAmount = if (effectiveType == "EXPENSE") draft.splitAmount * cur.defaultRateToCny else 0.0,
                     tagsCsv = normalizeTagsCsv(draft.tags.joinToString(","))
                 )
-            }
-            if (txs.size == 1) {
+            } + fallbackIncomeFromUnmatchedRefunds
+
+            if (txs.isEmpty() && refundLinkedCount > 0) {
+                showToast("已智能关联原消费并冲抵 $refundLinkedCount 笔退款（自动扣减净支出）")
+            } else if (txs.size == 1 && refundLinkedCount == 0) {
                 val (inserted, streakPair) = financeRepo.addTransaction(txs.first())
                 checkBudgetAlertAfterExpense(inserted)
                 val label = when (inserted.type) {
@@ -740,9 +841,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     actionLabel = "撤回",
                     onAction = { deleteTransaction(inserted, silent = true) }
                 )
-            } else {
+            } else if (txs.isNotEmpty()) {
                 val (streak, _) = financeRepo.addTransactionsBatch(txs)
-                showToast("已批量入账 ${txs.size} 笔 · 连续打卡 ${streak} 天")
+                val suffix = if (refundLinkedCount > 0) "（含 $refundLinkedCount 笔智能冲抵退款）" else ""
+                showToast("已批量入账 ${txs.size + refundLinkedCount} 笔$suffix · 连续打卡 ${streak} 天")
             }
             // Record custom rule hits if booked directly from live preview
             val customHitNames = selected
@@ -1000,11 +1102,33 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createAccount(name: String, type: String, balance: Double, accentHex: Long, iconKey: String, isLiability: Boolean) {
+    fun createAccount(
+        name: String,
+        type: String,
+        balance: Double,
+        accentHex: Long,
+        iconKey: String,
+        isLiability: Boolean,
+        bankAliases: List<String> = emptyList()
+    ) {
         if (name.isBlank()) return
         viewModelScope.launch {
-            financeRepo.createAccount(name, type, balance, accentHex, iconKey, isLiability)
-            showToast("已添加账户「$name」")
+            val newId = financeRepo.createAccount(name, type, balance, accentHex, iconKey, isLiability)
+            if (newId > 0L && bankAliases.isNotEmpty()) {
+                secureStore.setAccountBankAliases(newId, bankAliases)
+            }
+            showToast("已添加账户「${name.trim()}」")
+        }
+    }
+
+    fun updateAccount(account: AccountEntity, bankAliases: List<String>? = null) {
+        if (account.name.isBlank()) return
+        viewModelScope.launch {
+            financeRepo.updateAccount(account)
+            if (bankAliases != null) {
+                secureStore.setAccountBankAliases(account.id, bankAliases)
+            }
+            showToast("已更新账户「${account.name.trim()}」")
         }
     }
 
@@ -1019,7 +1143,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val deleted = financeRepo.deleteAccount(account)
             if (deleted) {
-                showToast("已移除账户「${account.name}」并迁移关联账单")
+                secureStore.removeAccountBankAliases(account.id)
+                showToast("已删除账户「${account.name}」并安全迁移关联账单")
             } else {
                 showToast("至少需要保留一个资金账户", isWarning = true)
             }
@@ -1169,6 +1294,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         verticalFraction: Float? = null,
         heightDp: Int? = null,
         longPressCapture: Boolean? = null,
+        swipeDownCapture: Boolean? = null,
+        volumeKeyMode: VolumeKeyTriggerMode? = null,
+        cornerHotzoneMode: CornerHotzoneMode? = null,
+        qsTileDirectCapture: Boolean? = null,
         resultMode: GestureCaptureResultMode? = null
     ) = viewModelScope.launch {
         secureStore.setEdgeStripConfig(
@@ -1177,15 +1306,27 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             verticalFraction = verticalFraction,
             heightDp = heightDp,
             longPressCapture = longPressCapture,
+            swipeDownCapture = swipeDownCapture,
+            volumeKeyMode = volumeKeyMode,
+            cornerHotzoneMode = cornerHotzoneMode,
+            qsTileDirectCapture = qsTileDirectCapture,
             resultMode = resultMode
         )
         when {
-            enabled == true -> showToast("已开启跨应用侧边隐形热区（无悬浮球，向内轻滑或长按即触发）")
+            enabled == true -> showToast("已开启侧边防冲突隐形热区（无悬浮球，沿边下滑即原地补记）")
             enabled == false -> showToast("已关闭跨应用侧边隐形热区")
             side != null -> showToast("热区已切换至${side.label}，边缘将高亮预览位置 1.8 秒")
             verticalFraction != null -> showToast("已调整热区高度，边缘将高亮预览位置 1.8 秒")
+            swipeDownCapture != null -> showToast(
+                if (swipeDownCapture) "已开启沿侧边热区向下轻滑直接原地补记" else "已关闭侧边下滑补记"
+            )
             longPressCapture != null -> showToast(
-                if (longPressCapture) "已开启长按侧边热区直接补记当前页" else "已关闭长按热区补记"
+                if (longPressCapture) "已开启长按侧边热区原地补记" else "已关闭长按侧边热区补记"
+            )
+            volumeKeyMode != null -> showToast("实体音量键触发已设为「${volumeKeyMode.label}」")
+            cornerHotzoneMode != null -> showToast("顶角隐形热区已设为「${cornerHotzoneMode.label}」")
+            qsTileDirectCapture != null -> showToast(
+                if (qsTileDirectCapture) "快捷磁贴点击将直接原地识别当前页" else "快捷磁贴点击将呼出自由手势画板"
             )
             resultMode != null -> showToast("补记入账方式已设为「${resultMode.label}」")
         }

@@ -278,18 +278,64 @@ object ReceiptOcrTextParser {
     private val SPLIT_INT_TOKEN_REGEX = Regex("""^[+-]?(?:[¥￥])?\d{1,6}(?:,\d{3})*\.?$""")
     private val SPLIT_DEC_TOKEN_REGEX = Regex("""^\.?\d{1,2}元?$""")
 
+    private val REFUND_AMOUNT_REGEX = Regex(
+        """(?:退款金额|申请金额|实退金额|退回金额|已退金额|退款总额)\s*[：:=]*\s*(?:人民币|RMB|CNY|¥|￥|\$)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val REFUND_ANCHOR_ONLY_REGEX = Regex("""(?:退款金额|申请金额|实退金额|退回金额|已退金额|退款总额)""")
+    private val ORDER_OR_REFUND_NO_REGEX = Regex(
+        """(?:订单(?:编)?号|退款(?:编)?号|售后单号|交易单号)\s*[：:]*\s*([A-Za-z0-9\-]{8,32})"""
+    )
+
     private val DISCOUNT_OR_ORIG_NOISE_REGEX = Regex("""(?:立减|优惠|折扣|满减|抵扣|原价|红包|省|减免|运费险|配送费|包装费|找零|抹零|余额|积分|单价|数量)""")
     private val STATUS_BAR_NOISE_REGEX = Regex("""^(?:\d{1,2}:\d{2}|[45]G|Wi-?Fi|HD|VoLTE|\d{1,3}%|\d+(?:\.\d+)?\s*[KMG]B/s|中国移动|中国联通|中国电信)$""", RegexOption.IGNORE_CASE)
     private val FULL_DATETIME_EXTRACT_REGEX = Regex("""(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号]?(?:\s+(\d{1,2}):(\d{2}))?""")
+    private val MONTH_DAY_DATETIME_REGEX = Regex("""(?<!\d)(\d{1,2})[-/月](\d{1,2})[日号]?\s+(\d{1,2}):(\d{2})""")
+    private val RELATIVE_DAY_TIME_REGEX = Regex("""(今天|昨天|前天)\s*(\d{1,2}):(\d{2})""")
+    private val LOGISTICS_TIME_REGEX = Regex("""^\d+\s*(?:小时|分钟|天)前.*""")
+    private val QUANTITY_SPEC_ONLY_REGEX = Regex("""^(?:[xX×]\s*\d+|共\s*\d+\s*件(?:\s*商品)?)$""")
+
+    private val REFUND_DETAIL_MARKERS = listOf(
+        "退款详情", "退款中", "退款编号", "申请金额", "退款金额", "退货退款", "仅退款",
+        "退款去向", "退款原因", "钱款去向", "售后进度", "撤销申请", "修改申请", "协商历史"
+    )
+
+    private val ORDER_STATUS_HEADER_KEYWORDS = listOf(
+        "待收货", "交易成功", "退款成功", "已退款", "退款中", "待发货", "待评价",
+        "已签收", "交易关闭", "已取消", "拼单成功", "待使用"
+    )
+
+    private val REFUNDED_ORDER_STATUS_KEYWORDS = listOf(
+        "退款成功", "已退款", "交易关闭", "已取消", "退款中"
+    )
+
+    private val ECOMMERCE_TAB_BAR_KEYWORDS = listOf("全部", "待付款", "待分享", "待发货", "待收货", "评价", "待评价")
+
+    private val ECOMMERCE_CHROME_AND_LOGISTICS_NOISE = listOf(
+        "我的订单", "搜索我的订单", "今日快递", "新人7折", "7折优惠券", "优惠券", "领券",
+        "百亿补贴", "万人团", "超级秒杀", "先用后付", "多多钱包", "小时前", "分钟前", "天前",
+        "运输中", "已揽收", "已签收", "派送中", "已发货", "圆通快递", "中通快递", "韵达快递",
+        "极兔速递", "顺丰速运", "申通快递", "中国邮政", "京东物流", "德邦快递", "菜鸟驿站",
+        "圆通", "中通", "韵达", "极兔", "顺丰", "申通", "邮政", "查看物流", "确认收货",
+        "删除订单", "售后详情", "钱款去向", "再来一单", "去评价", "申请售后", "联系卖家",
+        "联系客服", "官方客服", "延长收货", "催发货", "修改地址", "退换无忧", "退货包运费",
+        "极速退款", "假一赔十", "正品险", "7天无理由", "七天无理由", "坏果包赔", "免拼卡",
+        "已收到货", "未收到货", "退货退款", "仅退款", "撤销申请", "修改申请", "平台介入",
+        "协商历史", "退款详情", "退款原因", "退款编号", "申请时间", "申请金额", "退款金额",
+        "退款去向", "售后进度", "物流单号", "退货物流"
+    )
 
     private val UI_NOISE_LINES = listOf(
         "删除订单", "售后详情", "钱款去向", "再来一单", "查看物流", "确认收货", "评价", "待收货",
-        "待发货", "待付款", "交易成功", "支付成功", "付款成功", "收款成功", "免运费", "退货包运费",
-        "退换无忧", "联系客服", "全部订单", "复制", "详情", "展开", "收起", "开发票", "申请售后",
-        "查看账单", "订单编号", "下单时间", "付款时间", "支付时间", "交易时间", "支付方式", "付款方式",
-        "商户单号", "交易单号", "当前状态", "收货地址", "账单详情", "完成", "返回商家", "账单分类",
-        "对此订单有疑惑", "常见问题", "查看往来记录", "标签和备注", "记一笔", "收款方备注",
-        "全部交易类型", "统计", "筛选", "收支明细", "账单", "欢迎光临", "谢谢惠顾", "请保管好小票"
+        "待发货", "待付款", "待分享", "待评价", "交易成功", "交易关闭", "已取消", "退款成功",
+        "退款中", "已退款", "支付成功", "付款成功", "收款成功", "免运费", "退货包运费",
+        "退换无忧", "联系客服", "官方客服", "全部订单", "我的订单", "复制", "详情", "展开",
+        "收起", "开发票", "申请售后", "查看账单", "订单编号", "退款编号", "下单时间", "申请时间",
+        "退款时间", "付款时间", "支付时间", "交易时间", "支付方式", "付款方式", "商户单号",
+        "交易单号", "当前状态", "收货地址", "账单详情", "退款详情", "完成", "返回商家",
+        "账单分类", "对此订单有疑惑", "常见问题", "查看往来记录", "标签和备注", "记一笔",
+        "收款方备注", "全部交易类型", "统计", "筛选", "收支明细", "账单", "欢迎光临",
+        "谢谢惠顾", "请保管好小票", "全部", "今日快递"
     )
 
     private val BILL_DETAIL_MARKERS = listOf(
@@ -302,8 +348,8 @@ object ReceiptOcrTextParser {
     )
 
     private val KV_MERCHANT_KEYS = listOf("商户全称", "商品说明", "商品", "收款方", "收款商户", "商户名称", "对方账户", "门店")
-    private val KV_ACCOUNT_KEYS = listOf("支付方式", "付款方式", "扣款方式", "收款方式")
-    private val KV_TIME_KEYS = listOf("支付时间", "付款时间", "交易时间", "创建时间", "下单时间")
+    private val KV_ACCOUNT_KEYS = listOf("支付方式", "付款方式", "扣款方式", "收款方式", "退款去向", "钱款去向")
+    private val KV_TIME_KEYS = listOf("支付时间", "付款时间", "交易时间", "创建时间", "下单时间", "申请时间", "退款时间", "成交时间")
 
     private val DATE_TIME_STRIP_REGEX = Regex("""\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日号]?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?""")
     private val LONG_DIGIT_STRIP_REGEX = Regex("""\d{10,}""")
@@ -325,11 +371,11 @@ object ReceiptOcrTextParser {
             return ReceiptSpatialResult(drafts, conf, "离线文本 OCR")
         }
 
-        // 1. Safe-area cropping + OCR text normalization (fixes spaced decimals "38 . 50" -> "38.50")
+        // 1. Safe-area cropping (strictly drop top 5.5% phone status bar so clock "20:13" & battery never leak!)
         val cropped = spatialLines.mapNotNull { raw ->
             val normalizedText = normalizeOcrToken(raw.text)
             if (normalizedText.isBlank()) return@mapNotNull null
-            if (raw.pageHeight > 0f && raw.normTop < 0.048f && (STATUS_BAR_NOISE_REGEX.matches(normalizedText) || normalizedText.length <= 6)) {
+            if (raw.pageHeight > 0f && raw.normTop < 0.055f) {
                 return@mapNotNull null
             }
             if (raw.pageHeight > 0f && raw.normBottom > 0.968f && normalizedText.length <= 6 &&
@@ -357,34 +403,65 @@ object ReceiptOcrTextParser {
         val kvMeta = extractKeyValueMetadata(rows)
         val extractedTs = kvMeta.timestampMillis ?: extractExplicitTimestamp(fullText)
 
-        // 6. Template A1: Multi-Order E-Commerce / Delivery Screenshots (2+ actual-paid rows -> Y-band clustering)
+        // Pre-scan actual-paid anchors for multi-order vs single-order routing
         val actualPaidRowHits = rows.mapIndexedNotNull { idx, row ->
             extractActualPaidFromRow(row)?.let { amt -> idx to amt }
         }
-        if (actualPaidRowHits.size >= 2 && !isPaperReceipt) {
-            val drafts = actualPaidRowHits.mapIndexedNotNull { hitIdx, (rowIdx, amount) ->
-                val bandStartRow = if (hitIdx == 0) 0 else (actualPaidRowHits[hitIdx - 1].first + 1)
-                val bandRows = rows.subList(bandStartRow.coerceAtMost(rowIdx), (rowIdx + 1).coerceAtMost(rows.size))
-                val bandText = bandRows.joinToString("\n") { it.combinedText }
-                val bandMerchant = extractMerchantFromRows(bandRows, kvMeta.merchant)
-                buildEnrichedDraft(
-                    amount = amount,
-                    windowText = bandText,
-                    fullText = fullText,
-                    merchant = bandMerchant,
-                    accountHintOverride = kvMeta.accountHint,
-                    timestampMillis = extractedTs,
-                    signHint = "",
-                    customRules = customRules,
-                    learnedRules = learnedRules
-                )
-            }
-            if (drafts.isNotEmpty()) {
-                return ReceiptSpatialResult(drafts, 0.95f, "2D 空间布局 · 多笔订单聚类")
+
+        // 5.5 Template R (v2.8): Dedicated Single-Order Refund Detail Page (e.g., PDD/Taobao/JD 退款详情)
+        if (!isPaperReceipt && actualPaidRowHits.size < 2 && isSingleRefundDetailScreen(fullText)) {
+            val refundDraft = extractRefundDetailDraft(
+                rows = rows,
+                stitchedLines = stitchedLines,
+                fullText = fullText,
+                kvMeta = kvMeta,
+                extractedTs = extractedTs,
+                customRules = customRules,
+                learnedRules = learnedRules
+            )
+            if (refundDraft != null) {
+                return ReceiptSpatialResult(listOf(refundDraft), 0.94f, "2D 空间布局 · 退款详情模板")
             }
         }
 
-        // 7. Template A2 (NEW): WeChat / Alipay / Bank Bill List Screenshot (2+ rows with left merchant + right "-xx.xx" / "+xx.xx")
+        // 6. Template A1: Strict Multi-Order E-Commerce Card Clustering (2+ actual-paid rows -> isolated card bands)
+        if (actualPaidRowHits.size >= 2 && !isPaperReceipt) {
+            val drafts = actualPaidRowHits.mapIndexedNotNull { hitIdx, (rowIdx, amount) ->
+                val rawStart = if (hitIdx == 0) 0 else (actualPaidRowHits[hitIdx - 1].first + 1)
+                val rawBandRows = rows.subList(rawStart.coerceAtMost(rowIdx), (rowIdx + 1).coerceAtMost(rows.size))
+                val cardBand = isolateEcommerceCardBand(rawBandRows)
+                val cleanBandText = cardBand.cleanRows.joinToString("\n") { it.combinedText }
+                val cardTitle = extractEcommerceCardTitle(cardBand.cleanRows)
+                val cardTs = extractExplicitTimestamp(cleanBandText)
+                val cardOrderNo = ORDER_OR_REFUND_NO_REGEX.find(cleanBandText)?.groupValues?.getOrNull(1).orEmpty()
+
+                buildEnrichedDraft(
+                    amount = amount,
+                    windowText = cleanBandText,
+                    fullText = fullText,
+                    merchant = cardTitle,
+                    accountHintOverride = kvMeta.accountHint,
+                    timestampMillis = cardTs,
+                    signHint = "-",
+                    customRules = customRules,
+                    learnedRules = learnedRules,
+                    isolateToBand = true,
+                    isRefundedOrder = cardBand.isRefunded,
+                    orderNo = cardOrderNo
+                )
+            }
+            if (drafts.isNotEmpty()) {
+                val refundedCount = drafts.count { it.isRefundedOrder }
+                val label = if (refundedCount > 0) {
+                    "2D 空间布局 · 多笔订单聚类(已滤${refundedCount}笔退款)"
+                } else {
+                    "2D 空间布局 · 多笔订单聚类"
+                }
+                return ReceiptSpatialResult(drafts, 0.95f, label)
+            }
+        }
+
+        // 7. Template A2: WeChat / Alipay / Bank Bill List Screenshot (2+ rows with left merchant + right "-xx.xx" / "+xx.xx")
         val billListDrafts = extractBillListDrafts(rows, fullText, kvMeta.accountHint, customRules, learnedRules)
         if (billListDrafts.size >= 2) {
             return ReceiptSpatialResult(billListDrafts, 0.92f, "2D 空间布局 · 账单流水列表(${billListDrafts.size}笔)")
@@ -422,7 +499,7 @@ object ReceiptOcrTextParser {
             }
         }
 
-        // 9. Template C (NEW): Thermal Paper Receipt (handles tilted rows, next-line total, filters change & unit prices)
+        // 9. Template C: Thermal Paper Receipt (handles tilted rows, next-line total, filters change & unit prices)
         if (isPaperReceipt) {
             val paperAmount = extractPaperReceiptTotal(rows)
             if (paperAmount != null) {
@@ -446,18 +523,25 @@ object ReceiptOcrTextParser {
         // 10. Template D: Single Explicit Actual-Paid Row (left anchor "实付款" paired with right "¥38.50")
         if (actualPaidRowHits.isNotEmpty()) {
             val (rowIdx, amount) = actualPaidRowHits.last()
-            val bandRows = rows.subList(0, (rowIdx + 1).coerceAtMost(rows.size))
-            val merchant = kvMeta.merchant.ifBlank { extractMerchantFromRows(bandRows, "") }
+            val rawBandRows = rows.subList(0, (rowIdx + 1).coerceAtMost(rows.size))
+            val cardBand = isolateEcommerceCardBand(rawBandRows)
+            val cleanBandText = cardBand.cleanRows.joinToString("\n") { it.combinedText }
+            val merchant = kvMeta.merchant.ifBlank {
+                extractEcommerceCardTitle(cardBand.cleanRows).ifBlank { extractMerchantFromRows(rawBandRows, "") }
+            }
+            val orderNo = ORDER_OR_REFUND_NO_REGEX.find(fullText)?.groupValues?.getOrNull(1).orEmpty()
             val draft = buildEnrichedDraft(
                 amount = amount,
-                windowText = fullText,
+                windowText = cleanBandText.ifBlank { fullText },
                 fullText = fullText,
                 merchant = merchant,
                 accountHintOverride = kvMeta.accountHint,
                 timestampMillis = extractedTs,
                 signHint = "",
                 customRules = customRules,
-                learnedRules = learnedRules
+                learnedRules = learnedRules,
+                isRefundedOrder = cardBand.isRefunded,
+                orderNo = orderNo
             )
             return ReceiptSpatialResult(listOf(draft), 0.94f, "2D 空间布局 · 实付锚点对齐")
         }
@@ -489,6 +573,234 @@ object ReceiptOcrTextParser {
         // 12. Final pure-text fallback
         val (textDrafts, textConf) = extractFromOcrText(reconstructedText, captionHint, learnedRules, customRules)
         return ReceiptSpatialResult(textDrafts, textConf.coerceAtMost(0.70f), "2D 空间文本回退")
+    }
+
+    // --- Template R (Single Refund Detail) & Template A1 (E-Commerce Card Isolation) Helpers ---
+
+    private data class IsolatedEcommerceCard(
+        val cleanRows: List<SpatialRow>,
+        val isRefunded: Boolean
+    )
+
+    private fun isSingleRefundDetailScreen(fullText: String): Boolean {
+        val markerHits = REFUND_DETAIL_MARKERS.count { fullText.contains(it) }
+        if (markerHits >= 2) return true
+        val hasRefundState = fullText.contains("退款详情") || fullText.contains("退款中") || fullText.contains("退款成功")
+        val hasRefundField = fullText.contains("申请金额") || fullText.contains("退款金额") ||
+            fullText.contains("退款编号") || fullText.contains("退货退款") || fullText.contains("仅退款")
+        return hasRefundState && hasRefundField
+    }
+
+    private fun extractRefundDetailDraft(
+        rows: List<SpatialRow>,
+        stitchedLines: List<OcrSpatialLine>,
+        fullText: String,
+        kvMeta: KeyValueMetadata,
+        extractedTs: Long?,
+        customRules: List<CustomLocalRule>,
+        learnedRules: List<LearnedCorrectionRule>
+    ): ParsedTransactionDraft? {
+        // Priority 1: Explicit 退款金额 / 申请金额 row
+        var refundAmount: Double? = null
+        for (row in rows) {
+            val txt = row.combinedText
+            REFUND_AMOUNT_REGEX.find(txt)?.let { m ->
+                val v = m.groupValues[1].replace(",", "").toDoubleOrNull()
+                if (v != null && v in 0.01..500_000.0) {
+                    refundAmount = v
+                }
+            }
+            if (refundAmount != null) break
+            if (REFUND_ANCHOR_ONLY_REGEX.containsMatchIn(txt)) {
+                for (cand in row.lines.reversed()) {
+                    val cleaned = cand.text.replace(DATE_TIME_STRIP_REGEX, " ").replace(LONG_DIGIT_STRIP_REGEX, " ")
+                    val m = RIGHTMOST_AMOUNT_REGEX.findAll(cleaned).lastOrNull() ?: continue
+                    val v = m.groupValues[2].replace(",", "").toDoubleOrNull()
+                    if (v != null && v in 0.01..500_000.0) {
+                        refundAmount = v
+                        break
+                    }
+                }
+                if (refundAmount != null) break
+            }
+        }
+        // Priority 2: Row containing 退款中 / 退款成功 + ¥amount
+        if (refundAmount == null) {
+            for (row in rows) {
+                val txt = row.combinedText
+                if (txt.contains("退款中") || txt.contains("退款成功") || txt.contains("已退款")) {
+                    val m = CURRENCY_LINE_REGEX.find(txt)
+                    val v = m?.groupValues?.getOrNull(2)?.replace(",", "")?.toDoubleOrNull()
+                    if (v != null && v in 0.01..500_000.0) {
+                        refundAmount = v
+                        break
+                    }
+                }
+            }
+        }
+        // Priority 3: Visual hero amount on the refund detail page
+        if (refundAmount == null) {
+            refundAmount = findVisualHeroAmount(stitchedLines)?.third
+        }
+        val amt = refundAmount ?: return null
+
+        val orderNo = ORDER_OR_REFUND_NO_REGEX.find(fullText)?.groupValues?.getOrNull(1).orEmpty()
+        val productTitle = extractEcommerceCardTitle(rows).ifBlank {
+            kvMeta.merchant.ifBlank { extractMerchantFromRows(rows, "") }
+        }.ifBlank {
+            when {
+                fullText.contains("拼多多") -> "拼多多退款"
+                fullText.contains("淘宝") || fullText.contains("天猫") -> "淘宝退款"
+                fullText.contains("京东") -> "京东退款"
+                fullText.contains("抖音") -> "抖音退款"
+                else -> "订单退款"
+            }
+        }
+        val fundingHint = com.example.auto.FundingAccountResolver.extractFundingHint(fullText)
+            ?: kvMeta.accountHint.ifBlank { detectPaymentChannel(fullText) }
+        val dateLabel = extractedTs?.let {
+            val c = Calendar.getInstance().apply { timeInMillis = it }
+            "${c.get(Calendar.MONTH) + 1}月${c.get(Calendar.DAY_OF_MONTH)}日"
+        }.orEmpty()
+
+        val base = ParsedTransactionDraft(
+            id = UUID.randomUUID().toString(),
+            type = "REFUND",
+            amount = amt,
+            currencyCode = "CNY",
+            categoryId = "reimburse_in",
+            accountHint = fundingHint,
+            note = productTitle,
+            timestampMillis = extractedTs,
+            dateLabel = dateLabel,
+            matchOrigin = DraftMatchOrigin.BUILTIN_RULE,
+            matchedRuleName = "2D 空间布局 · 退款详情模板",
+            selected = true,
+            orderNo = orderNo,
+            refundReason = if (fullText.contains("退货退款")) "退货退款" else if (fullText.contains("仅退款")) "仅退款" else ""
+        )
+        return base.copy(
+            tags = SmartTaggingEngine.inferTags(productTitle, base.categoryId, "INCOME")
+        )
+    }
+
+    private fun isolateEcommerceCardBand(rawBandRows: List<SpatialRow>): IsolatedEcommerceCard {
+        if (rawBandRows.isEmpty()) return IsolatedEcommerceCard(emptyList(), false)
+
+        // Drop top-of-page tab bars ("全部 待付款 待分享 待发货 待收货 评价") & page chrome/logistics rows
+        val withoutTopChrome = rawBandRows.filterNot { row ->
+            isEcommerceTabBarRow(row.combinedText) || isPureChromeOrLogisticsRow(row)
+        }
+        if (withoutTopChrome.isEmpty()) return IsolatedEcommerceCard(rawBandRows, false)
+
+        // If a card status header (待收货 / 退款成功 / 交易成功 ...) sits inside the band,
+        // start strictly from that card's header so any stray lines from the previous card are discarded.
+        val firstHeaderIdx = withoutTopChrome.indexOfFirst { row ->
+            ORDER_STATUS_HEADER_KEYWORDS.any { kw -> row.combinedText.contains(kw) }
+        }
+        val cardRows = if (firstHeaderIdx > 0) {
+            withoutTopChrome.subList(firstHeaderIdx, withoutTopChrome.size)
+        } else {
+            withoutTopChrome
+        }
+
+        val isRefunded = cardRows.any { row ->
+            val txt = row.combinedText
+            !isEcommerceTabBarRow(txt) && REFUNDED_ORDER_STATUS_KEYWORDS.any { txt.contains(it) }
+        }
+
+        // Remove individual chrome/logistics spans inside remaining rows
+        val cleanRows = cardRows.mapNotNull { row ->
+            val keptLines = row.lines.filterNot { isEcommerceChromeOrLogisticsToken(it.text) }
+            if (keptLines.isEmpty()) null else row.copy(
+                lines = keptLines,
+                combinedText = keptLines.joinToString(" ") { it.text }
+            )
+        }
+        return IsolatedEcommerceCard(cleanRows = cleanRows, isRefunded = isRefunded)
+    }
+
+    private fun isEcommerceTabBarRow(text: String): Boolean {
+        return ECOMMERCE_TAB_BAR_KEYWORDS.count { text.contains(it) } >= 3
+    }
+
+    private fun isPureChromeOrLogisticsRow(row: SpatialRow): Boolean {
+        val text = row.combinedText.trim()
+        if (text.isBlank()) return true
+        if (LOGISTICS_TIME_REGEX.matches(text)) return true
+        if (isEcommerceTabBarRow(text)) return true
+        if (row.lines.all { isEcommerceChromeOrLogisticsToken(it.text) }) return true
+        return false
+    }
+
+    private fun isEcommerceChromeOrLogisticsToken(raw: String): Boolean {
+        val t = raw.trim()
+        if (t.isBlank()) return true
+        if (STATUS_BAR_NOISE_REGEX.matches(t)) return true
+        if (LOGISTICS_TIME_REGEX.matches(t)) return true
+        if (QUANTITY_SPEC_ONLY_REGEX.matches(t)) return true
+        if (ECOMMERCE_CHROME_AND_LOGISTICS_NOISE.any { kw -> t == kw || t.contains(kw) }) return true
+        return false
+    }
+
+    private fun extractEcommerceCardTitle(cleanRows: List<SpatialRow>): String {
+        val candidateLines = mutableListOf<String>()
+        for (row in cleanRows) {
+            if (ACTUAL_PAID_ANCHOR_ONLY_REGEX.containsMatchIn(row.combinedText)) continue
+            if (REFUND_ANCHOR_ONLY_REGEX.containsMatchIn(row.combinedText)) continue
+            for (line in row.lines) {
+                var cleaned = line.text.replace(TRAILING_ARROW_REGEX, "").trim()
+                ORDER_STATUS_HEADER_KEYWORDS.forEach { kw ->
+                    cleaned = cleaned.replace(kw, "").trim()
+                }
+                if (cleaned.length < 2) continue
+                if (isEcommerceChromeOrLogisticsToken(cleaned)) continue
+                if (!isValidMerchantCandidate(cleaned)) continue
+                if (cleaned == "拼多多" || cleaned == "淘宝" || cleaned == "天猫" || cleaned == "京东" || cleaned == "抖音") continue
+                candidateLines.add(cleaned)
+            }
+        }
+        if (candidateLines.isEmpty()) return ""
+
+        val distinct = candidateLines.distinct()
+        val shopLine = distinct.firstOrNull { isLikelyShopHeader(it) }
+        val productLine = distinct
+            .filterNot { it == shopLine }
+            .maxByOrNull { scoreProductTitleLine(it) }
+
+        return when {
+            shopLine != null && productLine != null -> {
+                if (productLine.contains(shopLine, ignoreCase = true)) {
+                    productLine.take(26)
+                } else {
+                    "${shopLine.take(10)} · ${productLine.take(16)}"
+                }
+            }
+            productLine != null -> productLine.take(26)
+            shopLine != null -> shopLine.take(22)
+            else -> distinct.first().take(24)
+        }
+    }
+
+    private fun isLikelyShopHeader(text: String): Boolean {
+        return text.length in 2..16 && (
+            text.endsWith("店") ||
+                text.endsWith("旗舰店") ||
+                text.endsWith("专营店") ||
+                text.endsWith("专卖店") ||
+                text.endsWith("食品") ||
+                text.endsWith("超市") ||
+                text.endsWith("百货") ||
+                text.endsWith("官方")
+            )
+    }
+
+    private fun scoreProductTitleLine(text: String): Int {
+        var score = text.length.coerceAtMost(28) * 2
+        if (HAN_2PLUS_REGEX.containsMatchIn(text)) score += 12
+        if (isLikelyShopHeader(text)) score -= 18
+        if (text.contains("颜色") || text.contains("规格") || text.contains("尺码")) score -= 10
+        return score
     }
 
     private fun normalizeOcrToken(raw: String): String {
@@ -632,7 +944,8 @@ object ReceiptOcrTextParser {
                     timestampMillis = rowTs,
                     signHint = sign,
                     customRules = customRules,
-                    learnedRules = learnedRules
+                    learnedRules = learnedRules,
+                    isolateToBand = true
                 )
             )
         }
@@ -831,11 +1144,13 @@ object ReceiptOcrTextParser {
     }
 
     private fun isValidMerchantCandidate(line: String): Boolean {
-        if (line.length !in 2..28) return false
+        if (line.length !in 2..36) return false
         if (UI_NOISE_LINES.any { line == it || line.contains(it) }) return false
         if (PURE_NUMBER_LINE_REGEX.matches(line)) return false
         if (STATUS_BAR_NOISE_REGEX.matches(line)) return false
         if (DISCOUNT_OR_ORIG_NOISE_REGEX.containsMatchIn(line)) return false
+        if (LOGISTICS_TIME_REGEX.matches(line)) return false
+        if (QUANTITY_SPEC_ONLY_REGEX.matches(line)) return false
         if (line.startsWith("实付") || line.startsWith("合计") || line.startsWith("总计")) return false
         if (line.contains("5G") || line.contains("KB/s")) return false
         if (TIME_PREFIX_LINE_REGEX.matches(line)) return false
@@ -843,23 +1158,64 @@ object ReceiptOcrTextParser {
         return true
     }
 
-    private fun extractExplicitTimestamp(text: String): Long? {
-        val m = FULL_DATETIME_EXTRACT_REGEX.find(text) ?: return null
-        val y = m.groupValues[1].toIntOrNull() ?: return null
-        val mo = m.groupValues[2].toIntOrNull() ?: return null
-        val d = m.groupValues[3].toIntOrNull() ?: return null
-        val hh = m.groupValues[4].toIntOrNull() ?: 12
-        val mm = m.groupValues[5].toIntOrNull() ?: 0
-        if (y !in 2000..2100 || mo !in 1..12 || d !in 1..31) return null
-        return Calendar.getInstance().apply {
-            set(Calendar.YEAR, y)
-            set(Calendar.MONTH, mo - 1)
-            set(Calendar.DAY_OF_MONTH, d.coerceAtMost(getActualMaximum(Calendar.DAY_OF_MONTH)))
-            set(Calendar.HOUR_OF_DAY, hh.coerceIn(0, 23))
-            set(Calendar.MINUTE, mm.coerceIn(0, 59))
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
+    /**
+     * Extracts explicit transaction timestamp from OCR text.
+     * STRICTLY rejects bare `HH:mm` (such as phone status bar clock `20:13`) unless paired with
+     * an explicit date (`yyyy-MM-dd` / `MM-dd` / `M月d日` / `今天` / `昨天`).
+     */
+    internal fun extractExplicitTimestamp(text: String): Long? {
+        FULL_DATETIME_EXTRACT_REGEX.find(text)?.let { m ->
+            val y = m.groupValues[1].toIntOrNull() ?: return@let
+            val mo = m.groupValues[2].toIntOrNull() ?: return@let
+            val d = m.groupValues[3].toIntOrNull() ?: return@let
+            val hh = m.groupValues[4].toIntOrNull() ?: 12
+            val mm = m.groupValues[5].toIntOrNull() ?: 0
+            if (y in 2000..2100 && mo in 1..12 && d in 1..31) {
+                return Calendar.getInstance().apply {
+                    set(Calendar.YEAR, y)
+                    set(Calendar.MONTH, mo - 1)
+                    set(Calendar.DAY_OF_MONTH, d.coerceAtMost(getActualMaximum(Calendar.DAY_OF_MONTH)))
+                    set(Calendar.HOUR_OF_DAY, hh.coerceIn(0, 23))
+                    set(Calendar.MINUTE, mm.coerceIn(0, 59))
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            }
+        }
+        MONTH_DAY_DATETIME_REGEX.find(text)?.let { m ->
+            val mo = m.groupValues[1].toIntOrNull() ?: return@let
+            val d = m.groupValues[2].toIntOrNull() ?: return@let
+            val hh = m.groupValues[3].toIntOrNull() ?: 12
+            val mm = m.groupValues[4].toIntOrNull() ?: 0
+            if (mo in 1..12 && d in 1..31 && hh in 0..23 && mm in 0..59) {
+                return Calendar.getInstance().apply {
+                    set(Calendar.MONTH, mo - 1)
+                    set(Calendar.DAY_OF_MONTH, d.coerceAtMost(getActualMaximum(Calendar.DAY_OF_MONTH)))
+                    set(Calendar.HOUR_OF_DAY, hh)
+                    set(Calendar.MINUTE, mm)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            }
+        }
+        RELATIVE_DAY_TIME_REGEX.find(text)?.let { m ->
+            val dayWord = m.groupValues[1]
+            val hh = m.groupValues[2].toIntOrNull() ?: return@let
+            val mm = m.groupValues[3].toIntOrNull() ?: return@let
+            if (hh in 0..23 && mm in 0..59) {
+                return Calendar.getInstance().apply {
+                    when (dayWord) {
+                        "昨天" -> add(Calendar.DAY_OF_YEAR, -1)
+                        "前天" -> add(Calendar.DAY_OF_YEAR, -2)
+                    }
+                    set(Calendar.HOUR_OF_DAY, hh)
+                    set(Calendar.MINUTE, mm)
+                    set(Calendar.SECOND, 0)
+                    set(Calendar.MILLISECOND, 0)
+                }.timeInMillis
+            }
+        }
+        return null
     }
 
     private fun buildEnrichedDraft(
@@ -871,17 +1227,20 @@ object ReceiptOcrTextParser {
         timestampMillis: Long?,
         signHint: String,
         customRules: List<CustomLocalRule>,
-        learnedRules: List<LearnedCorrectionRule>
+        learnedRules: List<LearnedCorrectionRule>,
+        isolateToBand: Boolean = false,
+        isRefundedOrder: Boolean = false,
+        orderNo: String = ""
     ): ParsedTransactionDraft {
-        val combinedContext = "$merchant $windowText $fullText"
-        val internalTransfer = LocalRuleEngine.detectInternalTransfer(combinedContext)
+        val scopedContext = if (isolateToBand) "$merchant $windowText" else "$merchant $windowText $fullText"
+        val internalTransfer = LocalRuleEngine.detectInternalTransfer(scopedContext)
 
         val type = when {
             internalTransfer != null -> "TRANSFER"
             signHint == "+" -> "INCOME"
             signHint == "-" -> "EXPENSE"
-            listOf("收款成功", "已收款", "到账", "退款成功", "已退款", "收入", "转入", "收款金额").any { fullText.contains(it) } &&
-                !listOf("实付", "支付成功", "付款成功", "消费", "支出", "已支付").any { fullText.contains(it) } -> "INCOME"
+            listOf("收款成功", "已收款", "到账", "退款成功", "已退款", "收入", "转入", "收款金额").any { scopedContext.contains(it) } &&
+                !listOf("实付", "支付成功", "付款成功", "消费", "支出", "已支付").any { scopedContext.contains(it) } -> "INCOME"
             else -> "EXPENSE"
         }
 
@@ -897,7 +1256,9 @@ object ReceiptOcrTextParser {
             }
         }
         val accountHint = internalTransfer?.fromAccountHint?.ifBlank { null }
-            ?: accountHintOverride.ifBlank { detectPaymentChannel(fullText) }
+            ?: accountHintOverride.ifBlank {
+                detectPaymentChannel(windowText).ifBlank { detectPaymentChannel(fullText) }
+            }
         val toAccountHint = internalTransfer?.toAccountHint.orEmpty()
 
         val catId = if (type == "TRANSFER") {
@@ -925,8 +1286,10 @@ object ReceiptOcrTextParser {
             timestampMillis = timestampMillis,
             dateLabel = dateLabel,
             matchOrigin = DraftMatchOrigin.BUILTIN_RULE,
-            matchedRuleName = "2D 空间布局 OCR",
-            selected = true
+            matchedRuleName = if (isRefundedOrder) "2D 空间布局 · 已退款订单" else "2D 空间布局 OCR",
+            selected = !isRefundedOrder,
+            isRefundedOrder = isRefundedOrder,
+            orderNo = orderNo
         )
 
         val inferredTags = SmartTaggingEngine.inferTags(
@@ -935,12 +1298,18 @@ object ReceiptOcrTextParser {
             type = baseDraft.type
         )
         val tagged = baseDraft.copy(tags = inferredTags)
-        return UserLearningEngine.applyGuardAndPersonalMemory(
+        val learningClause = if (isolateToBand) "$resolvedMerchant $windowText" else "$resolvedMerchant $fullText"
+        val learned = UserLearningEngine.applyGuardAndPersonalMemory(
             draft = tagged,
-            rawClause = "$resolvedMerchant $fullText",
+            rawClause = learningClause,
             learnedRules = learnedRules,
             customRules = customRules
         )
+        return if (isRefundedOrder) {
+            learned.copy(selected = false, isRefundedOrder = true)
+        } else {
+            learned
+        }
     }
 
     // --- Backward-Compatible Pure-Text OCR Parser ---

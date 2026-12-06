@@ -61,6 +61,28 @@ enum class GestureCaptureResultMode(val label: String, val subtitle: String) {
     }
 }
 
+enum class VolumeKeyTriggerMode(val label: String, val subtitle: String) {
+    OFF("关闭", "不监听实体音量键"),
+    DOUBLE_PRESS_DOWN("双击音量减", "0.38秒内连按两次音量减，原地无感补记当前页"),
+    VOLUME_CHORD("同时按音量上下键", "同时轻按音量上+下键，原地补记（零误触）");
+
+    companion object {
+        fun fromKey(raw: String?): VolumeKeyTriggerMode =
+            entries.firstOrNull { it.name == raw } ?: DOUBLE_PRESS_DOWN
+    }
+}
+
+enum class CornerHotzoneMode(val label: String, val subtitle: String) {
+    OFF("关闭", "不在屏幕顶部角落挂载隐形热区"),
+    TOP_RIGHT("右上角下拉", "从屏幕右上角状态栏下方轻拉，直接识别当前页"),
+    TOP_LEFT("左上角下拉", "从屏幕左上角状态栏下方轻拉，直接识别当前页");
+
+    companion object {
+        fun fromKey(raw: String?): CornerHotzoneMode =
+            entries.firstOrNull { it.name == raw } ?: OFF
+    }
+}
+
 @Immutable
 data class CustomGestureConfig(
     val screenGesturesEnabled: Boolean = true,
@@ -79,6 +101,10 @@ data class CustomGestureConfig(
     val edgeVerticalFraction: Float = 0.34f,
     val edgeHeightDp: Int = 148,
     val edgeLongPressCapture: Boolean = true,
+    val edgeSwipeDownCapture: Boolean = true,
+    val volumeKeyTriggerMode: VolumeKeyTriggerMode = VolumeKeyTriggerMode.DOUBLE_PRESS_DOWN,
+    val cornerHotzoneMode: CornerHotzoneMode = CornerHotzoneMode.OFF,
+    val qsTileDirectCapture: Boolean = true,
     val captureResultMode: GestureCaptureResultMode = GestureCaptureResultMode.CONFIRM_CARD
 ) {
     fun actionFor(trigger: GestureTrigger): GestureAction = when (trigger) {

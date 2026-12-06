@@ -236,7 +236,7 @@ fun LedgerPreferencesDialog(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(luma.hairline.copy(alpha = 0.45f))
+                                        .background(luma.subtleFill)
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically

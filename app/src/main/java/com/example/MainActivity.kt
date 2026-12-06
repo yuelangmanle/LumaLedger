@@ -253,6 +253,9 @@ class MainActivity : FragmentActivity() {
                                                 state = dashboard,
                                                 onSelectLedger = viewModel::selectLedger,
                                                 onShiftMonth = viewModel::shiftMonth,
+                                                onSelectCalendarDay = viewModel::selectCalendarDay,
+                                                onClearSelectedCalendarDay = viewModel::clearSelectedCalendarDay,
+                                                onOpenLedgerPreferences = { ledgerPreferencesOpen = true },
                                                 onTogglePrivacy = viewModel::togglePrivacyMask,
                                                 onOpenQuickEntry = { qTab, edit -> viewModel.openQuickEntry(qTab, edit) },
                                                 onExecuteQuickTemplate = viewModel::executeQuickTemplate,
@@ -309,7 +312,8 @@ class MainActivity : FragmentActivity() {
                                                 onTriggerRecurringNow = viewModel::triggerRecurringRuleNow,
                                                 onDeleteRecurring = viewModel::deleteRecurringRule,
                                                 onCreateAccount = viewModel::createAccount,
-                                                onUpdateAccountBalance = viewModel::updateAccountBalance,
+                                                onUpdateAccount = viewModel::updateAccount,
+                                                onDeleteAccount = viewModel::deleteAccount,
                                                 onOpenTransferEntry = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) }
                                             )
 

@@ -313,11 +313,38 @@ object FinanceCatalog {
         AchievementBadge("asset_pilot", "资产领航员", "记录 10 笔以上账单并联动多账户", Color(0xFF4B7888), LumaIcons.AccountBalanceWallet)
     )
 
+    val accountIconOptions: List<Pair<String, String>> = listOf(
+        "wallet" to "钱包",
+        "wechat" to "微信",
+        "alipay" to "支付宝",
+        "bank" to "银行卡",
+        "credit" to "信用卡",
+        "cash" to "现金",
+        "savings" to "储蓄罐",
+        "card_transit" to "交通卡",
+        "invest" to "理财",
+        "fund" to "基金",
+        "ecny" to "数币",
+        "gift" to "礼品卡",
+        "phone" to "话费/电子",
+        "home" to "家庭公用"
+    )
+
     fun accountIcon(iconKey: String): ImageVector = when (iconKey) {
+        "wallet" -> LumaIcons.AccountBalanceWallet
         "wechat" -> LumaIcons.AccountBalanceWallet
         "alipay" -> LumaIcons.Payments
         "bank" -> LumaIcons.AccountBalance
         "credit" -> LumaIcons.CreditCard
-        else -> LumaIcons.Savings
+        "cash" -> LumaIcons.Payments
+        "savings" -> LumaIcons.Savings
+        "card_transit" -> LumaIcons.DirectionsBus
+        "invest" -> LumaIcons.TrendingUp
+        "fund" -> LumaIcons.Work
+        "ecny" -> LumaIcons.Bolt
+        "gift" -> LumaIcons.CardGiftcard
+        "phone" -> LumaIcons.Smartphone
+        "home" -> Icons.Rounded.Home
+        else -> LumaIcons.AccountBalanceWallet
     }
 }

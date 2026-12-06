@@ -577,8 +577,8 @@ class FinanceRepository(
     }
 
     // Accounts (prevents deleting the last remaining account and migrates references safely)
-    suspend fun createAccount(name: String, type: String, balance: Double, accentHex: Long, iconKey: String, isLiability: Boolean) {
-        dao.insertAccount(
+    suspend fun createAccount(name: String, type: String, balance: Double, accentHex: Long, iconKey: String, isLiability: Boolean): Long {
+        return dao.insertAccount(
             AccountEntity(
                 name = name.trim(),
                 type = type,
@@ -586,6 +586,15 @@ class FinanceRepository(
                 accentHex = accentHex,
                 iconKey = iconKey,
                 isLiability = isLiability
+            )
+        )
+    }
+
+    suspend fun updateAccount(account: AccountEntity) {
+        dao.updateAccount(
+            account.copy(
+                name = account.name.trim(),
+                balance = MoneyMath.roundCents(account.balance)
             )
         )
     }
@@ -726,30 +735,76 @@ class FinanceRepository(
         record: PendingAutoRecordEntity,
         ledgerIdOverride: Long? = null
     ): Long {
+        val bankAliases = runCatching { secureStore.getPreferencesOnce().accountBankAliases }.getOrDefault(emptyMap())
         val insertedId = db.withTransaction {
             val ledgers = dao.getLedgersOnce()
             val accounts = dao.getAccountsOnce()
             val targetLedgerId = ledgerIdOverride ?: ledgers.firstOrNull { it.isDefault }?.id ?: ledgers.firstOrNull()?.id ?: 1L
-            val matchedAccount = accounts.firstOrNull { acc ->
-                record.accountHint.isNotBlank() && acc.name.contains(record.accountHint, ignoreCase = true)
-            } ?: accounts.firstOrNull()
+            val fundingHint = com.example.auto.FundingAccountResolver.extractFundingHint("${record.accountHint} ${record.rawText}")
+                ?: record.accountHint
+            val matchedAccount = com.example.auto.FundingAccountResolver.resolveAccount(
+                fundingHint = fundingHint,
+                platformFallback = record.sourceApp,
+                accounts = accounts,
+                bankAliases = bankAliases
+            ) ?: accounts.firstOrNull()
             val targetAccountId = matchedAccount?.id ?: 1L
+
+            if (record.type == "REFUND") {
+                val recent = dao.getAllTransactionsOnce()
+                val best = com.example.auto.RefundAutoMatcher.findCandidates(
+                    refundAmount = record.amount,
+                    merchantOrNote = "${record.merchant} ${record.rawText}",
+                    refundTimestampMs = record.createdAt,
+                    recentExpenses = recent
+                ).firstOrNull()
+                if (best != null) {
+                    val fresh = best.expenseTx
+                    val actualRefund = MoneyMath.roundCents(record.amount.coerceIn(0.0, best.remainingRefundable))
+                    if (actualRefund > 0.0) {
+                        val updatedRefunded = MoneyMath.roundCents((fresh.refundedAmountCny + actualRefund).coerceAtMost(fresh.amountCny))
+                        dao.updateTransaction(fresh.copy(refundedAmountCny = updatedRefunded))
+                        val refundTx = normalizeTx(
+                            TransactionEntity(
+                                ledgerId = fresh.ledgerId,
+                                accountId = targetAccountId,
+                                type = "REFUND",
+                                amountCny = actualRefund,
+                                originalAmount = actualRefund,
+                                currencyCode = "CNY",
+                                exchangeRate = 1.0,
+                                categoryId = fresh.categoryId,
+                                note = "退款冲抵 · ${record.merchant.ifBlank { fresh.note }}".take(200),
+                                timestamp = record.createdAt,
+                                entrySource = "AUTO_NOTIFY",
+                                tagsCsv = fresh.tagsCsv,
+                                refundTargetTxId = fresh.id,
+                                refundedAmountCny = 0.0
+                            )
+                        )
+                        val rId = dao.insertTransaction(refundTx)
+                        applyBalanceDelta(refundTx, sign = 1.0)
+                        return@withTransaction rId
+                    }
+                }
+            }
 
             val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
                 rawText = "${record.merchant} ${record.rawText}",
                 categoryId = record.categoryId,
                 type = record.type
             ).joinToString(",")
+            val effectiveType = if (record.type == "REFUND") "INCOME" else record.type
             val tx = normalizeTx(
                 TransactionEntity(
                     ledgerId = targetLedgerId,
                     accountId = targetAccountId,
-                    type = record.type,
+                    type = effectiveType,
                     amountCny = record.amount,
                     originalAmount = record.amount,
                     currencyCode = "CNY",
                     exchangeRate = 1.0,
-                    categoryId = record.categoryId,
+                    categoryId = if (record.type == "REFUND") "reimburse_in" else record.categoryId,
                     note = record.merchant.ifBlank { record.sourceApp },
                     timestamp = record.createdAt,
                     entrySource = "AUTO_NOTIFY",
@@ -773,10 +828,7 @@ class FinanceRepository(
     suspend fun undoAutoBookedTransaction(txId: Long): Boolean {
         if (txId <= 0L) return false
         return db.withTransaction {
-            val tx = dao.getTransactionById(txId) ?: return@withTransaction false
-            applyBalanceDelta(tx, sign = -1.0)
-            dao.deleteTransaction(tx)
-            true
+            deletePersistedTxInternal(txId)
         }
     }
 
@@ -795,34 +847,82 @@ class FinanceRepository(
         ledgerIdOverride: Long? = null,
         accountIdOverride: Long? = null
     ): Pair<Pair<Long, PendingAutoRecordEntity>, Pair<Int, List<String>>>? {
+        val bankAliases = runCatching { secureStore.getPreferencesOnce().accountBankAliases }.getOrDefault(emptyMap())
         val inserted = db.withTransaction {
             val pending = dao.getPendingAutoRecordById(recordId) ?: return@withTransaction null
             val ledgers = dao.getLedgersOnce()
             val accounts = dao.getAccountsOnce()
             val targetLedgerId = ledgerIdOverride ?: ledgers.firstOrNull { it.isDefault }?.id ?: ledgers.firstOrNull()?.id ?: 1L
+            val fundingHint = com.example.auto.FundingAccountResolver.extractFundingHint("${pending.accountHint} ${pending.rawText}")
+                ?: pending.accountHint
             val targetAccountId = when {
                 accountIdOverride != null -> accountIdOverride
                 pending.accountHint == "不记账户" -> TransactionEntity.NO_ACCOUNT_ID
-                else -> accounts.firstOrNull { acc ->
-                    pending.accountHint.isNotBlank() && acc.name.contains(pending.accountHint, ignoreCase = true)
-                }?.id ?: accounts.firstOrNull()?.id ?: TransactionEntity.NO_ACCOUNT_ID
+                else -> com.example.auto.FundingAccountResolver.resolveAccount(
+                    fundingHint = fundingHint,
+                    platformFallback = pending.sourceApp,
+                    accounts = accounts,
+                    bankAliases = bankAliases
+                )?.id ?: accounts.firstOrNull()?.id ?: TransactionEntity.NO_ACCOUNT_ID
             }
+
+            if (pending.type == "REFUND") {
+                val recent = dao.getAllTransactionsOnce()
+                val best = com.example.auto.RefundAutoMatcher.findCandidates(
+                    refundAmount = pending.amount,
+                    merchantOrNote = "${pending.merchant} ${pending.rawText}",
+                    refundTimestampMs = pending.createdAt,
+                    recentExpenses = recent
+                ).firstOrNull()
+                if (best != null) {
+                    val fresh = best.expenseTx
+                    val actualRefund = MoneyMath.roundCents(pending.amount.coerceIn(0.0, best.remainingRefundable))
+                    if (actualRefund > 0.0) {
+                        val updatedRefunded = MoneyMath.roundCents((fresh.refundedAmountCny + actualRefund).coerceAtMost(fresh.amountCny))
+                        dao.updateTransaction(fresh.copy(refundedAmountCny = updatedRefunded))
+                        val refundTx = normalizeTx(
+                            TransactionEntity(
+                                ledgerId = fresh.ledgerId,
+                                accountId = targetAccountId,
+                                type = "REFUND",
+                                amountCny = actualRefund,
+                                originalAmount = actualRefund,
+                                currencyCode = "CNY",
+                                exchangeRate = 1.0,
+                                categoryId = fresh.categoryId,
+                                note = "退款冲抵 · ${pending.merchant.ifBlank { fresh.note }}".take(200),
+                                timestamp = pending.createdAt,
+                                entrySource = if (pending.sourceApp.contains("AI")) "AI_BATCH" else "AUTO_NOTIFY",
+                                tagsCsv = fresh.tagsCsv,
+                                refundTargetTxId = fresh.id,
+                                refundedAmountCny = 0.0
+                            )
+                        )
+                        val txId = dao.insertTransaction(refundTx)
+                        applyBalanceDelta(refundTx, sign = 1.0)
+                        dao.deletePendingAutoRecordById(recordId)
+                        return@withTransaction txId to pending
+                    }
+                }
+            }
+
             val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
                 rawText = "${pending.merchant} ${pending.rawText}",
                 categoryId = pending.categoryId,
                 type = pending.type
             ).joinToString(",")
+            val effectiveType = if (pending.type == "REFUND") "INCOME" else pending.type
 
             val tx = normalizeTx(
                 TransactionEntity(
                     ledgerId = targetLedgerId,
                     accountId = targetAccountId,
-                    type = pending.type,
+                    type = effectiveType,
                     amountCny = pending.amount,
                     originalAmount = pending.amount,
                     currencyCode = "CNY",
                     exchangeRate = 1.0,
-                    categoryId = pending.categoryId,
+                    categoryId = if (pending.type == "REFUND") "reimburse_in" else pending.categoryId,
                     note = pending.merchant.ifBlank { pending.sourceApp },
                     timestamp = pending.createdAt,
                     entrySource = if (pending.sourceApp.contains("AI")) "AI_BATCH" else "AUTO_NOTIFY",
@@ -847,6 +947,7 @@ class FinanceRepository(
      * One-tap batch approval for all pending auto-detected & background AI-recognized records.
      */
     suspend fun confirmAllPendingAutoRecords(ledgerIdOverride: Long? = null): Int {
+        val bankAliases = runCatching { secureStore.getPreferencesOnce().accountBankAliases }.getOrDefault(emptyMap())
         val bookedCount = db.withTransaction {
             val pendingList = dao.getPendingAutoRecordsOnce()
             if (pendingList.isEmpty()) return@withTransaction 0
@@ -857,28 +958,77 @@ class FinanceRepository(
 
             var count = 0
             pendingList.forEach { pending ->
+                val fundingHint = com.example.auto.FundingAccountResolver.extractFundingHint("${pending.accountHint} ${pending.rawText}")
+                    ?: pending.accountHint
                 val matchedAccountId = if (pending.accountHint == "不记账户") {
                     TransactionEntity.NO_ACCOUNT_ID
                 } else {
-                    accounts.firstOrNull { acc ->
-                        pending.accountHint.isNotBlank() && acc.name.contains(pending.accountHint, ignoreCase = true)
-                    }?.id ?: defaultAccountId
+                    com.example.auto.FundingAccountResolver.resolveAccount(
+                        fundingHint = fundingHint,
+                        platformFallback = pending.sourceApp,
+                        accounts = accounts,
+                        bankAliases = bankAliases
+                    )?.id ?: defaultAccountId
                 }
+
+                if (pending.type == "REFUND") {
+                    val recent = dao.getAllTransactionsOnce()
+                    val best = com.example.auto.RefundAutoMatcher.findCandidates(
+                        refundAmount = pending.amount,
+                        merchantOrNote = "${pending.merchant} ${pending.rawText}",
+                        refundTimestampMs = pending.createdAt,
+                        recentExpenses = recent
+                    ).firstOrNull()
+                    if (best != null) {
+                        val fresh = best.expenseTx
+                        val actualRefund = MoneyMath.roundCents(pending.amount.coerceIn(0.0, best.remainingRefundable))
+                        if (actualRefund > 0.0) {
+                            val updatedRefunded = MoneyMath.roundCents((fresh.refundedAmountCny + actualRefund).coerceAtMost(fresh.amountCny))
+                            dao.updateTransaction(fresh.copy(refundedAmountCny = updatedRefunded))
+                            val refundTx = normalizeTx(
+                                TransactionEntity(
+                                    ledgerId = fresh.ledgerId,
+                                    accountId = matchedAccountId,
+                                    type = "REFUND",
+                                    amountCny = actualRefund,
+                                    originalAmount = actualRefund,
+                                    currencyCode = "CNY",
+                                    exchangeRate = 1.0,
+                                    categoryId = fresh.categoryId,
+                                    note = "退款冲抵 · ${pending.merchant.ifBlank { fresh.note }}".take(200),
+                                    timestamp = pending.createdAt,
+                                    entrySource = if (pending.sourceApp.contains("AI")) "AI_BATCH" else "AUTO_NOTIFY",
+                                    tagsCsv = fresh.tagsCsv,
+                                    refundTargetTxId = fresh.id,
+                                    refundedAmountCny = 0.0
+                                )
+                            )
+                            dao.insertTransaction(refundTx)
+                            applyBalanceDelta(refundTx, sign = 1.0)
+                            dao.deletePendingAutoRecordById(pending.id)
+                            count++
+                            return@forEach
+                        }
+                    }
+                }
+
+                val effectiveType = if (pending.type == "REFUND") "INCOME" else pending.type
+                val effectiveCat = if (pending.type == "REFUND") "reimburse_in" else pending.categoryId
                 val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
                     rawText = "${pending.merchant} ${pending.rawText}",
-                    categoryId = pending.categoryId,
-                    type = pending.type
+                    categoryId = effectiveCat,
+                    type = effectiveType
                 ).joinToString(",")
                 val tx = normalizeTx(
                     TransactionEntity(
                         ledgerId = targetLedgerId,
                         accountId = matchedAccountId,
-                        type = pending.type,
+                        type = effectiveType,
                         amountCny = pending.amount,
                         originalAmount = pending.amount,
                         currencyCode = "CNY",
                         exchangeRate = 1.0,
-                        categoryId = pending.categoryId,
+                        categoryId = effectiveCat,
                         note = pending.merchant.ifBlank { pending.sourceApp },
                         timestamp = pending.createdAt,
                         entrySource = if (pending.sourceApp.contains("AI")) "AI_BATCH" else "AUTO_NOTIFY",

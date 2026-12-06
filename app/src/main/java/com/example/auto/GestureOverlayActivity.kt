@@ -27,6 +27,21 @@ class GestureOverlayActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Mode 4 Quick Settings Tile direct in-place capture: collapse shade cleanly with ZERO UI jump!
+        if (intent?.getBooleanExtra(EXTRA_DIRECT_CAPTURE_ONLY, false) == true) {
+            val triggered = PaymentAccessibilityService.requestFallbackCaptureFromExternal(delayMs = 420L)
+            if (!triggered) {
+                Toast.makeText(
+                    applicationContext,
+                    "请先在「手势工坊 / 自动记账中心」开启无障碍服务以支持原地补记",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            finish()
+            return
+        }
+
         val store = LocalSecureStore(applicationContext)
 
         setContent {
@@ -73,5 +88,6 @@ class GestureOverlayActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_SOURCE_PACKAGE = "extra_source_package"
+        const val EXTRA_DIRECT_CAPTURE_ONLY = "extra_direct_capture_only"
     }
 }

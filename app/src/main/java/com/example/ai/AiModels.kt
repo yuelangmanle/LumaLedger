@@ -125,7 +125,7 @@ enum class DraftMatchOrigin(val badgeLabel: String) {
 @Immutable
 data class ParsedTransactionDraft(
     val id: String,
-    val type: String, // "EXPENSE", "INCOME", or "TRANSFER"
+    val type: String, // "EXPENSE", "INCOME", "TRANSFER", or "REFUND"
     val amount: Double,
     val currencyCode: String = "CNY",
     val categoryId: String,
@@ -140,7 +140,11 @@ data class ParsedTransactionDraft(
     val dateLabel: String = "",
     val matchOrigin: DraftMatchOrigin = DraftMatchOrigin.BUILTIN_RULE,
     val matchedRuleName: String = "",
-    val selected: Boolean = true
+    val selected: Boolean = true,
+    val isRefundedOrder: Boolean = false,
+    val orderNo: String = "",
+    val matchedOriginalTxId: Long? = null,
+    val refundReason: String = ""
 )
 
 @Immutable

@@ -22,6 +22,15 @@
             <action android:name="com.apilot.action.PICK_API_CONFIG" />
         </intent>
         <intent>
+            <action android:name="com.apilot.intent.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
+            <action android:name="com.example.api_manager.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
+            <action android:name="com.api_manager.action.PICK_API_CONFIG" />
+        </intent>
+        <intent>
             <action android:name="com.yuelangmanle.apilot.action.PICK_API_CONFIG" />
         </intent>
         <intent>
@@ -37,7 +46,22 @@
             <action android:name="apilot.intent.action.PICK_API_CONFIG" />
         </intent>
         <intent>
+            <action android:name="com.apilot.action.PICK_API_CONFIG" />
+            <data android:mimeType="*/*" />
+        </intent>
+        <intent>
             <action android:name="com.apilot.action.IMPORT_API_CONFIGS" />
+        </intent>
+        <intent>
+            <action android:name="com.apilot.action.IMPORT_API_CONFIGS" />
+            <data android:mimeType="application/json" />
+        </intent>
+        <intent>
+            <action android:name="com.apilot.intent.action.IMPORT_API_CONFIGS" />
+            <data android:mimeType="application/json" />
+        </intent>
+        <intent>
+            <action android:name="com.example.api_manager.action.IMPORT_API_CONFIGS" />
             <data android:mimeType="application/json" />
         </intent>
         <intent>
@@ -60,6 +84,15 @@
             <action android:name="com.apilot.action.GRANT_GATEWAY" />
         </intent>
         <intent>
+            <action android:name="com.apilot.intent.action.GRANT_GATEWAY" />
+        </intent>
+        <intent>
+            <action android:name="com.example.api_manager.action.GRANT_GATEWAY" />
+        </intent>
+        <intent>
+            <action android:name="com.api_manager.action.GRANT_GATEWAY" />
+        </intent>
+        <intent>
             <action android:name="com.yuelangmanle.apilot.action.GRANT_GATEWAY" />
         </intent>
         <intent>
@@ -74,6 +107,10 @@
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="apilot" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="apimanager" />
         </intent>
     </queries>
 

@@ -66,6 +66,7 @@ import com.example.data.TransactionEntity
 import com.example.data.normalizeTagsCsv
 import com.example.data.normalizeTagsList
 import com.example.ui.components.LumaBottomSheet
+import com.example.ui.components.LumaCalendarDatePickerDialog
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaGlassCard
@@ -74,6 +75,7 @@ import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
+import com.example.ui.components.epochMillisToDayKey
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
@@ -81,7 +83,9 @@ import com.example.viewmodel.AiUiState
 import com.example.viewmodel.FinanceDashboardState
 import com.example.viewmodel.QuickEntryTab
 import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -149,7 +153,10 @@ fun QuickEntrySheet(
     var note by remember(editingTx) { mutableStateOf(editingTx?.note ?: "") }
     var reimburseMode by remember(editingTx) { mutableStateOf(editingTx?.reimburseStatus ?: "NONE") }
     var aaPeopleCount by remember { mutableIntStateOf(2) }
-    var manualDateOffsetDays by remember(editingTx) { mutableIntStateOf(0) }
+    var selectedDateMillis by remember(editingTx, state.selectedDayFilterMillis) {
+        mutableLongStateOf(editingTx?.timestamp ?: state.selectedDayFilterMillis ?: System.currentTimeMillis())
+    }
+    var showManualCalendarPicker by remember { mutableStateOf(false) }
     var showCustomCategoryCreator by remember { mutableStateOf(false) }
 
     // Multi-Tag & Quick Template State
@@ -559,32 +566,71 @@ fun QuickEntrySheet(
                         }
                     }
 
-                    // Quick Relative Date Pills for manual back-dating (今天 / 昨天 / 前天)
-                    if (editingTx == null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("记账日期", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                            listOf(0 to "今天", 1 to "昨天", 2 to "前天").forEach { (offset, label) ->
-                                val active = manualDateOffsetDays == offset
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (active) luma.fabContainer else luma.glassSurface)
-                                        .border(0.7.dp, if (active) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(10.dp))
-                                        .clickable { manualDateOffsetDays = offset }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) luma.fabContent else luma.textSecondary,
-                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                }
+                    // Full Calendar Date Selector (available for BOTH new & edited transactions!)
+                    val todayKey = remember { epochMillisToDayKey(System.currentTimeMillis()) }
+                    val yesterdayKey = remember {
+                        epochMillisToDayKey(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }.timeInMillis)
+                    }
+                    val beforeYesterdayKey = remember {
+                        epochMillisToDayKey(Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -2) }.timeInMillis)
+                    }
+                    val selectedDayKey = remember(selectedDateMillis) { epochMillisToDayKey(selectedDateMillis) }
+                    val isCustomDate = selectedDayKey != todayKey && selectedDayKey != yesterdayKey && selectedDayKey != beforeYesterdayKey
+                    val customDateLabel = remember(selectedDateMillis) {
+                        SimpleDateFormat("M月d日", Locale.CHINA).format(Date(selectedDateMillis))
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("记账日期", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                        listOf(
+                            Triple(0, "今天", todayKey),
+                            Triple(1, "昨天", yesterdayKey),
+                            Triple(2, "前天", beforeYesterdayKey)
+                        ).forEach { (offset, label, key) ->
+                            val active = selectedDayKey == key
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (active) luma.fabContainer else luma.subtleFill)
+                                    .border(0.7.dp, if (active) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        selectedDateMillis = Calendar.getInstance().apply {
+                                            if (offset > 0) add(Calendar.DAY_OF_YEAR, -offset)
+                                        }.timeInMillis
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (active) luma.fabContent else luma.textSecondary,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                                )
                             }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .testTag("manual_calendar_date_button")
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isCustomDate) luma.champagne else luma.subtleFill)
+                                .border(
+                                    0.7.dp,
+                                    if (isCustomDate) Color.Transparent else luma.champagne.copy(alpha = 0.40f),
+                                    RoundedCornerShape(10.dp)
+                                )
+                                .clickable { showManualCalendarPicker = true }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = if (isCustomDate) "$customDateLabel ▾" else "选日期 ▾",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isCustomDate) Color.White else luma.champagne,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
 
@@ -623,6 +669,67 @@ fun QuickEntrySheet(
                         }
                     }
 
+                    // Live Calculator Expression & Result Readout Bar (always visible right above the keypad!)
+                    val curSymbol = FinanceCatalog.findCurrency(currencyCode).symbol
+                    val liveEvaluated = MoneyMath.evaluateExpression(amountExpr)
+                    val hasOperator = amountExpr.contains('+') || amountExpr.contains('-')
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manual_keypad_live_display")
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(luma.subtleFill)
+                            .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = if (hasOperator) "计算算式" else "当前金额",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.textTertiary
+                            )
+                            Text(
+                                text = if (amountExpr.isBlank()) "${curSymbol}0.00" else "$curSymbol$amountExpr",
+                                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                                color = if (amountExpr.isBlank()) luma.textTertiary else luma.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (hasOperator && liveEvaluated > 0.0) {
+                                Text(
+                                    text = "= $curSymbol${String.format(Locale.US, "%.2f", liveEvaluated)}",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = when (flowIdx) {
+                                        1 -> luma.incomeGreen
+                                        2 -> luma.champagne
+                                        else -> luma.expenseCoral
+                                    },
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (amountExpr.isNotEmpty()) {
+                                Text(
+                                    text = "清零",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textSecondary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(luma.glassSurface)
+                                        .clickable { amountExpr = "" }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
                     CalculatorKeypad(
                         onKey = { key ->
                             amountExpr = when (key) {
@@ -656,11 +763,7 @@ fun QuickEntrySheet(
                                 if (pendingCustomTags.isNotEmpty()) onAddCustomTags(pendingCustomTags)
                                 val mergedTagsCsv = if (type == "TRANSFER") "" else normalizeTagsCsv((selectedTags + pendingCustomTags).joinToString(","))
 
-                                val resolvedManualTimestamp = editingTx?.timestamp ?: if (manualDateOffsetDays == 0) {
-                                    System.currentTimeMillis()
-                                } else {
-                                    Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -manualDateOffsetDays) }.timeInMillis
-                                }
+                                val resolvedManualTimestamp = selectedDateMillis
 
                                 val tx = TransactionEntity(
                                     id = editingTx?.id ?: 0L,
@@ -1019,6 +1122,19 @@ fun QuickEntrySheet(
         }
     }
 
+    // Manual Entry Full Calendar Day Picker
+    if (showManualCalendarPicker) {
+        LumaCalendarDatePickerDialog(
+            selectedDateMillis = selectedDateMillis,
+            onSelectDate = { millis -> selectedDateMillis = millis },
+            onDismiss = { showManualCalendarPicker = false },
+            title = "选择记账日期",
+            eyebrow = "ENTRY DATE",
+            subtitle = "支持补记历史任意日期或修改当前账单日期",
+            dailySpendMap = state.dailySpendByDayKey
+        )
+    }
+
     // Custom Category Creator Modal (36+ icons & 10 curated Morandi colors)
     if (showCustomCategoryCreator) {
         CustomCategoryCreatorDialog(
@@ -1185,6 +1301,7 @@ private fun ParsedDraftsPreviewSection(
     var editingCategoryDraftId by remember { mutableStateOf<String?>(null) }
     var editingTagsDraftId by remember { mutableStateOf<String?>(null) }
     var editingAmountDraft by remember { mutableStateOf<ParsedTransactionDraft?>(null) }
+    var editingDateDraft by remember { mutableStateOf<ParsedTransactionDraft?>(null) }
 
     if (aiState.isParsing) {
         Row(
@@ -1228,7 +1345,7 @@ private fun ParsedDraftsPreviewSection(
                             color = luma.textSecondary,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(luma.hairline.copy(alpha = 0.45f))
+                                .background(luma.subtleFill)
                                 .clickable { showRawOcrText = !showRawOcrText }
                                 .padding(horizontal = 7.dp, vertical = 3.dp)
                         )
@@ -1253,7 +1370,7 @@ private fun ParsedDraftsPreviewSection(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
-                        .background(luma.hairline.copy(alpha = 0.28f))
+                        .background(luma.subtleFill)
                         .padding(10.dp)
                 ) {
                     Text(
@@ -1324,13 +1441,15 @@ private fun ParsedDraftsPreviewSection(
                 val catPickerOpen = editingCategoryDraftId == draft.id
                 val tagPickerOpen = editingTagsDraftId == draft.id
                 val isTransfer = draft.type == "TRANSFER"
+                val isRefund = draft.type == "REFUND"
                 val isIncome = draft.type == "INCOME"
                 val typeColor = when {
-                    isIncome -> luma.incomeGreen
+                    isRefund || isIncome -> luma.incomeGreen
                     isTransfer -> luma.champagne
                     else -> luma.expenseCoral
                 }
                 val typeLabel = when {
+                    isRefund -> "退款冲抵"
                     isIncome -> "收入"
                     isTransfer -> "划转"
                     else -> "支出"
@@ -1340,6 +1459,34 @@ private fun ParsedDraftsPreviewSection(
                     DraftMatchOrigin.LEARNED_MEMORY -> "🧠 自学习"
                     DraftMatchOrigin.BUILTIN_RULE -> "⚡ 内置规则"
                     DraftMatchOrigin.AI_MODEL -> "✨ AI 解析"
+                }
+                val refundCandidates = remember(
+                    draft.id,
+                    draft.type,
+                    draft.amount,
+                    draft.note,
+                    draft.orderNo,
+                    state.allTransactions
+                ) {
+                    if (draft.type == "REFUND") {
+                        com.example.auto.RefundAutoMatcher.findCandidates(
+                            refundAmount = draft.amount,
+                            merchantOrNote = draft.note,
+                            orderNo = draft.orderNo,
+                            refundTimestampMs = draft.timestampMillis ?: System.currentTimeMillis(),
+                            recentExpenses = state.allTransactions
+                        )
+                    } else {
+                        emptyList()
+                    }
+                }
+                val activeRefundMatch = remember(refundCandidates, draft.matchedOriginalTxId) {
+                    when {
+                        draft.matchedOriginalTxId == -1L -> null
+                        draft.matchedOriginalTxId != null -> refundCandidates.firstOrNull { it.expenseTx.id == draft.matchedOriginalTxId }
+                            ?: refundCandidates.firstOrNull()
+                        else -> refundCandidates.firstOrNull()
+                    }
                 }
 
                 LumaGlassCard(cornerRadius = 18.dp, contentPadding = 12.dp) {
@@ -1356,7 +1503,7 @@ private fun ParsedDraftsPreviewSection(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                // 3-way Type Cycle: EXPENSE -> INCOME -> TRANSFER
+                                // 4-way Type Cycle: EXPENSE -> INCOME -> REFUND -> TRANSFER
                                 Text(
                                     text = "$typeLabel ↻",
                                     style = MaterialTheme.typography.labelSmall,
@@ -1368,23 +1515,43 @@ private fun ParsedDraftsPreviewSection(
                                         .clickable {
                                             val nextType = when (draft.type) {
                                                 "EXPENSE" -> "INCOME"
-                                                "INCOME" -> "TRANSFER"
+                                                "INCOME" -> "REFUND"
+                                                "REFUND" -> "TRANSFER"
                                                 else -> "EXPENSE"
                                             }
-                                            if (nextType == "TRANSFER") {
-                                                onUpdateDraft(
+                                            when (nextType) {
+                                                "TRANSFER" -> onUpdateDraft(
                                                     draft.copy(
                                                         type = "TRANSFER",
                                                         categoryId = "transfer",
                                                         toAccountHint = draft.toAccountHint.ifBlank { "信用卡" },
-                                                        tags = emptyList()
+                                                        tags = emptyList(),
+                                                        matchedOriginalTxId = null
                                                     ),
                                                     false
                                                 )
-                                            } else {
-                                                val newCat = FinanceCatalog.guessCategory(draft.note, nextType).id
-                                                val newTags = com.example.ai.SmartTaggingEngine.inferTags(draft.note, newCat, nextType)
-                                                onUpdateDraft(draft.copy(type = nextType, categoryId = newCat, tags = newTags), true)
+                                                "REFUND" -> onUpdateDraft(
+                                                    draft.copy(
+                                                        type = "REFUND",
+                                                        categoryId = "reimburse_in",
+                                                        isRefundedOrder = false,
+                                                        matchedOriginalTxId = null
+                                                    ),
+                                                    false
+                                                )
+                                                else -> {
+                                                    val newCat = FinanceCatalog.guessCategory(draft.note, nextType).id
+                                                    val newTags = com.example.ai.SmartTaggingEngine.inferTags(draft.note, newCat, nextType)
+                                                    onUpdateDraft(
+                                                        draft.copy(
+                                                            type = nextType,
+                                                            categoryId = newCat,
+                                                            tags = newTags,
+                                                            matchedOriginalTxId = null
+                                                        ),
+                                                        true
+                                                    )
+                                                }
                                             }
                                         }
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1414,31 +1581,19 @@ private fun ParsedDraftsPreviewSection(
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
-                                // Relative Date Pill (click to cycle 今天 -> 昨天 -> 前天)
+                                // Full Calendar Date Pill (tap to open monthly calendar picker!)
                                 val displayDate = draft.dateLabel.ifBlank { "今天" }
                                 Text(
-                                    text = displayDate,
+                                    text = "$displayDate ▾",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (draft.dateLabel.isNotBlank()) luma.sapphire else luma.textTertiary,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .background(
                                             if (draft.dateLabel.isNotBlank()) luma.sapphire.copy(alpha = 0.12f)
-                                            else luma.hairline.copy(alpha = 0.45f)
+                                            else luma.subtleFill
                                         )
-                                        .clickable {
-                                            val (nextLabel, daysBack) = when (draft.dateLabel) {
-                                                "" -> "昨天" to 1
-                                                "昨天" -> "前天" to 2
-                                                else -> "" to 0
-                                            }
-                                            val nextTs = if (daysBack == 0) {
-                                                null
-                                            } else {
-                                                Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -daysBack) }.timeInMillis
-                                            }
-                                            onUpdateDraft(draft.copy(dateLabel = nextLabel, timestampMillis = nextTs), false)
-                                        }
+                                        .clickable { editingDateDraft = draft }
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 )
                                 Text(
@@ -1450,6 +1605,99 @@ private fun ParsedDraftsPreviewSection(
 
                             Spacer(Modifier.height(3.dp))
                             Text(draft.note, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+
+                            // Refunded e-commerce order guard: unchecked by default with 1-tap convert to refund offset
+                            if (draft.isRefundedOrder && !isRefund) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(luma.warningAmber.copy(alpha = 0.12f))
+                                        .border(0.6.dp, luma.warningAmber.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "已退款 · 默认不计支出",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.warningAmber,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = "转为退款冲抵",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.incomeGreen,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .testTag("convert_refunded_order_${draft.id}")
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(luma.incomeGreen.copy(alpha = 0.14f))
+                                            .clickable {
+                                                onUpdateDraft(
+                                                    draft.copy(
+                                                        type = "REFUND",
+                                                        categoryId = "reimburse_in",
+                                                        selected = true,
+                                                        isRefundedOrder = false,
+                                                        matchedOriginalTxId = null
+                                                    ),
+                                                    false
+                                                )
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+
+                            // Smart original-expense linkage banner for REFUND drafts (tap to cycle candidate or unlink)
+                            if (isRefund) {
+                                Spacer(Modifier.height(4.dp))
+                                val dateFmt = remember { SimpleDateFormat("M/d", Locale.CHINA) }
+                                val matchBannerText = when {
+                                    activeRefundMatch != null -> {
+                                        val exp = activeRefundMatch.expenseTx
+                                        val dStr = dateFmt.format(Date(exp.timestamp))
+                                        "智能关联原单：${exp.note.take(14)} ($dStr · 可退¥${String.format(Locale.US, "%.2f", activeRefundMatch.remainingRefundable)})"
+                                    }
+                                    draft.matchedOriginalTxId == -1L -> "已设为不关联原单 · 将按退款收入入账（点此切换）"
+                                    else -> "未命中近 45 天原支出 · 将按退款收入入账（顶部可自选收款账户）"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("refund_match_banner_${draft.id}")
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(luma.incomeGreen.copy(alpha = 0.11f))
+                                        .border(0.6.dp, luma.incomeGreen.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                                        .clickable(enabled = refundCandidates.isNotEmpty()) {
+                                            val curIdx = if (draft.matchedOriginalTxId == -1L) {
+                                                refundCandidates.size
+                                            } else {
+                                                val idx = refundCandidates.indexOfFirst { it.expenseTx.id == activeRefundMatch?.expenseTx?.id }
+                                                if (idx < 0) 0 else idx
+                                            }
+                                            val nextIdx = (curIdx + 1) % (refundCandidates.size + 1)
+                                            val nextTargetId = if (nextIdx == refundCandidates.size) {
+                                                -1L
+                                            } else {
+                                                refundCandidates[nextIdx].expenseTx.id
+                                            }
+                                            onUpdateDraft(draft.copy(matchedOriginalTxId = nextTargetId), false)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = if (refundCandidates.size > 1) "$matchBannerText ↻" else matchBannerText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.incomeGreen,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
 
                             // AA Split Breakdown Badge when applicable
                             if (draft.aaParticipantCount >= 2 || draft.splitAmount > 0.0) {
@@ -1498,7 +1746,7 @@ private fun ParsedDraftsPreviewSection(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(8.dp))
-                                            .background(luma.hairline.copy(alpha = 0.45f))
+                                            .background(luma.subtleFill)
                                             .clickable {
                                                 editingTagsDraftId = if (tagPickerOpen) null else draft.id
                                                 editingCategoryDraftId = null
@@ -1516,14 +1764,14 @@ private fun ParsedDraftsPreviewSection(
                         }
                         val cur = FinanceCatalog.findCurrency(draft.currencyCode)
                         val sign = when {
-                            isIncome -> "+"
+                            isIncome || isRefund -> "+"
                             isTransfer -> "⇄"
                             else -> "-"
                         }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(luma.hairline.copy(alpha = 0.35f))
+                                .background(luma.subtleFill)
                                 .clickable { editingAmountDraft = draft }
                                 .padding(horizontal = 8.dp, vertical = 5.dp)
                         ) {
@@ -1531,7 +1779,7 @@ private fun ParsedDraftsPreviewSection(
                                 text = "$sign${cur.symbol}${String.format(Locale.US, "%.2f", draft.amount)}",
                                 style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                                 color = when {
-                                    isIncome -> luma.incomeGreen
+                                    isIncome || isRefund -> luma.incomeGreen
                                     isTransfer -> luma.champagne
                                     else -> luma.textPrimary
                                 }
@@ -1542,14 +1790,14 @@ private fun ParsedDraftsPreviewSection(
                     // Inline quick category correction strip (teaches UserLearningMemory automatically!)
                     if (catPickerOpen && !isTransfer) {
                         Spacer(Modifier.height(8.dp))
-                        val candidates = if (isIncome) FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
+                        val candidates = if (isIncome || isRefund) FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(candidates, key = { "${draft.id}_cat_${it.id}" }) { option ->
                                 val active = option.id == draft.categoryId
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (active) option.color else luma.hairline.copy(alpha = 0.45f))
+                                        .background(if (active) option.color else luma.subtleFill)
                                         .clickable {
                                             onUpdateDraft(draft.copy(categoryId = option.id), true)
                                             editingCategoryDraftId = null
@@ -1575,7 +1823,7 @@ private fun ParsedDraftsPreviewSection(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (active) luma.champagne else luma.hairline.copy(alpha = 0.45f))
+                                        .background(if (active) luma.champagne else luma.subtleFill)
                                         .clickable {
                                             val next = if (active) draft.tags - candidateTag else (draft.tags + candidateTag).distinct().take(5)
                                             onUpdateDraft(draft.copy(tags = next), true)
@@ -1648,6 +1896,21 @@ private fun ParsedDraftsPreviewSection(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+    }
+
+    editingDateDraft?.let { target ->
+        LumaCalendarDatePickerDialog(
+            selectedDateMillis = target.timestampMillis ?: System.currentTimeMillis(),
+            onSelectDate = { millis ->
+                val label = SimpleDateFormat("M月d日", Locale.CHINA).format(Date(millis))
+                onUpdateDraft(target.copy(dateLabel = label, timestampMillis = millis), false)
+                editingDateDraft = null
+            },
+            onDismiss = { editingDateDraft = null },
+            title = "修改草稿日期",
+            eyebrow = "DRAFT DATE",
+            subtitle = "选择此笔账单的准确发生日期"
+        )
     }
 }
 

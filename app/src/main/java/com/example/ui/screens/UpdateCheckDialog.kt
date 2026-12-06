@@ -166,7 +166,7 @@ fun UpdateCheckDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(luma.hairline.copy(alpha = 0.35f))
+                            .background(luma.subtleFill)
                             .padding(vertical = 26.dp, horizontal = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -291,7 +291,7 @@ fun UpdateCheckDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(luma.hairline.copy(alpha = 0.35f))
+                            .background(luma.subtleFill)
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -376,7 +376,7 @@ fun UpdateCheckDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(luma.hairline.copy(alpha = 0.25f))
+                    .background(luma.subtleFill)
                     .clickable { editingRepo = !editingRepo }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,

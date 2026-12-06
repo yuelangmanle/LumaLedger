@@ -30,8 +30,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -62,12 +60,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.auto.CornerHotzoneMode
 import com.example.auto.CustomGestureConfig
 import com.example.auto.EdgeSide
 import com.example.auto.GestureAction
 import com.example.auto.GestureAppShield
 import com.example.auto.GestureCaptureResultMode
 import com.example.auto.GestureTrigger
+import com.example.auto.VolumeKeyTriggerMode
+import com.example.ui.components.LumaGlassOptionPickerDialog
+import com.example.ui.components.LumaPickerOption
 import com.example.auto.NotificationCaptureDiagnostics
 import com.example.auto.NotificationHelper
 import com.example.auto.ScreenStrokeRecognizer
@@ -297,7 +299,7 @@ fun GestureStrokePadDialog(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(luma.hairline.copy(alpha = 0.55f))
+                                        .background(luma.subtleFill)
                                         .clickable {
                                             if (action != GestureAction.NONE) {
                                                 onDismiss()
@@ -350,8 +352,12 @@ fun GestureStudioDialog(
         verticalFraction: Float?,
         heightDp: Int?,
         longPressCapture: Boolean?,
+        swipeDownCapture: Boolean?,
+        volumeKeyMode: VolumeKeyTriggerMode?,
+        cornerHotzoneMode: CornerHotzoneMode?,
+        qsTileDirectCapture: Boolean?,
         resultMode: GestureCaptureResultMode?
-    ) -> Unit = { _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onOpenStrokePad: () -> Unit
 ) {
     val luma = LocalLumaColors.current
@@ -359,6 +365,7 @@ fun GestureStudioDialog(
     val accessibilityEnabled = NotificationHelper.isAccessibilityServiceEnabled(context)
     val isA11yBound by NotificationCaptureDiagnostics.isAccessibilityBound.collectAsStateWithLifecycle()
     var customBlockInput by remember { mutableStateOf("") }
+    var pickingActionForTrigger by remember { mutableStateOf<GestureTrigger?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -383,12 +390,12 @@ fun GestureStudioDialog(
                     LumaModalHeader(
                         eyebrow = "GESTURE STUDIO",
                         title = "全局手势与跨应用补记",
-                        subtitle = "无悬浮球侧边隐形热区 · 一键补记当前页 · 6 种一笔画与游戏防误触",
+                        subtitle = "4 种无悬浮球跨应用原地补记方案任选 · 不跳离当前付款页",
                         onDismiss = onDismiss
                     )
                 }
 
-                // 0. Ball-Free Cross-App Invisible Edge Strip & Fallback Capture Mode
+                // 0. All-4-Mode Ball-Free Cross-App In-Place Capture Hub
                 item {
                     LumaGlassCard {
                         Row(
@@ -402,47 +409,40 @@ fun GestureStudioDialog(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "跨应用侧边隐形热区（无悬浮球）",
+                                        text = "跨应用原地补记（4 种无悬浮球触发任选）",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = luma.textPrimary,
                                         fontWeight = FontWeight.SemiBold
                                     )
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(
-                                                if (accessibilityEnabled || isA11yBound) luma.incomeGreen.copy(alpha = 0.16f)
-                                                else luma.warningAmber.copy(alpha = 0.16f)
-                                            )
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = when {
-                                                accessibilityEnabled && isA11yBound -> "无障碍运行中"
-                                                accessibilityEnabled -> "已授权"
-                                                else -> "需开启无障碍"
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (accessibilityEnabled || isA11yBound) luma.incomeGreen else luma.warningAmber,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
                                 }
                                 Spacer(Modifier.height(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (accessibilityEnabled || isA11yBound) luma.incomeGreen.copy(alpha = 0.16f)
+                                            else luma.warningAmber.copy(alpha = 0.16f)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            accessibilityEnabled && isA11yBound -> "无障碍运行中 · 全部 4 种触发就绪"
+                                            accessibilityEnabled -> "无障碍已授权 · 就绪"
+                                            else -> "需先开启「光羽无障碍服务」才能跨应用原地识别"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (accessibilityEnabled || isA11yBound) luma.incomeGreen else luma.warningAmber,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Spacer(Modifier.height(6.dp))
                                 Text(
-                                    text = "在任意其他 App 中生效：屏幕边缘 14dp 全透明细条，彻底无悬浮球不挡界面。向内轻滑唤起画板，长按热区直接识别当前页金额补记（自动记账漏记时一秒补救）。",
+                                    text = "受 Android 系统安全限制，其他 App 内无法拦截双指下滑（仅光羽 App 内可用双指）。以下 4 种方式均为纯无悬浮球方案，触发后直接留在当前付款/订单页原地识别，绝不跳走：",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.textSecondary
                                 )
                             }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = config.edgeStripEnabled,
-                                onCheckedChange = { enabled ->
-                                    onSetEdgeStripConfig(enabled, null, null, null, null, null)
-                                },
-                                modifier = Modifier.testTag("switch_edge_strip_enabled")
-                            )
                         }
 
                         if (!accessibilityEnabled && !isA11yBound) {
@@ -468,94 +468,223 @@ fun GestureStudioDialog(
                         HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
                         Spacer(Modifier.height(10.dp))
 
-                        // Edge Side + Vertical Position
-                        Text("热区贴边位置与高度（切换时屏幕边缘会高亮预览 1.8 秒）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            EdgeSide.entries.forEach { side ->
-                                val selected = config.edgeSide == side
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) luma.fabContainer else luma.hairline.copy(alpha = 0.55f))
-                                        .clickable {
-                                            onSetEdgeStripConfig(null, side, null, null, null, null)
-                                        }
-                                        .padding(vertical = 9.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (selected) "✓ ${side.label}" else side.label,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (selected) luma.fabContent else luma.textSecondary,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(8.dp))
-                        val posPresets = listOf(
-                            0.22f to "偏上 22%",
-                            0.36f to "居中 36%",
-                            0.54f to "偏下 54%"
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            posPresets.forEach { (fraction, label) ->
-                                val selected = abs(config.edgeVerticalFraction - fraction) < 0.06f
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) luma.champagne.copy(alpha = 0.2f) else luma.hairline.copy(alpha = 0.45f))
-                                        .border(
-                                            0.6.dp,
-                                            if (selected) luma.champagne.copy(alpha = 0.5f) else Color.Transparent,
-                                            RoundedCornerShape(10.dp)
-                                        )
-                                        .clickable {
-                                            onSetEdgeStripConfig(null, null, fraction, null, null, null)
-                                        }
-                                        .padding(vertical = 7.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) luma.champagne else luma.textSecondary,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(10.dp))
+                        // Mode 1: Anti-Conflict Edge Strip (Vertical DOWN Swipe / Long Press)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("长按热区直接「补记当前页」", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
+                                Text("方式 1 · 侧边防冲突隐形条（沿边下滑原地补记）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "无需打开画板，在付款/订单页长按边缘 0.4 秒即自动识别当前页面消费金额",
+                                    text = "20dp 透明贴边条已屏蔽系统返回冲突；沿边缘向下轻滑即原地识别，绝不跳画板",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.textSecondary
                                 )
                             }
                             Switch(
-                                checked = config.edgeLongPressCapture,
+                                checked = config.edgeStripEnabled,
                                 onCheckedChange = { enabled ->
-                                    onSetEdgeStripConfig(null, null, null, null, enabled, null)
+                                    onSetEdgeStripConfig(enabled, null, null, null, null, null, null, null, null, null)
                                 },
-                                modifier = Modifier.testTag("switch_edge_long_press_capture")
+                                modifier = Modifier.testTag("switch_edge_strip_enabled")
+                            )
+                        }
+
+                        if (config.edgeStripEnabled) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                EdgeSide.entries.forEach { side ->
+                                    val selected = config.edgeSide == side
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) luma.fabContainer else luma.subtleFill)
+                                            .clickable {
+                                                onSetEdgeStripConfig(null, side, null, null, null, null, null, null, null, null)
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (selected) "✓ ${side.label}" else side.label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) luma.fabContent else luma.textSecondary,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            val posPresets = listOf(0.22f to "偏上 22%", 0.36f to "居中 36%", 0.54f to "偏下 54%")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                posPresets.forEach { (fraction, label) ->
+                                    val selected = abs(config.edgeVerticalFraction - fraction) < 0.06f
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (selected) luma.champagne.copy(alpha = 0.18f) else luma.subtleFill)
+                                            .border(
+                                                0.6.dp,
+                                                if (selected) luma.champagne.copy(alpha = 0.5f) else Color.Transparent,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                onSetEdgeStripConfig(null, null, fraction, null, null, null, null, null, null, null)
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) luma.champagne else luma.textSecondary,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("沿边向下轻滑直接补记（推荐）", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                                Switch(
+                                    checked = config.edgeSwipeDownCapture,
+                                    onCheckedChange = { v ->
+                                        onSetEdgeStripConfig(null, null, null, null, null, v, null, null, null, null)
+                                    },
+                                    modifier = Modifier.testTag("switch_edge_swipe_down_capture")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("同时支持长按边缘 0.36 秒补记", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                                Switch(
+                                    checked = config.edgeLongPressCapture,
+                                    onCheckedChange = { v ->
+                                        onSetEdgeStripConfig(null, null, null, null, v, null, null, null, null, null)
+                                    },
+                                    modifier = Modifier.testTag("switch_edge_long_press_capture")
+                                )
+                            }
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
+                        Spacer(Modifier.height(10.dp))
+
+                        // Mode 2: Hardware Volume Key Trigger
+                        Text("方式 2 · 实体音量键触发（100% 盲操零遮挡 · 最稳定）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "单按音量键仍正常调音量；游戏/视频内自动暂停监听",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VolumeKeyTriggerMode.entries.forEach { mode ->
+                                val selected = config.volumeKeyTriggerMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) luma.fabContainer else luma.subtleFill)
+                                        .clickable {
+                                            onSetEdgeStripConfig(null, null, null, null, null, null, mode, null, null, null)
+                                        }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        .testTag("vol_mode_${mode.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) luma.fabContent else luma.textSecondary,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
+                        Spacer(Modifier.height(10.dp))
+
+                        // Mode 3: Top-Corner Invisible Hotzone
+                        Text("方式 3 · 顶部角落隐形下拉热区（状态栏下方轻拉）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CornerHotzoneMode.entries.forEach { mode ->
+                                val selected = config.cornerHotzoneMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) luma.fabContainer else luma.subtleFill)
+                                        .clickable {
+                                            onSetEdgeStripConfig(null, null, null, null, null, null, null, mode, null, null)
+                                        }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        .testTag("corner_mode_${mode.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) luma.fabContent else luma.textSecondary,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
+                        Spacer(Modifier.height(10.dp))
+
+                        // Mode 4: Quick Settings Tile Direct In-Place Capture
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("方式 4 · 下拉控制中心磁贴直接原地补记", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = "在系统控制中心添加「光羽补记当前页」磁贴，点击自动收起通知栏并识别原页面",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = config.qsTileDirectCapture,
+                                onCheckedChange = { enabled ->
+                                    onSetEdgeStripConfig(null, null, null, null, null, null, null, null, enabled, null)
+                                },
+                                modifier = Modifier.testTag("switch_qs_tile_direct_capture")
                             )
                         }
 
@@ -563,7 +692,7 @@ fun GestureStudioDialog(
                         HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
                         Spacer(Modifier.height(10.dp))
 
-                        Text("手势补记识别出金额后的入账方式", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                        Text("触发补记识别出金额后的入账方式", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
                         Spacer(Modifier.height(8.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             GestureCaptureResultMode.entries.forEach { mode ->
@@ -574,7 +703,7 @@ fun GestureStudioDialog(
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(
                                             if (selected) luma.champagne.copy(alpha = 0.14f)
-                                            else luma.hairline.copy(alpha = 0.4f)
+                                            else luma.subtleFill
                                         )
                                         .border(
                                             0.8.dp,
@@ -582,7 +711,7 @@ fun GestureStudioDialog(
                                             RoundedCornerShape(14.dp)
                                         )
                                         .clickable {
-                                            onSetEdgeStripConfig(null, null, null, null, null, mode)
+                                            onSetEdgeStripConfig(null, null, null, null, null, null, null, null, null, mode)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
                                         .testTag("capture_mode_${mode.name.lowercase()}"),
@@ -730,7 +859,7 @@ fun GestureStudioDialog(
                                             when {
                                                 explicitlyBlocked -> luma.fabContainer
                                                 autoShielded -> luma.champagne.copy(alpha = 0.16f)
-                                                else -> luma.hairline.copy(alpha = 0.65f)
+                                                else -> luma.subtleFill
                                             }
                                         )
                                         .clickable { onToggleBlockedApp(app.packageName) }
@@ -809,13 +938,12 @@ fun GestureStudioDialog(
                                     color = luma.hairline
                                 )
                             }
-                            var expanded by remember { mutableStateOf(false) }
                             val currentAction = config.actionFor(trigger)
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { expanded = true }
+                                    .clickable { pickingActionForTrigger = trigger }
                                     .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -847,47 +975,49 @@ fun GestureStudioDialog(
                                     }
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                Box {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                if (currentAction == GestureAction.NONE) luma.hairline
-                                                else luma.champagne.copy(alpha = 0.14f)
-                                            )
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = currentAction.shortLabel,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = if (currentAction == GestureAction.NONE) luma.textTertiary else luma.champagne,
-                                            fontWeight = FontWeight.SemiBold
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(
+                                            if (currentAction == GestureAction.NONE) luma.subtleFill
+                                            else luma.champagne.copy(alpha = 0.14f)
                                         )
-                                    }
-                                    DropdownMenu(
-                                        expanded = expanded,
-                                        onDismissRequest = { expanded = false }
-                                    ) {
-                                        GestureAction.entries.forEach { action ->
-                                            DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        text = action.label,
-                                                        fontWeight = if (action == currentAction) FontWeight.Bold else FontWeight.Normal
-                                                    )
-                                                },
-                                                onClick = {
-                                                    onSetBinding(trigger, action)
-                                                    expanded = false
-                                                }
-                                            )
-                                        }
-                                    }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "${currentAction.shortLabel} ▾",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (currentAction == GestureAction.NONE) luma.textTertiary else luma.champagne,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }
                     }
                 }
+            }
+
+            pickingActionForTrigger?.let { trigger ->
+                val currentAction = config.actionFor(trigger)
+                LumaGlassOptionPickerDialog(
+                    title = "为「${trigger.title}」绑定动作",
+                    eyebrow = "GESTURE ACTION",
+                    subtitle = trigger.subtitle,
+                    options = GestureAction.entries.map { action ->
+                        LumaPickerOption(
+                            value = action,
+                            title = action.label,
+                            subtitle = action.shortLabel,
+                            dotColor = if (action == GestureAction.NONE) luma.textTertiary else luma.champagne
+                        )
+                    },
+                    selectedValue = currentAction,
+                    onSelect = { selectedAction ->
+                        onSetBinding(trigger, selectedAction)
+                        pickingActionForTrigger = null
+                    },
+                    onDismiss = { pickingActionForTrigger = null }
+                )
             }
         }
     }

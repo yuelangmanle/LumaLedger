@@ -22,11 +22,13 @@ import com.example.ai.LearnedCorrectionRule
 import com.example.ai.LocalRuleEngine
 import com.example.ai.ScenarioRouting
 import com.example.ai.UserLearningEngine
+import com.example.auto.CornerHotzoneMode
 import com.example.auto.CustomGestureConfig
 import com.example.auto.EdgeSide
 import com.example.auto.GestureAction
 import com.example.auto.GestureCaptureResultMode
 import com.example.auto.GestureTrigger
+import com.example.auto.VolumeKeyTriggerMode
 import androidx.datastore.preferences.core.floatPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -75,7 +77,8 @@ data class UserPreferencesState(
     val customRules: List<CustomLocalRule> = LocalRuleEngine.defaultStarterCustomRules(),
     val lastUsedAccountId: Long = 0L,
     val apilotCustomPackageName: String = "",
-    val receiptCloudVisionFallbackEnabled: Boolean = true
+    val receiptCloudVisionFallbackEnabled: Boolean = true,
+    val accountBankAliases: Map<Long, List<String>> = emptyMap()
 )
 
 fun defaultApiProfiles(): List<ApiProfile> = listOf(
@@ -158,7 +161,12 @@ class LocalSecureStore(private val context: Context) {
         val EDGE_VERTICAL_FRACTION = floatPreferencesKey("edge_vertical_fraction")
         val EDGE_HEIGHT_DP = intPreferencesKey("edge_height_dp")
         val EDGE_LONG_PRESS_CAPTURE = booleanPreferencesKey("edge_long_press_capture")
+        val EDGE_SWIPE_DOWN_CAPTURE = booleanPreferencesKey("edge_swipe_down_capture")
+        val VOLUME_KEY_TRIGGER_MODE = stringPreferencesKey("volume_key_trigger_mode")
+        val CORNER_HOTZONE_MODE = stringPreferencesKey("corner_hotzone_mode")
+        val QS_TILE_DIRECT_CAPTURE = booleanPreferencesKey("qs_tile_direct_capture")
         val CAPTURE_RESULT_MODE = stringPreferencesKey("capture_result_mode")
+        val ACCOUNT_BANK_ALIASES_JSON = stringPreferencesKey("account_bank_aliases_json")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -214,6 +222,10 @@ class LocalSecureStore(private val context: Context) {
                     edgeVerticalFraction = (prefs[Keys.EDGE_VERTICAL_FRACTION] ?: defaultGesture.edgeVerticalFraction).coerceIn(0.10f, 0.72f),
                     edgeHeightDp = (prefs[Keys.EDGE_HEIGHT_DP] ?: defaultGesture.edgeHeightDp).coerceIn(88, 260),
                     edgeLongPressCapture = prefs[Keys.EDGE_LONG_PRESS_CAPTURE] ?: defaultGesture.edgeLongPressCapture,
+                    edgeSwipeDownCapture = prefs[Keys.EDGE_SWIPE_DOWN_CAPTURE] ?: defaultGesture.edgeSwipeDownCapture,
+                    volumeKeyTriggerMode = VolumeKeyTriggerMode.fromKey(prefs[Keys.VOLUME_KEY_TRIGGER_MODE]),
+                    cornerHotzoneMode = CornerHotzoneMode.fromKey(prefs[Keys.CORNER_HOTZONE_MODE]),
+                    qsTileDirectCapture = prefs[Keys.QS_TILE_DIRECT_CAPTURE] ?: defaultGesture.qsTileDirectCapture,
                     captureResultMode = GestureCaptureResultMode.fromKey(prefs[Keys.CAPTURE_RESULT_MODE])
                 ),
                 autoListenWeChat = prefs[Keys.LISTEN_WECHAT] ?: true,
@@ -250,7 +262,8 @@ class LocalSecureStore(private val context: Context) {
                 customRules = customRules,
                 lastUsedAccountId = lastUsedAccountId,
                 apilotCustomPackageName = prefs[Keys.APILOT_CUSTOM_PACKAGE] ?: "",
-                receiptCloudVisionFallbackEnabled = prefs[Keys.RECEIPT_CLOUD_VISION_FALLBACK] ?: true
+                receiptCloudVisionFallbackEnabled = prefs[Keys.RECEIPT_CLOUD_VISION_FALLBACK] ?: true,
+                accountBankAliases = parseAccountBankAliases(prefs[Keys.ACCOUNT_BANK_ALIASES_JSON])
             )
         }
 
@@ -489,6 +502,10 @@ class LocalSecureStore(private val context: Context) {
         verticalFraction: Float? = null,
         heightDp: Int? = null,
         longPressCapture: Boolean? = null,
+        swipeDownCapture: Boolean? = null,
+        volumeKeyMode: VolumeKeyTriggerMode? = null,
+        cornerHotzoneMode: CornerHotzoneMode? = null,
+        qsTileDirectCapture: Boolean? = null,
         resultMode: GestureCaptureResultMode? = null
     ) {
         context.lumaDataStore.edit { prefs ->
@@ -497,7 +514,31 @@ class LocalSecureStore(private val context: Context) {
             verticalFraction?.let { prefs[Keys.EDGE_VERTICAL_FRACTION] = it.coerceIn(0.10f, 0.72f) }
             heightDp?.let { prefs[Keys.EDGE_HEIGHT_DP] = it.coerceIn(88, 260) }
             longPressCapture?.let { prefs[Keys.EDGE_LONG_PRESS_CAPTURE] = it }
+            swipeDownCapture?.let { prefs[Keys.EDGE_SWIPE_DOWN_CAPTURE] = it }
+            volumeKeyMode?.let { prefs[Keys.VOLUME_KEY_TRIGGER_MODE] = it.name }
+            cornerHotzoneMode?.let { prefs[Keys.CORNER_HOTZONE_MODE] = it.name }
+            qsTileDirectCapture?.let { prefs[Keys.QS_TILE_DIRECT_CAPTURE] = it }
             resultMode?.let { prefs[Keys.CAPTURE_RESULT_MODE] = it.name }
+        }
+    }
+
+    suspend fun setAccountBankAliases(accountId: Long, aliases: List<String>) {
+        if (accountId <= 0L) return
+        val clean = aliases.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(12)
+        context.lumaDataStore.edit { prefs ->
+            val map = parseAccountBankAliases(prefs[Keys.ACCOUNT_BANK_ALIASES_JSON]).toMutableMap()
+            if (clean.isEmpty()) map.remove(accountId) else map[accountId] = clean
+            prefs[Keys.ACCOUNT_BANK_ALIASES_JSON] = serializeAccountBankAliases(map)
+        }
+    }
+
+    suspend fun removeAccountBankAliases(accountId: Long) {
+        if (accountId <= 0L) return
+        context.lumaDataStore.edit { prefs ->
+            val map = parseAccountBankAliases(prefs[Keys.ACCOUNT_BANK_ALIASES_JSON]).toMutableMap()
+            if (map.remove(accountId) != null) {
+                prefs[Keys.ACCOUNT_BANK_ALIASES_JSON] = serializeAccountBankAliases(map)
+            }
         }
     }
 
@@ -857,6 +898,40 @@ class LocalSecureStore(private val context: Context) {
             Log.e(TAG, "Failed to parse API profiles", e)
             emptyList()
         }
+    }
+
+    private fun parseAccountBankAliases(jsonStr: String?): Map<Long, List<String>> {
+        if (jsonStr.isNullOrBlank()) return emptyMap()
+        return try {
+            val obj = JSONObject(jsonStr)
+            val result = mutableMapOf<Long, List<String>>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val accId = k.toLongOrNull() ?: continue
+                val arr = obj.optJSONArray(k) ?: continue
+                val list = buildList {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotBlank()) add(s)
+                    }
+                }
+                if (list.isNotEmpty()) result[accId] = list
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun serializeAccountBankAliases(map: Map<Long, List<String>>): String {
+        val obj = JSONObject()
+        map.forEach { (accId, list) ->
+            if (list.isNotEmpty()) {
+                obj.put(accId.toString(), JSONArray(list))
+            }
+        }
+        return obj.toString()
     }
 
     fun encryptSecret(plain: String): String {

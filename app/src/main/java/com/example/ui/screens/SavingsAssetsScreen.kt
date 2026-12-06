@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -61,6 +62,7 @@ import com.example.data.RecurringRuleEntity
 import com.example.data.SavingsChallengeEntity
 import com.example.data.SavingsGoalEntity
 import com.example.ui.components.LumaAuroraHeroCard
+import com.example.ui.components.LumaConfirmDialog
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassChip
@@ -92,8 +94,9 @@ fun SavingsAssetsScreen(
     onAddRecurring: (String, String, Double, String, Long, Int, Boolean) -> Unit,
     onTriggerRecurringNow: (RecurringRuleEntity) -> Unit,
     onDeleteRecurring: (RecurringRuleEntity) -> Unit,
-    onCreateAccount: (String, String, Double, Long, String, Boolean) -> Unit,
-    onUpdateAccountBalance: (AccountEntity, Double) -> Unit,
+    onCreateAccount: (String, String, Double, Long, String, Boolean, List<String>) -> Unit,
+    onUpdateAccount: (AccountEntity, List<String>) -> Unit,
+    onDeleteAccount: (AccountEntity) -> Unit,
     onOpenTransferEntry: () -> Unit
 ) {
     val luma = LocalLumaColors.current
@@ -105,7 +108,8 @@ fun SavingsAssetsScreen(
     var showBudgetDialog by remember { mutableStateOf(false) }
     var showRecurringDialog by remember { mutableStateOf(false) }
     var showAddAccountDialog by remember { mutableStateOf(false) }
-    var calibratingAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var pendingDeleteAccount by remember { mutableStateOf<AccountEntity?>(null) }
 
     val currentBudgets = remember(state.budgets, state.selectedLedgerId, state.monthKey) {
         val lId = state.selectedLedger?.id ?: 1L
@@ -268,7 +272,7 @@ fun SavingsAssetsScreen(
                                     modifier = Modifier
                                         .size(width = 48.dp, height = 34.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (done) luma.incomeGreen else luma.hairline.copy(alpha = 0.55f))
+                                        .background(if (done) luma.incomeGreen else luma.subtleFill)
                                         .clickable { onToggleChallengeStep(challenge, idx) },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -517,13 +521,18 @@ fun SavingsAssetsScreen(
 
                 items(state.accounts, key = { "acc_${it.id}" }) { acc ->
                     val accColor = Color(acc.accentHex)
-                    LumaGlassCard(onClick = { calibratingAccount = acc }, contentPadding = 16.dp) {
+                    val aliases = state.prefs.accountBankAliases[acc.id].orEmpty()
+                    LumaGlassCard(onClick = { editingAccount = acc }, contentPadding = 16.dp) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .size(42.dp)
@@ -533,20 +542,50 @@ fun SavingsAssetsScreen(
                                 ) {
                                     Icon(FinanceCatalog.accountIcon(acc.iconKey), contentDescription = null, tint = accColor)
                                 }
-                                Column {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(acc.name, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
                                     Text(
-                                        text = if (acc.isLiability) "信用负债账户 · 点此校准欠款" else "资金账户 · 点此校准余额",
+                                        text = if (acc.isLiability) "信用负债 · 点此编辑名称/图标/余额" else "资金账户 · 点此编辑名称/图标/余额",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = luma.textSecondary
                                     )
+                                    if (aliases.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            aliases.forEach { alias ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(6.dp))
+                                                        .background(accColor.copy(alpha = 0.12f))
+                                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "卡号/渠道: $alias",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = accColor
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
-                            Text(
-                                text = formatMoney(acc.balance, state.prefs.privacyMask),
-                                style = LumaMoneySmallStyle,
-                                color = if (acc.isLiability && acc.balance > 0) luma.expenseCoral else luma.textPrimary
-                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(
+                                    text = formatMoney(acc.balance, state.prefs.privacyMask),
+                                    style = LumaMoneySmallStyle,
+                                    color = if (acc.isLiability && acc.balance > 0) luma.expenseCoral else luma.textPrimary
+                                )
+                                Icon(
+                                    LumaIcons.Edit,
+                                    contentDescription = "编辑账户",
+                                    tint = luma.textTertiary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -710,7 +749,7 @@ fun SavingsAssetsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(luma.hairline.copy(alpha = 0.36f))
+                        .background(luma.subtleFill)
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -780,7 +819,7 @@ fun SavingsAssetsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(luma.hairline.copy(alpha = 0.36f))
+                    .background(luma.subtleFill)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
@@ -800,11 +839,16 @@ fun SavingsAssetsScreen(
         var name by remember { mutableStateOf("") }
         var balStr by remember { mutableStateOf("0") }
         var isCredit by remember { mutableStateOf(false) }
+        var selectedIconKey by remember { mutableStateOf("bank") }
+        var selectedColorHex by remember { mutableLongStateOf(FinanceCatalog.customColorPalette[4]) }
+        var aliasesInput by remember { mutableStateOf("") }
+
         LumaGlassDialog(
             title = "新增资金账户",
             eyebrow = "ASSET ACCOUNT",
-            subtitle = "同步纳入净资产核算，支持借记卡、现金与信用负债",
-            icon = LumaIcons.AccountBalanceWallet,
+            subtitle = "自定义图标、主题色与扣款银行卡尾号，自动记账精准归户",
+            icon = FinanceCatalog.accountIcon(selectedIconKey),
+            iconTint = Color(selectedColorHex),
             onDismiss = { showAddAccountDialog = false },
             actions = {
                 LumaFrostedButton(
@@ -817,19 +861,23 @@ fun SavingsAssetsScreen(
                     enabled = name.isNotBlank(),
                     onClick = {
                         val bal = balStr.toDoubleOrNull() ?: 0.0
+                        val aliases = aliasesInput.split(",", "，", " ").map { it.trim() }.filter { it.isNotBlank() }
                         if (name.isNotBlank()) {
                             onCreateAccount(
                                 name,
                                 if (isCredit) "CREDIT" else "BANK",
                                 bal,
-                                if (isCredit) 0xFFB84437 else 0xFF4A6580,
-                                if (isCredit) "credit" else "bank",
-                                isCredit
+                                selectedColorHex,
+                                selectedIconKey,
+                                isCredit,
+                                aliases
                             )
                             showAddAccountDialog = false
                         }
                     },
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("create_account_confirm_button")
                 )
             }
         ) {
@@ -837,7 +885,7 @@ fun SavingsAssetsScreen(
                 value = name,
                 onValueChange = { name = it },
                 label = "账户名称",
-                placeholder = "例如：工商储蓄卡 / 招行信用卡"
+                placeholder = "例如：招行储蓄卡 / 花呗 / 交通卡"
             )
             LumaTextField(
                 value = balStr,
@@ -845,56 +893,248 @@ fun SavingsAssetsScreen(
                 label = if (isCredit) "当前待还金额 (¥)" else "当前余额 (¥)",
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
             )
+            LumaTextField(
+                value = aliasesInput,
+                onValueChange = { aliasesInput = it },
+                label = "自动记账绑定卡号/渠道关键字（可选，逗号分隔）",
+                placeholder = "如：1234, 招行, 招商银行（微信/支付宝扣款自动归入）"
+            )
+            Text("选择预设图标", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FinanceCatalog.accountIconOptions.forEach { (key, label) ->
+                    val active = selectedIconKey == key
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) Color(selectedColorHex).copy(alpha = 0.16f) else luma.subtleFill)
+                            .border(
+                                width = if (active) 1.dp else 0.5.dp,
+                                color = if (active) Color(selectedColorHex) else luma.glassBorderSubtle,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable { selectedIconKey = key }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            FinanceCatalog.accountIcon(key),
+                            contentDescription = label,
+                            tint = if (active) Color(selectedColorHex) else luma.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) Color(selectedColorHex) else luma.textPrimary
+                        )
+                    }
+                }
+            }
+            Text("账户主题色", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FinanceCatalog.customColorPalette.take(8).forEach { hex ->
+                    val active = selectedColorHex == hex
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(hex))
+                            .border(
+                                width = if (active) 2.5.dp else 0.dp,
+                                color = if (active) luma.textPrimary else Color.Transparent,
+                                shape = CircleShape
+                            )
+                            .clickable { selectedColorHex = hex },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (active) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(luma.hairline.copy(alpha = 0.36f))
+                    .background(luma.subtleFill)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text("信用负债账户（信用卡 / 白条）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
+                Switch(
+                    checked = isCredit,
+                    onCheckedChange = {
+                        isCredit = it
+                        if (it && selectedIconKey == "bank") selectedIconKey = "credit"
+                    }
+                )
+            }
+        }
+    }
+
+    editingAccount?.let { acc ->
+        var name by remember(acc.id) { mutableStateOf(acc.name) }
+        var balStr by remember(acc.id) { mutableStateOf(String.format(Locale.US, "%.2f", acc.balance)) }
+        var isCredit by remember(acc.id) { mutableStateOf(acc.isLiability) }
+        var selectedIconKey by remember(acc.id) { mutableStateOf(acc.iconKey) }
+        var selectedColorHex by remember(acc.id) { mutableLongStateOf(acc.accentHex) }
+        var aliasesInput by remember(acc.id) {
+            mutableStateOf(state.prefs.accountBankAliases[acc.id].orEmpty().joinToString(", "))
+        }
+
+        LumaGlassDialog(
+            title = "编辑账户与余额校准",
+            eyebrow = "EDIT ACCOUNT",
+            subtitle = "可修改名称、预设图标、扣款卡号关键字及当前余额",
+            icon = FinanceCatalog.accountIcon(selectedIconKey),
+            iconTint = Color(selectedColorHex),
+            onDismiss = { editingAccount = null },
+            actions = {
+                LumaFrostedButton(
+                    text = "取消",
+                    onClick = { editingAccount = null },
+                    modifier = Modifier.weight(1f)
+                )
+                LumaPrimaryButton(
+                    text = "保存修改",
+                    enabled = name.isNotBlank() && balStr.toDoubleOrNull() != null,
+                    onClick = {
+                        val v = balStr.toDoubleOrNull()
+                        if (name.isNotBlank() && v != null) {
+                            val aliases = aliasesInput.split(",", "，", " ").map { it.trim() }.filter { it.isNotBlank() }
+                            onUpdateAccount(
+                                acc.copy(
+                                    name = name.trim(),
+                                    balance = v,
+                                    type = if (isCredit) "CREDIT" else if (acc.type == "CREDIT") "BANK" else acc.type,
+                                    iconKey = selectedIconKey,
+                                    accentHex = selectedColorHex,
+                                    isLiability = isCredit
+                                ),
+                                aliases
+                            )
+                            editingAccount = null
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("save_account_edit_button")
+                )
+            }
+        ) {
+            LumaTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = "账户名称"
+            )
+            LumaTextField(
+                value = balStr,
+                onValueChange = { balStr = it },
+                label = if (isCredit) "最新待还欠款 (¥)" else "最新账户余额 (¥)",
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+            )
+            LumaTextField(
+                value = aliasesInput,
+                onValueChange = { aliasesInput = it },
+                label = "绑定银行卡尾号 / 扣款渠道（逗号分隔）",
+                placeholder = "如：8821, 招行, 招商银行, 花呗"
+            )
+            Text("预设图标", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FinanceCatalog.accountIconOptions.forEach { (key, label) ->
+                    val active = selectedIconKey == key
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (active) Color(selectedColorHex).copy(alpha = 0.16f) else luma.subtleFill)
+                            .border(
+                                width = if (active) 1.dp else 0.5.dp,
+                                color = if (active) Color(selectedColorHex) else luma.glassBorderSubtle,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable { selectedIconKey = key }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            FinanceCatalog.accountIcon(key),
+                            contentDescription = label,
+                            tint = if (active) Color(selectedColorHex) else luma.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) Color(selectedColorHex) else luma.textPrimary
+                        )
+                    }
+                }
+            }
+            Text("账户主题色", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FinanceCatalog.customColorPalette.take(8).forEach { hex ->
+                    val active = selectedColorHex == hex
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(Color(hex))
+                            .border(
+                                width = if (active) 2.5.dp else 0.dp,
+                                color = if (active) luma.textPrimary else Color.Transparent,
+                                shape = CircleShape
+                            )
+                            .clickable { selectedColorHex = hex },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (active) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(luma.subtleFill)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text("信用负债账户（信用卡 / 白条）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
                 Switch(checked = isCredit, onCheckedChange = { isCredit = it })
             }
+            if (state.accounts.size > 1) {
+                TextButton(
+                    onClick = {
+                        editingAccount = null
+                        pendingDeleteAccount = acc
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = luma.expenseCoral),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("delete_account_trigger_button")
+                ) {
+                    Icon(LumaIcons.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("删除此账户（历史账单将安全迁移至保留账户）", fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
 
-    calibratingAccount?.let { acc ->
-        var balStr by remember { mutableStateOf(String.format(Locale.US, "%.2f", acc.balance)) }
-        LumaGlassDialog(
-            title = "校准「${acc.name}」余额",
-            eyebrow = "BALANCE CALIBRATION",
-            subtitle = "直接更新当前实际余额，不影响历史消费统计",
-            icon = LumaIcons.Edit,
-            iconTint = Color(acc.accentHex),
-            onDismiss = { calibratingAccount = null },
-            actions = {
-                LumaFrostedButton(
-                    text = "取消",
-                    onClick = { calibratingAccount = null },
-                    modifier = Modifier.weight(1f)
-                )
-                LumaPrimaryButton(
-                    text = "确认校准",
-                    enabled = balStr.toDoubleOrNull() != null,
-                    onClick = {
-                        val v = balStr.toDoubleOrNull()
-                        if (v != null) {
-                            onUpdateAccountBalance(acc, v)
-                            calibratingAccount = null
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        ) {
-            LumaTextField(
-                value = balStr,
-                onValueChange = { balStr = it },
-                label = if (acc.isLiability) "最新待还欠款 (¥)" else "最新账户余额 (¥)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-            )
-        }
+    pendingDeleteAccount?.let { acc ->
+        LumaConfirmDialog(
+            title = "删除账户「${acc.name}」？",
+            message = "删除后，原属于该账户的历史流水、互转记录及速记模板将自动安全迁移至其他保留账户，不会丢失任何数据。",
+            confirmText = "确认删除",
+            isDestructive = true,
+            onConfirm = {
+                onDeleteAccount(acc)
+                pendingDeleteAccount = null
+            },
+            onDismiss = { pendingDeleteAccount = null }
+        )
     }
 }

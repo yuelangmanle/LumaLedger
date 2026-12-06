@@ -36,8 +36,6 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -86,14 +84,18 @@ import com.example.domain.LedgerSortOrder
 import com.example.domain.LedgerTypeFilter
 import com.example.domain.MultiFilterEngine
 import com.example.ui.components.LumaAuroraHeroCard
+import com.example.ui.components.LumaCalendarDatePickerDialog
 import com.example.ui.components.LumaConfirmDialog
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassDialog
+import com.example.ui.components.LumaGlassOptionPickerDialog
 import com.example.ui.components.LumaIcons
+import com.example.ui.components.LumaPickerOption
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.RollingMoneyText
+import com.example.ui.components.epochMillisToDayKey
 import com.example.ui.components.formatMoney
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.sheets.BatchActionFloatingDock
@@ -119,6 +121,9 @@ fun LedgerScreen(
     state: FinanceDashboardState,
     onSelectLedger: (Long) -> Unit,
     onShiftMonth: (Int) -> Unit,
+    onSelectCalendarDay: (Long) -> Unit = {},
+    onClearSelectedCalendarDay: () -> Unit = {},
+    onOpenLedgerPreferences: () -> Unit = {},
     onTogglePrivacy: () -> Unit,
     onOpenQuickEntry: (QuickEntryTab, TransactionEntity?) -> Unit,
     onExecuteQuickTemplate: (QuickTemplateEntity) -> Unit,
@@ -147,6 +152,7 @@ fun LedgerScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var ledgerMenuOpen by remember { mutableStateOf(false) }
+    var calendarPickerOpen by remember { mutableStateOf(false) }
     var filterCriteria by remember { mutableStateOf(LedgerFilterCriteria()) }
     var showMultiFilterSheet by remember { mutableStateOf(false) }
     var showTemplateManager by remember { mutableStateOf(false) }
@@ -197,18 +203,23 @@ fun LedgerScreen(
     }
 
     val accountsMap = state.accountsById
+    val activeDayKey = state.selectedDayFilterKey
+    val baseTransactions = remember(state.cycleTransactions, activeDayKey) {
+        if (activeDayKey == null) state.cycleTransactions
+        else state.cycleTransactions.filter { epochMillisToDayKey(it.timestamp) == activeDayKey }
+    }
     val isDefaultUnfiltered = remember(filterCriteria) { filterCriteria == LedgerFilterCriteria() }
 
-    val filterResult = remember(state.cycleTransactions, filterCriteria, isDefaultUnfiltered) {
-        if (isDefaultUnfiltered) {
+    val filterResult = remember(baseTransactions, filterCriteria, isDefaultUnfiltered, activeDayKey, state.monthlyExpense, state.monthlyIncome) {
+        if (isDefaultUnfiltered && activeDayKey == null) {
             LedgerFilterResult(
-                transactions = state.cycleTransactions,
+                transactions = baseTransactions,
                 netExpense = state.monthlyExpense,
                 totalIncome = state.monthlyIncome,
                 totalRefund = 0.0
             )
         } else {
-            MultiFilterEngine.filterAndSort(state.cycleTransactions, filterCriteria)
+            MultiFilterEngine.filterAndSort(baseTransactions, filterCriteria)
         }
     }
     val filteredTransactions = filterResult.transactions
@@ -415,31 +426,6 @@ fun LedgerScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                            DropdownMenu(
-                                expanded = ledgerMenuOpen,
-                                onDismissRequest = { ledgerMenuOpen = false }
-                            ) {
-                                state.ledgers.forEach { item ->
-                                    DropdownMenuItem(
-                                        text = {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Box(
-                                                    Modifier
-                                                        .size(8.dp)
-                                                        .clip(CircleShape)
-                                                        .background(Color(item.accentHex))
-                                                )
-                                                Spacer(Modifier.width(8.dp))
-                                                Text("${item.name} (${item.defaultCurrency})")
-                                            }
-                                        },
-                                        onClick = {
-                                            onSelectLedger(item.id)
-                                            ledgerMenuOpen = false
-                                        }
-                                    )
-                                }
-                            }
                         }
 
                         Row(
@@ -454,19 +440,77 @@ fun LedgerScreen(
                             ) {
                                 Icon(LumaIcons.ChevronLeft, contentDescription = "上个周期", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
                             }
-                            Text(
-                                text = state.activeCycle.displayTitle,
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = luma.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { calendarPickerOpen = true }
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                                    .testTag("ledger_calendar_trigger"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                val dayLabel = remember(state.selectedDayFilterMillis, state.activeCycle.displayTitle) {
+                                    state.selectedDayFilterMillis?.let {
+                                        SimpleDateFormat("M月d日", Locale.CHINA).format(Date(it))
+                                    } ?: state.activeCycle.displayTitle
+                                }
+                                Text(
+                                    text = dayLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = if (state.selectedDayFilterMillis != null) luma.champagne else luma.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "选择日期",
+                                    tint = if (state.selectedDayFilterMillis != null) luma.champagne else luma.textSecondary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
                             IconButton(
                                 onClick = { onShiftMonth(1) },
                                 modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(LumaIcons.ChevronRight, contentDescription = "下个周期", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
                             }
+                        }
+                    }
+
+                    // Active single-day filter banner with 1-tap reset back to full month
+                    if (state.selectedDayFilterMillis != null) {
+                        val dayTitle = remember(state.selectedDayFilterMillis) {
+                            SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA).format(Date(state.selectedDayFilterMillis))
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .lumaLiquidGlass(shape = RoundedCornerShape(14.dp), elevation = 2.dp)
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "已筛选：$dayTitle · 共 ${filteredTransactions.size} 笔",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "查看整月 ×",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.champagne,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onClearSelectedCalendarDay() }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                                    .testTag("clear_day_filter_btn")
+                            )
                         }
                     }
                 }
@@ -1033,7 +1077,7 @@ fun LedgerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(luma.hairline.copy(alpha = 0.42f))
+                    .background(luma.subtleFill)
                     .padding(14.dp)
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1173,10 +1217,53 @@ fun LedgerScreen(
         )
     }
 
+    if (ledgerMenuOpen) {
+        LumaGlassOptionPickerDialog(
+            title = "切换账本",
+            eyebrow = "LEDGER SWITCHER",
+            subtitle = "不同场景独立核算预算与流水",
+            options = state.ledgers.map { item ->
+                LumaPickerOption(
+                    value = item.id,
+                    title = item.name,
+                    subtitle = if (item.isDefault) "默认主账本 · 本位币 ${item.defaultCurrency}" else "独立场景账本 · 本位币 ${item.defaultCurrency}",
+                    dotColor = Color(item.accentHex),
+                    badge = item.defaultCurrency
+                )
+            },
+            selectedValue = state.selectedLedgerId,
+            onSelect = { onSelectLedger(it) },
+            onDismiss = { ledgerMenuOpen = false },
+            footerActionText = "管理 / 新建账本",
+            onFooterAction = onOpenLedgerPreferences
+        )
+    }
+
+    if (calendarPickerOpen) {
+        val anchorMillis = remember(state.selectedDayFilterMillis, state.selectedYear, state.selectedMonth) {
+            state.selectedDayFilterMillis ?: java.util.Calendar.getInstance().apply {
+                set(java.util.Calendar.YEAR, state.selectedYear)
+                set(java.util.Calendar.MONTH, (state.selectedMonth - 1).coerceIn(0, 11))
+            }.timeInMillis
+        }
+        LumaCalendarDatePickerDialog(
+            selectedDateMillis = anchorMillis,
+            onSelectDate = { millis -> onSelectCalendarDay(millis) },
+            onDismiss = { calendarPickerOpen = false },
+            title = "按日期查看账单",
+            eyebrow = "CALENDAR FILTER",
+            subtitle = "红点标记当日有消费，点选日期可精确查看或记账",
+            dailySpendMap = state.dailySpendByDayKey,
+            showAllMonthOption = true,
+            onSelectAllMonth = onClearSelectedCalendarDay
+        )
+    }
+
     if (showTemplateManager) {
         QuickTemplateManagerSheet(
             templates = state.quickTemplates,
             accounts = state.accounts,
+            knownTags = state.allKnownTags,
             privacyMask = state.prefs.privacyMask,
             onCreateTemplate = onSaveQuickTemplate,
             onDeleteTemplate = onDeleteQuickTemplate,

@@ -235,7 +235,7 @@ fun AutoAccountingHubDialog(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(11.dp))
-                                        .background(if (checked) luma.fabContainer else luma.hairline.copy(alpha = 0.65f))
+                                        .background(if (checked) luma.fabContainer else luma.subtleFill)
                                         .clickable {
                                             onSetAutoListenSources(
                                                 if (idx == 0) !checked else state.prefs.autoListenWeChat,
@@ -295,7 +295,7 @@ fun AutoAccountingHubDialog(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(luma.hairline.copy(alpha = 0.35f))
+                                    .background(luma.subtleFill)
                                     .padding(12.dp)
                             ) {
                                 Text(

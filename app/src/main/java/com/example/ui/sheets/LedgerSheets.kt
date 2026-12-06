@@ -62,6 +62,7 @@ import com.example.data.FinanceCatalog
 import com.example.data.MoneyMath
 import com.example.data.QuickTemplateEntity
 import com.example.data.TransactionEntity
+import com.example.data.normalizeTagsCsv
 import com.example.data.normalizeTagsList
 import com.example.domain.LedgerFilterCriteria
 import com.example.domain.LedgerSortOrder
@@ -72,12 +73,14 @@ import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
+import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
 import com.example.ui.components.formatMoney
 import com.example.ui.components.lumaFrostedGlass
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneySmallStyle
+import com.example.viewmodel.FinanceDashboardState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -448,7 +451,7 @@ private fun BatchMiniButton(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(14.dp))
-            .background(if (enabled) tint.copy(alpha = 0.11f) else luma.hairline.copy(alpha = 0.45f))
+            .background(if (enabled) tint.copy(alpha = 0.11f) else luma.subtleFill)
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -552,7 +555,7 @@ fun BulkMoveAccountDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(if (sel) Color(acc.accentHex).copy(alpha = 0.16f) else luma.hairline.copy(alpha = 0.45f))
+                        .background(if (sel) Color(acc.accentHex).copy(alpha = 0.16f) else luma.subtleFill)
                         .border(
                             width = if (sel) 1.dp else 0.6.dp,
                             color = if (sel) Color(acc.accentHex) else luma.glassBorderSubtle,
@@ -653,10 +656,16 @@ fun RefundOffsetDialog(
     }
     var noteStr by remember(expenseTx.id) { mutableStateOf("退款冲抵 · ${expenseTx.note.ifBlank { FinanceCatalog.findCategory(expenseTx.categoryId).name }}") }
 
+    val refundProgressLabel = if (expenseTx.refundedAmountCny > 0.0) {
+        "已退 ${formatMoney(expenseTx.refundedAmountCny, privacyMask)} · 还可退 ${formatMoney(remainingRefundable, privacyMask)}"
+    } else {
+        "原支出 ${formatMoney(expenseTx.amountCny, privacyMask)} · 最多可冲抵 ${formatMoney(remainingRefundable, privacyMask)}"
+    }
+
     LumaGlassDialog(
         title = "记录退款冲抵原支出",
         eyebrow = "REFUND OFFSET",
-        subtitle = "原支出 ${formatMoney(expenseTx.amountCny, privacyMask)} · 最多可冲抵 ${formatMoney(remainingRefundable, privacyMask)}",
+        subtitle = refundProgressLabel,
         icon = LumaIcons.Undo,
         iconTint = luma.incomeGreen,
         onDismiss = onDismiss,
@@ -682,7 +691,7 @@ fun RefundOffsetDialog(
         }
     ) {
         Text(
-            text = "退款将退回所选账户并自动净扣原支出，不会虚增收入或重复计入总支出。",
+            text = "支持退回任意自定义账户或分批退到多个账户，系统自动累计冲抵原消费净支出，不虚增收入。",
             style = MaterialTheme.typography.bodySmall,
             color = luma.textSecondary
         )
@@ -692,7 +701,7 @@ fun RefundOffsetDialog(
             label = "退款金额 (¥)",
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
         )
-        Text("退回账户", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+        Text("选择退回账户（支持全部自定义账户）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             accounts.forEach { acc ->
                 val active = acc.id == selectedAccId
@@ -877,7 +886,8 @@ fun QuickTemplateManagerSheet(
     onCreateTemplate: (title: String, type: String, amount: Double, currencyCode: String, categoryId: String, accountId: Long, tagsCsv: String, note: String) -> Unit,
     onDeleteTemplate: (QuickTemplateEntity) -> Unit,
     onExecuteTemplate: (QuickTemplateEntity) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    knownTags: List<String> = emptyList()
 ) {
     val luma = LocalLumaColors.current
     var showCreateForm by remember { mutableStateOf(false) }
@@ -896,99 +906,164 @@ fun QuickTemplateManagerSheet(
             ) {
                 Column {
                     Text("常用消费速记模板", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
-                    Text("点一下即刻入账，支持 4 秒内 Toast 一键撤回", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                    Text("同步全部自定义分类、账户与标签 · 点一下即刻入账", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
                 }
                 LumaFrostedCloseButton(onClick = onDismiss)
             }
 
             if (showCreateForm) {
+                var txType by remember { mutableStateOf("EXPENSE") }
                 var title by remember { mutableStateOf("") }
                 var amountStr by remember { mutableStateOf("") }
                 var selectedCatId by remember { mutableStateOf("food") }
-                var selectedAccId by remember(accounts) { mutableLongStateOf(accounts.firstOrNull()?.id ?: 1L) }
-                var tagsInput by remember { mutableStateOf("") }
+                var selectedAccId by remember(accounts) { mutableLongStateOf(accounts.firstOrNull()?.id ?: TransactionEntity.NO_ACCOUNT_ID) }
+                var selectedTags by remember { mutableStateOf(emptySet<String>()) }
+                var customTagInput by remember { mutableStateOf("") }
+
+                val availableCategories = remember(txType) {
+                    if (txType == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
+                }
+                val mergedTagChoices = remember(knownTags) {
+                    (knownTags + FinanceDashboardState.DEFAULT_KNOWN_TAGS).distinct()
+                }
 
                 LumaGlassCard(contentPadding = 14.dp) {
-                    Text("新建 2 秒速记模板", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("模板短名（如：美式咖啡 / 地铁通勤）") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = amountStr,
-                        onValueChange = { amountStr = it },
-                        label = { Text("固定金额 (¥)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FinanceCatalog.expenseCategories.take(6).forEach { cat ->
-                            FilterSelectablePill(
-                                label = cat.name,
-                                selected = selectedCatId == cat.id,
-                                accent = cat.color,
-                                selectedTextColor = Color.White,
-                                onClick = { selectedCatId = cat.id }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        accounts.take(4).forEach { acc ->
-                            FilterSelectablePill(
-                                label = acc.name,
-                                selected = selectedAccId == acc.id,
-                                accent = Color(acc.accentHex),
-                                selectedTextColor = Color.White,
-                                onClick = { selectedAccId = acc.id }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = tagsInput,
-                        onValueChange = { tagsInput = it },
-                        label = { Text("默认标签（可选，逗号分隔）") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        LumaFrostedButton(
-                            text = "取消",
-                            onClick = { showCreateForm = false },
-                            modifier = Modifier.weight(1f)
-                        )
-                        LumaPrimaryButton(
-                            text = "保存模板",
-                            onClick = {
-                                val amt = amountStr.toDoubleOrNull() ?: 0.0
-                                if (amt > 0.0) {
-                                    onCreateTemplate(
-                                        title.ifBlank { FinanceCatalog.findCategory(selectedCatId).name },
-                                        "EXPENSE",
-                                        amt,
-                                        "CNY",
-                                        selectedCatId,
-                                        selectedAccId,
-                                        tagsInput,
-                                        title
-                                    )
-                                    showCreateForm = false
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 460.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text("新建 2 秒速记模板", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+
+                        LumaSegmentedControl(
+                            items = listOf("支出模板", "收入模板"),
+                            selectedIndex = if (txType == "INCOME") 1 else 0,
+                            onSelect = { idx ->
+                                val nextType = if (idx == 1) "INCOME" else "EXPENSE"
+                                if (nextType != txType) {
+                                    txType = nextType
+                                    val nextList = if (nextType == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
+                                    selectedCatId = nextList.firstOrNull()?.id ?: "food"
                                 }
-                            },
-                            modifier = Modifier.weight(1f)
+                            }
                         )
+
+                        LumaTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            label = "模板短名（如：美式咖啡 / 地铁通勤 / 兼职入账）",
+                            placeholder = "留空则使用所选分类名"
+                        )
+                        LumaTextField(
+                            value = amountStr,
+                            onValueChange = { amountStr = it },
+                            label = "固定金额 (¥)",
+                            placeholder = "输入模板默认金额",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                        )
+
+                        Text(
+                            text = "分类（已同步全部内置与自定义分类 · ${availableCategories.size} 项）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.textSecondary
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            availableCategories.forEach { cat ->
+                                FilterSelectablePill(
+                                    label = cat.name,
+                                    selected = selectedCatId == cat.id,
+                                    accent = cat.color,
+                                    selectedTextColor = Color.White,
+                                    onClick = { selectedCatId = cat.id }
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "入账账户（已同步全部自定义账户）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.textSecondary
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilterSelectablePill(
+                                label = "不记录账户",
+                                selected = selectedAccId == TransactionEntity.NO_ACCOUNT_ID,
+                                accent = luma.textSecondary,
+                                selectedTextColor = Color.White,
+                                onClick = { selectedAccId = TransactionEntity.NO_ACCOUNT_ID }
+                            )
+                            accounts.forEach { acc ->
+                                FilterSelectablePill(
+                                    label = acc.name,
+                                    selected = selectedAccId == acc.id,
+                                    accent = Color(acc.accentHex),
+                                    selectedTextColor = Color.White,
+                                    onClick = { selectedAccId = acc.id }
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "快捷标签（点选已有标签或追加新标签）",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.textSecondary
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            mergedTagChoices.forEach { tag ->
+                                val active = tag in selectedTags
+                                FilterSelectablePill(
+                                    label = "#$tag",
+                                    selected = active,
+                                    accent = luma.champagne,
+                                    selectedTextColor = Color.White,
+                                    onClick = {
+                                        selectedTags = if (active) selectedTags - tag else selectedTags + tag
+                                    }
+                                )
+                            }
+                        }
+                        LumaTextField(
+                            value = customTagInput,
+                            onValueChange = { customTagInput = it },
+                            label = "补充新标签（可选，逗号或空格分隔）",
+                            placeholder = "如：早高峰, 报销"
+                        )
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            LumaFrostedButton(
+                                text = "取消",
+                                onClick = { showCreateForm = false },
+                                modifier = Modifier.weight(1f)
+                            )
+                            LumaPrimaryButton(
+                                text = "保存模板",
+                                enabled = (amountStr.toDoubleOrNull() ?: 0.0) > 0.0,
+                                onClick = {
+                                    val amt = amountStr.toDoubleOrNull() ?: 0.0
+                                    if (amt > 0.0) {
+                                        val finalTagsCsv = normalizeTagsCsv(
+                                            (selectedTags.toList() + normalizeTagsList(customTagInput)).distinct().joinToString(",")
+                                        )
+                                        onCreateTemplate(
+                                            title.ifBlank { FinanceCatalog.findCategory(selectedCatId).name },
+                                            txType,
+                                            amt,
+                                            "CNY",
+                                            selectedCatId,
+                                            selectedAccId,
+                                            finalTagsCsv,
+                                            title
+                                        )
+                                        showCreateForm = false
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_quick_template_button")
+                            )
+                        }
                     }
                 }
             } else {

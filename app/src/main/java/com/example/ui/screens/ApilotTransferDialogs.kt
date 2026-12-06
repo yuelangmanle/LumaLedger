@@ -159,7 +159,7 @@ fun ApilotBridgeHubCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(luma.hairline.copy(alpha = 0.25f))
+                    .background(luma.subtleFill)
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -181,7 +181,7 @@ fun ApilotBridgeHubCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("com.apilot", "com.yuelangmanle.apilot", "com.yuelangmanle.api_manager").forEach { preset ->
+                    listOf("com.example.api_manager", "com.apilot", "com.yuelangmanle.apilot").forEach { preset ->
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
@@ -296,7 +296,7 @@ private fun ApilotActionTile(
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(14.dp))
-            .background(luma.hairline.copy(alpha = if (luma.isDark) 0.42f else 0.36f))
+            .background(luma.subtleFill)
             .border(0.7.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 9.dp),
@@ -399,7 +399,7 @@ fun ApilotExportSelectionDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .background(luma.hairline.copy(alpha = if (checked) 0.42f else 0.22f))
+                            .background(if (checked) luma.champagne.copy(alpha = 0.12f) else luma.subtleFill)
                             .clickable { selectedMap[p.id] = !checked }
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -554,7 +554,7 @@ fun ApilotImportReviewDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(luma.hairline.copy(alpha = 0.32f))
+                .background(luma.subtleFill)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -584,7 +584,7 @@ fun ApilotImportReviewDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(luma.hairline.copy(alpha = if (item.selectedForImport) 0.38f else 0.18f))
+                        .background(if (item.selectedForImport) luma.subtleFill else luma.glassSurface)
                         .border(
                             0.7.dp,
                             if (item.selectedForImport) luma.champagne.copy(alpha = 0.35f) else luma.glassBorderSubtle,
@@ -799,6 +799,8 @@ fun ApilotJsonTransferDialog(
 fun ApilotInstallFallbackDialog(
     reasonMessage: String,
     customApilotPackage: String = "",
+    discoveredFilters: List<ApilotAndroidBridge.DiscoveredInteropFilter> = emptyList(),
+    onLaunchDiscoveredFilter: ((ApilotAndroidBridge.DiscoveredInteropFilter) -> Unit)? = null,
     onSaveCustomApilotPackageAndRetry: ((String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onOpenJsonFallback: () -> Unit
@@ -851,9 +853,10 @@ fun ApilotInstallFallbackDialog(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (detected.isNotEmpty()) {
                 Text(
-                    text = "已检测到本机已安装：${detected.joinToString("、")}，但对方版本可能暂未开放该 Intent 动作，可直接点「改用 JSON 互传」或点击下方包名尝试定向唤起。",
+                    text = "已检测到本机已安装：${detected.joinToString("、")}。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = luma.incomeGreen
+                    color = luma.incomeGreen,
+                    fontWeight = FontWeight.Medium
                 )
             } else {
                 Text(
@@ -862,12 +865,66 @@ fun ApilotInstallFallbackDialog(
                     color = luma.textSecondary
                 )
             }
+
+            if (discoveredFilters.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(luma.glassSurface)
+                        .border(0.6.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "自动扫描到对方开放的跨应用入口（点选可直接尝试唤起）：",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.textSecondary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    discoveredFilters.take(5).forEach { filter ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(luma.champagne.copy(alpha = 0.12f))
+                                .clickable { onLaunchDiscoveredFilter?.invoke(filter) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = filter.summaryLabel.ifBlank { filter.activityName.substringAfterLast('.') },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.textPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "尝试 ↗",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.champagne,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            } else if (detected.isNotEmpty()) {
+                Text(
+                    text = "扫描该安装包清单未发现额外对外开放的跨应用 Intent Filter，说明当前版本可能需在 Apilot 内导出 JSON 后点下方「改用 JSON 互传」。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary
+                )
+            }
+
             if (onSaveCustomApilotPackageAndRetry != null) {
                 LumaTextField(
                     value = pkgInput,
                     onValueChange = { pkgInput = it },
                     label = "手动指定本机 Apilot 包名",
-                    placeholder = "如 com.yuelangmanle.apilot / com.yuelangmanle.api_manager",
+                    placeholder = "如 com.example.api_manager / com.apilot",
                     modifier = Modifier.fillMaxWidth()
                 )
             }

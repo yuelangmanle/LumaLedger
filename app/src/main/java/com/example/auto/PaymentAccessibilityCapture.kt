@@ -2,6 +2,7 @@ package com.example.auto
 
 import android.accessibilityservice.AccessibilityService
 import android.util.Log
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.example.ai.CustomLocalRule
@@ -92,12 +93,14 @@ object PaymentScreenNodeParser {
         "com.taobao.taobao",
         "com.xunmeng.pinduoduo",
         "com.jingdong.app.mall",
+        "com.ss.android.ugc.aweme",
         "com.sdu.didi.psnger"
     )
 
     private val PAYMENT_PAGE_ANCHORS = listOf(
         "支付成功", "付款成功", "收款成功", "已收款", "转账成功",
-        "账单详情", "实付金额", "实付款", "本次支付", "已支付"
+        "账单详情", "实付金额", "实付款", "本次支付", "已支付",
+        "退款成功", "退款详情", "退款中"
     )
 
     private val NON_PAYMENT_GUARD_WORDS = listOf(
@@ -249,20 +252,23 @@ object PaymentScreenNodeParser {
 
         val finalAmount = amount ?: return null
 
-        // 3. Determine direction (INCOME / EXPENSE / TRANSFER)
+        // 3. Determine direction (INCOME / EXPENSE / TRANSFER / REFUND)
         val internalTransfer = LocalRuleEngine.detectInternalTransfer(joined)
+        val isRefundScreen = listOf("退款成功", "退款详情", "退款中", "已退款", "退款金额", "退回账户").any { joined.contains(it) } &&
+            !listOf("支付成功", "付款成功").any { joined.contains(it) }
         val type = when {
             internalTransfer != null -> "TRANSFER"
+            isRefundScreen -> "REFUND"
             sign == "+" -> "INCOME"
             sign == "-" -> "EXPENSE"
-            listOf("收款成功", "已收款", "到账", "退款成功", "转入").any { joined.contains(it) } &&
+            listOf("收款成功", "已收款", "到账", "转入").any { joined.contains(it) } &&
                 !listOf("支付成功", "付款成功", "实付", "已支付").any { joined.contains(it) } -> "INCOME"
             else -> "EXPENSE"
         }
 
         // 4. Extract merchant & payment channel from key-value adjacent nodes or prominent text
         val kvMerchant = findAdjacentValue(cleanedNodes, listOf("商户全称", "收款方", "商品说明", "商品", "收款商户"))
-        val kvAccount = findAdjacentValue(cleanedNodes, listOf("支付方式", "付款方式", "扣款方式"))
+        val kvAccount = findAdjacentValue(cleanedNodes, listOf("支付方式", "付款方式", "扣款方式", "退款去向", "退回方式"))
 
         val merchant = kvMerchant.ifBlank {
             cleanedNodes.firstOrNull { node ->
@@ -273,17 +279,27 @@ object PaymentScreenNodeParser {
                     HAN_2PLUS_REGEX.containsMatchIn(node) &&
                     !node.startsWith("订单") && !node.startsWith("交易") && !node.startsWith("商户单号")
             }.orEmpty()
-        }.ifBlank { sourceAppLabel(packageName) + "消费" }
+        }.ifBlank { sourceAppLabel(packageName) + if (type == "REFUND") "退款" else "消费" }
 
         val sourceApp = sourceAppLabel(packageName)
+        val extractedFunding = FundingAccountResolver.extractFundingHint(kvAccount.ifBlank { joined })
+        val isSpecificCardFunding = !extractedFunding.isNullOrBlank() && (
+            extractedFunding.any { it.isDigit() } ||
+                extractedFunding.contains("银行") ||
+                extractedFunding.contains("卡") ||
+                extractedFunding.contains("白条") ||
+                extractedFunding.contains("月付") ||
+                extractedFunding.contains("云闪付")
+            )
         val defaultAccountHint = internalTransfer?.fromAccountHint?.ifBlank { null }
+            ?: extractedFunding?.takeIf { isSpecificCardFunding }
             ?: ReceiptOcrTextParser.detectPaymentChannel(kvAccount.ifBlank { joined })
                 .ifBlank { defaultAccountForPackage(packageName) }
 
-        val baseCatId = if (type == "TRANSFER") {
-            "transfer"
-        } else {
-            FinanceCatalog.guessCategory("$merchant $joined", type).id
+        val baseCatId = when (type) {
+            "TRANSFER" -> "transfer"
+            "REFUND" -> "reimburse_in"
+            else -> FinanceCatalog.guessCategory("$merchant $joined", type).id
         }
 
         // 5. Enrich with custom rules, self-learning memory, and smart tags
@@ -389,6 +405,11 @@ class PaymentAccessibilityService : AccessibilityService() {
     @Volatile
     private var latestGestureConfig: CustomGestureConfig = CustomGestureConfig()
 
+    // Mode 2: Hardware volume key trigger state (zero interference with normal single volume presses)
+    private var lastVolDownTapMs: Long = 0L
+    private var lastVolUpTapMs: Long = 0L
+    private var lastVolTriggerFiredMs: Long = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         activeInstanceRef = java.lang.ref.WeakReference(this)
@@ -398,11 +419,11 @@ class PaymentAccessibilityService : AccessibilityService() {
         val overlay = CrossAppEdgeOverlayManager(
             context = this,
             onSwipeOpenPad = { launchCrossAppGesturePad() },
-            onLongPressCapture = { triggerManualFallbackCapture() }
+            onDirectCapture = { triggerManualFallbackCapture() }
         )
         edgeOverlayManager = overlay
 
-        // Live-observe user preferences so edge strip side/height/shield changes apply immediately
+        // Live-observe user preferences so edge strip / corner hotzone / shield changes apply immediately
         val store = LocalSecureStore(applicationContext)
         prefsObserverJob?.cancel()
         prefsObserverJob = serviceScope.launch {
@@ -410,16 +431,72 @@ class PaymentAccessibilityService : AccessibilityService() {
             store.preferencesFlow.collect { prefs ->
                 val prev = latestGestureConfig
                 latestGestureConfig = prefs.gestureConfig
-                val movedEdge = !isFirst && (
+                val movedHotzone = !isFirst && (
                     prev.edgeSide != prefs.gestureConfig.edgeSide ||
                         prev.edgeVerticalFraction != prefs.gestureConfig.edgeVerticalFraction ||
-                        prev.edgeHeightDp != prefs.gestureConfig.edgeHeightDp
+                        prev.edgeHeightDp != prefs.gestureConfig.edgeHeightDp ||
+                        prev.cornerHotzoneMode != prefs.gestureConfig.cornerHotzoneMode
                     )
                 isFirst = false
-                overlay.updateConfig(prefs.gestureConfig, showBriefCalibrationPulse = movedEdge)
+                overlay.updateConfig(prefs.gestureConfig, showBriefCalibrationPulse = movedHotzone)
                 updateEdgeVisibilityForPackage(latestForegroundPackage)
             }
         }
+    }
+
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event == null || event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) {
+            return super.onKeyEvent(event)
+        }
+        val mode = latestGestureConfig.volumeKeyTriggerMode
+        if (mode == VolumeKeyTriggerMode.OFF) return false
+
+        val pkg = latestForegroundPackage
+        if (pkg == applicationContext.packageName || GestureAppShield.isPackageBlocked(pkg, latestGestureConfig)) {
+            return false
+        }
+
+        val now = System.currentTimeMillis()
+        if (now - lastVolTriggerFiredMs < 1_500L) return false
+
+        when (mode) {
+            VolumeKeyTriggerMode.DOUBLE_PRESS_DOWN -> {
+                if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                    if (now - lastVolDownTapMs in 45L..380L) {
+                        lastVolDownTapMs = 0L
+                        lastVolTriggerFiredMs = now
+                        triggerManualFallbackCapture(delayMs = 60L)
+                        return true // Consume only the second press of the double-tap
+                    }
+                    lastVolDownTapMs = now
+                }
+            }
+
+            VolumeKeyTriggerMode.VOLUME_CHORD -> {
+                if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                    if (now - lastVolUpTapMs in 0L..220L) {
+                        lastVolUpTapMs = 0L
+                        lastVolDownTapMs = 0L
+                        lastVolTriggerFiredMs = now
+                        triggerManualFallbackCapture(delayMs = 60L)
+                        return true
+                    }
+                    lastVolDownTapMs = now
+                } else if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                    if (now - lastVolDownTapMs in 0L..220L) {
+                        lastVolUpTapMs = 0L
+                        lastVolDownTapMs = 0L
+                        lastVolTriggerFiredMs = now
+                        triggerManualFallbackCapture(delayMs = 60L)
+                        return true
+                    }
+                    lastVolUpTapMs = now
+                }
+            }
+
+            VolumeKeyTriggerMode.OFF -> Unit
+        }
+        return false
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -432,7 +509,7 @@ class PaymentAccessibilityService : AccessibilityService() {
             updateEdgeVisibilityForPackage(pkg)
         }
 
-        // Passive auto-capture stays STRICTLY scoped to the 10 allowlisted payment apps!
+        // Passive auto-capture stays STRICTLY scoped to the allowlisted payment & e-commerce apps!
         if (!PaymentScreenNodeParser.isAllowlistedPackage(pkg)) return
         if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
             type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
@@ -444,6 +521,10 @@ class PaymentAccessibilityService : AccessibilityService() {
             delay(DEBOUNCE_MS)
             val snapshot = collectVisibleTextsSafely()
             if (snapshot.size < 2) return@launch
+            // Passively remember e-commerce checkout product title/amount for 90s cross-app calibration
+            if (CheckoutContextCache.isEcommercePackage(pkg)) {
+                CheckoutContextCache.recordFromScreen(pkg, snapshot)
+            }
             processScreenSnapshot(pkg, snapshot)
         }
     }
@@ -546,8 +627,8 @@ class PaymentAccessibilityService : AccessibilityService() {
                     }
                 }
 
-                val matched = bestRecord
-                if (matched == null) {
+                val matchedRaw = bestRecord
+                if (matchedRaw == null) {
                     showBriefToast("当前页面未检测到明确实付金额，可手动打开光羽记一笔")
                     NotificationCaptureDiagnostics.record(
                         pkg = "$fgPkg(手势补记)",
@@ -558,24 +639,44 @@ class PaymentAccessibilityService : AccessibilityService() {
                     return@launch
                 }
 
-                // Shared 20s cross-channel deduplication guard
+                // Fuse 90s e-commerce checkout context + bank-card funding channel if available
                 val now = System.currentTimeMillis()
-                if (!AutoCaptureDeduplicator.tryAccept(matched.type, matched.amount, now)) {
-                    showBriefToast("20 秒内已记过 ¥${String.format(Locale.US, "%.2f", matched.amount)}，已自动防重复")
+                val calibrated = calibrateRecordWithContext(matchedRaw, now)
+
+                // Shared 20s cross-channel deduplication guard
+                if (!AutoCaptureDeduplicator.tryAccept(calibrated.type, calibrated.amount, now)) {
+                    showBriefToast("20 秒内已记过 ¥${String.format(Locale.US, "%.2f", calibrated.amount)}，已自动防重复")
                     return@launch
+                }
+
+                // If refund, preview best original expense match for the floating confirmation card
+                var extraHint = ""
+                if (calibrated.type == "REFUND") {
+                    val db = AppDatabase.getInstance(applicationContext)
+                    val recent = db.financeDao().getAllTransactionsOnce()
+                    val bestMatch = RefundAutoMatcher.findCandidates(
+                        refundAmount = calibrated.amount,
+                        merchantOrNote = calibrated.merchant,
+                        refundTimestampMs = now,
+                        recentExpenses = recent
+                    ).firstOrNull()
+                    if (bestMatch != null) {
+                        extraHint = "已自动关联原单：${bestMatch.expenseTx.note.take(14)}（${bestMatch.reason}）"
+                    }
                 }
 
                 val mode = prefs.gestureConfig.captureResultMode
                 if (mode == GestureCaptureResultMode.SILENT_WITH_UNDO && bestConfidence >= 0.80f) {
-                    bookCapturedRecord(matched, matched.categoryId, stageLabel, silentWithUndo = true)
+                    bookCapturedRecord(calibrated, calibrated.categoryId, stageLabel, silentWithUndo = true)
                 } else {
                     edgeOverlayManager?.showFloatingConfirmCard(
-                        record = matched,
+                        record = calibrated,
                         stageLabel = stageLabel,
                         darkTheme = prefs.darkMode,
+                        extraHint = extraHint,
                         onConfirm = { chosenCatId ->
                             serviceScope.launch {
-                                bookCapturedRecord(matched, chosenCatId, stageLabel, silentWithUndo = false)
+                                bookCapturedRecord(calibrated, chosenCatId, stageLabel, silentWithUndo = false)
                             }
                         },
                         onDismiss = {}
@@ -586,6 +687,35 @@ class PaymentAccessibilityService : AccessibilityService() {
                 showBriefToast("补记识别失败，请重试或手动记一笔")
             }
         }
+    }
+
+    private fun calibrateRecordWithContext(
+        parsed: ParsedNotificationRecord,
+        nowMs: Long
+    ): ParsedNotificationRecord {
+        var result = parsed
+        val funding = FundingAccountResolver.extractFundingHint(parsed.rawText)
+        if (!funding.isNullOrBlank()) {
+            result = result.copy(accountHint = funding)
+        }
+        if (result.type == "EXPENSE") {
+            val ctx = CheckoutContextCache.findAndConsumeMatch(
+                amount = result.amount,
+                merchantHint = result.merchant,
+                rawText = result.rawText,
+                nowMs = nowMs
+            )
+            if (ctx != null) {
+                val (newNote, newCat) = CheckoutContextCache.enrichMerchantAndCategory(
+                    baseMerchant = result.merchant,
+                    baseCategoryId = result.categoryId,
+                    type = result.type,
+                    snapshot = ctx
+                )
+                result = result.copy(merchant = newNote, categoryId = newCat)
+            }
+        }
+        return result
     }
 
     private suspend fun bookCapturedRecord(
@@ -612,7 +742,7 @@ class PaymentAccessibilityService : AccessibilityService() {
         if (silentWithUndo) {
             NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
         }
-        val sign = if (parsed.type == "INCOME") "+" else "-"
+        val sign = if (parsed.type == "INCOME" || parsed.type == "REFUND") "+" else "-"
         showBriefToast("光羽已入账：$sign¥${String.format(Locale.US, "%.2f", parsed.amount)} · ${parsed.merchant}")
         NotificationCaptureDiagnostics.record(
             pkg = "手势补记($stageLabel)",
@@ -774,7 +904,7 @@ class PaymentAccessibilityService : AccessibilityService() {
             if (isBank && !prefs.autoListenBank) return
             if (isOther && !prefs.autoListenAllApps) return
 
-            val parsed = PaymentScreenNodeParser.parsePaymentScreen(
+            val parsedRaw = PaymentScreenNodeParser.parsePaymentScreen(
                 packageName = pkg,
                 nodeTexts = texts,
                 customRules = prefs.customRules,
@@ -782,6 +912,7 @@ class PaymentAccessibilityService : AccessibilityService() {
             ) ?: return
 
             val now = System.currentTimeMillis()
+            val parsed = calibrateRecordWithContext(parsedRaw, now)
             if (!AutoCaptureDeduplicator.tryAccept(parsed.type, parsed.amount, now)) {
                 NotificationCaptureDiagnostics.record(
                     pkg = "$pkg(支付页)",
@@ -838,6 +969,8 @@ class PaymentAccessibilityService : AccessibilityService() {
 
         @Volatile
         private var activeInstanceRef: java.lang.ref.WeakReference<PaymentAccessibilityService>? = null
+
+        fun isRunning(): Boolean = activeInstanceRef?.get() != null
 
         fun requestFallbackCaptureFromExternal(delayMs: Long = 260L): Boolean {
             val svc = activeInstanceRef?.get() ?: return false

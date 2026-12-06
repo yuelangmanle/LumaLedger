@@ -157,6 +157,8 @@ fun AiEngineHubDialog(
     var showApilotJsonDialog by remember { mutableStateOf(false) }
     var apilotMissingReason by remember { mutableStateOf<String?>(null) }
     var lastApilotActionRetry by remember { mutableStateOf<((String) -> Unit)?>(null) }
+    var lastApilotDiscoveredFilters by remember { mutableStateOf<List<ApilotAndroidBridge.DiscoveredInteropFilter>>(emptyList()) }
+    var lastApilotDirectFilterLauncher by remember { mutableStateOf<((ApilotAndroidBridge.DiscoveredInteropFilter) -> Unit)?>(null) }
 
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -200,54 +202,135 @@ fun AiEngineHubDialog(
         missingMessage: String
     ) {
         val customPkg = targetPkgOverride.trim()
-        val actions = ApilotAndroidBridge.resolveActionCandidates(baseActions, actionSuffix, customPkg)
         val installedDetected = ApilotAndroidBridge.detectInstalledApilotPackages(context, customPkg)
-        val candidatePackages = buildList {
+        val inspectPackages = buildList {
             if (customPkg.isNotBlank()) add(customPkg)
             addAll(installedDetected)
-            add("") // Unscoped implicit fallback last
         }.distinct()
+        val candidatePackages = (inspectPackages + "").distinct()
 
+        fun tryFire(intent: Intent): Boolean {
+            return try {
+                if (launchWithResult != null) {
+                    launchWithResult(intent)
+                } else {
+                    context.startActivity(intent)
+                }
+                true
+            } catch (_: ActivityNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+
+        // Phase 1: Runtime Manifest auto-discovery on installed Apilot packages (solves custom action/MIME/scheme mismatches)
+        val allDiscovered = inspectPackages.flatMap { pkg ->
+            ApilotAndroidBridge.discoverExportedInteropFilters(context, pkg)
+        }
+        val matchedFilters = ApilotAndroidBridge.matchDiscoveredFiltersForOperation(allDiscovered, actionSuffix)
         var launched = false
-        outer@ for (pkg in candidatePackages) {
-            for (action in actions) {
-                try {
-                    val intent = buildIntent(action, pkg)
-                    if (launchWithResult != null) {
-                        launchWithResult(intent)
-                    } else {
-                        context.startActivity(intent)
-                    }
+        for (filter in matchedFilters) {
+            val candidateIntents = ApilotAndroidBridge.buildIntentsFromDiscoveredFilter(
+                context = context,
+                filter = filter,
+                deepLinkHost = deepLinkHost,
+                contentUri = deepLinkContentUri
+            ) {
+                putExtra("schemaVersion", com.example.ai.ApilotInteropCodec.SCHEMA_VERSION)
+                putExtra("protocolVersion", com.example.ai.ApilotInteropCodec.PROTOCOL_VERSION)
+                putExtra("sourceApp", "光羽记账 LumaLedger")
+                putExtra("sourcePackage", context.packageName)
+                putExtra("requestApiProfilesV2", true)
+            }
+            for (intent in candidateIntents) {
+                if (tryFire(intent)) {
                     launched = true
-                    break@outer
-                } catch (_: ActivityNotFoundException) {
-                } catch (_: SecurityException) {
+                    break
+                }
+            }
+            if (launched) break
+        }
+
+        // Phase 2: Explicit + package-derived action probing (with & without MIME dual-track)
+        if (!launched) {
+            val actions = ApilotAndroidBridge.resolveActionCandidates(baseActions, actionSuffix, customPkg)
+            outer@ for (pkg in candidatePackages) {
+                for (action in actions) {
+                    val primaryIntent = buildIntent(action, pkg)
+                    if (tryFire(primaryIntent)) {
+                        launched = true
+                        break@outer
+                    }
+                    // Dual-track MIME probe: if Intent had no MIME type, try application/json & */*;
+                    // if it had MIME type, also try without MIME type (some Apilot builds omit <data mimeType>).
+                    val altIntents = if (primaryIntent.type == null && primaryIntent.data == null) {
+                        listOf(
+                            Intent(primaryIntent).apply { type = ApilotAndroidBridge.MIME_APILOT_JSON },
+                            Intent(primaryIntent).apply { type = "*/*" }
+                        )
+                    } else {
+                        listOf(
+                            Intent(action).apply {
+                                if (pkg.isNotBlank()) setPackage(pkg)
+                                primaryIntent.extras?.let { putExtras(it) }
+                                if (deepLinkContentUri != null) {
+                                    putExtra("payloadUri", deepLinkContentUri.toString())
+                                    clipData = android.content.ClipData.newRawUri("apilot_api_profiles_v2", deepLinkContentUri)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            }
+                        )
+                    }
+                    for (alt in altIntents) {
+                        if (tryFire(alt)) {
+                            launched = true
+                            break@outer
+                        }
+                    }
                 }
             }
         }
-        // Fallback: try apilot:// DeepLink scheme
+
+        // Phase 3: Multi-scheme DeepLink fallback (`apilot://`, `apimanager://`, `api-manager://`)
         if (!launched) {
-            for (pkg in candidatePackages) {
-                try {
+            outerDl@ for (pkg in candidatePackages) {
+                for (scheme in ApilotAndroidBridge.DEEP_LINK_SCHEMES) {
                     val dlIntent = ApilotAndroidBridge.buildApilotDeepLinkIntent(
                         context = context,
                         hostAction = deepLinkHost,
                         customPackageName = pkg,
-                        contentUri = deepLinkContentUri
+                        contentUri = deepLinkContentUri,
+                        scheme = scheme
                     )
-                    if (launchWithResult != null) {
-                        launchWithResult(dlIntent)
-                    } else {
-                        context.startActivity(dlIntent)
+                    if (tryFire(dlIntent)) {
+                        launched = true
+                        break@outerDl
                     }
-                    launched = true
-                    break
-                } catch (_: ActivityNotFoundException) {
-                } catch (_: SecurityException) {
                 }
             }
         }
+
         if (!launched) {
+            lastApilotDiscoveredFilters = allDiscovered
+            lastApilotDirectFilterLauncher = { filter ->
+                val intents = ApilotAndroidBridge.buildIntentsFromDiscoveredFilter(
+                    context = context,
+                    filter = filter,
+                    deepLinkHost = deepLinkHost,
+                    contentUri = deepLinkContentUri
+                ) {
+                    putExtra("schemaVersion", com.example.ai.ApilotInteropCodec.SCHEMA_VERSION)
+                    putExtra("protocolVersion", com.example.ai.ApilotInteropCodec.PROTOCOL_VERSION)
+                    putExtra("sourceApp", "光羽记账 LumaLedger")
+                    putExtra("sourcePackage", context.packageName)
+                    putExtra("requestApiProfilesV2", true)
+                }
+                val ok = intents.any { tryFire(it) }
+                if (!ok) {
+                    onShowMessage("该入口未能响应返回，建议改用「JSON / 剪贴板互传」", true)
+                }
+            }
             lastApilotActionRetry = { retryPkg ->
                 onSaveCustomApilotPackage(retryPkg)
                 launchDirectApilotAction(
@@ -686,7 +769,9 @@ fun AiEngineHubDialog(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable { showLearnedMemoryList = !showLearnedMemoryList },
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable(enabled = rules.isNotEmpty()) { showLearnedMemoryList = !showLearnedMemoryList }
+                                            .padding(vertical = 2.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
@@ -722,7 +807,7 @@ fun AiEngineHubDialog(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .clip(RoundedCornerShape(10.dp))
-                                                        .background(luma.hairline.copy(alpha = 0.35f))
+                                                        .background(luma.subtleFill)
                                                         .padding(horizontal = 10.dp, vertical = 6.dp),
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                     verticalAlignment = Alignment.CenterVertically
@@ -1069,6 +1154,11 @@ fun AiEngineHubDialog(
         ApilotInstallFallbackDialog(
             reasonMessage = apilotMissingReason.orEmpty(),
             customApilotPackage = state.prefs.apilotCustomPackageName,
+            discoveredFilters = lastApilotDiscoveredFilters,
+            onLaunchDiscoveredFilter = { filter ->
+                apilotMissingReason = null
+                lastApilotDirectFilterLauncher?.invoke(filter)
+            },
             onSaveCustomApilotPackageAndRetry = { retryPkg ->
                 lastApilotActionRetry?.invoke(retryPkg)
             },
@@ -1100,7 +1190,7 @@ private fun CloudProfileCard(
     onDelete: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    val accentBg = if (isDefault) luma.incomeGreen.copy(alpha = 0.14f) else luma.hairline.copy(alpha = 0.45f)
+    val accentBg = if (isDefault) luma.incomeGreen.copy(alpha = 0.14f) else luma.subtleFill
     val accentFg = if (isDefault) luma.incomeGreen else luma.textSecondary
     val models = profile.effectiveModels
 
@@ -1278,7 +1368,7 @@ private fun CloudProfileCard(
                     modifier = Modifier
                         .size(40.dp)
                         .clip(CircleShape)
-                        .background(luma.hairline.copy(alpha = 0.40f))
+                        .background(luma.subtleFill)
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Edit,
@@ -1391,7 +1481,7 @@ private fun LocalEngineStatusCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(luma.hairline.copy(alpha = if (luma.isDark) 0.42f else 0.36f))
+                .background(luma.subtleFill)
                 .padding(horizontal = 12.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -1649,7 +1739,7 @@ private fun ModelStoreItemCard(
                         .height(6.dp)
                         .clip(CircleShape),
                     color = luma.incomeGreen,
-                    trackColor = luma.hairline.copy(alpha = 0.55f)
+                    trackColor = luma.subtleFill
                 )
             } else {
                 LinearProgressIndicator(
@@ -1658,7 +1748,7 @@ private fun ModelStoreItemCard(
                         .height(6.dp)
                         .clip(CircleShape),
                     color = luma.incomeGreen,
-                    trackColor = luma.hairline.copy(alpha = 0.55f)
+                    trackColor = luma.subtleFill
                 )
             }
             Spacer(Modifier.height(6.dp))

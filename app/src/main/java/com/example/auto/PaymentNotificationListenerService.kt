@@ -151,14 +151,14 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 if (isBankOrSms && !prefs.autoListenBank) return@launch
                 if (isOtherPlatform && !prefs.autoListenAllApps) return@launch
 
-                val parsed = LocalNlpParser.parsePaymentNotification(
+                val parsedRaw = LocalNlpParser.parsePaymentNotification(
                     packageName = pkg,
                     title = title,
                     content = body,
                     customRules = prefs.customRules,
                     learnedRules = prefs.learnedRules
                 )
-                if (parsed == null) {
+                if (parsedRaw == null) {
                     // Record diagnostic clue for payment-related apps so users can spot hidden-detail notifications
                     if (isWeChat || isAlipay || isBankOrSms) {
                         val hint = if (body.contains("条消息") || body.contains("新消息")) {
@@ -172,6 +172,33 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 }
 
                 val now = System.currentTimeMillis()
+                val fullNotifText = "$title $body"
+                val isRefundNotif = listOf("退款成功", "退款到账", "已退款", "退回您的", "原路退回", "退款金额").any {
+                    fullNotifText.contains(it)
+                }
+                val extractedFunding = FundingAccountResolver.extractFundingHint(fullNotifText)
+                var parsed = parsedRaw.copy(
+                    type = if (isRefundNotif) "REFUND" else parsedRaw.type,
+                    accountHint = extractedFunding?.ifBlank { null } ?: parsedRaw.accountHint
+                )
+                if (parsed.type == "EXPENSE") {
+                    val checkoutSnap = CheckoutContextCache.findAndConsumeMatch(
+                        amount = parsed.amount,
+                        merchantHint = parsed.merchant,
+                        rawText = fullNotifText,
+                        nowMs = now
+                    )
+                    if (checkoutSnap != null) {
+                        val (calibratedNote, calibratedCat) = CheckoutContextCache.enrichMerchantAndCategory(
+                            baseMerchant = parsed.merchant,
+                            baseCategoryId = parsed.categoryId,
+                            type = parsed.type,
+                            snapshot = checkoutSnap
+                        )
+                        parsed = parsed.copy(merchant = calibratedNote, categoryId = calibratedCat)
+                    }
+                }
+
                 val accepted = AutoCaptureDeduplicator.tryAccept(
                     type = parsed.type,
                     amount = parsed.amount,

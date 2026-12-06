@@ -423,7 +423,7 @@ fun CloudProviderEditorDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
-                    .background(luma.hairline.copy(alpha = if (luma.isDark) 0.40f else 0.30f))
+                    .background(luma.subtleFill)
                     .border(0.7.dp, luma.champagne.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -569,7 +569,7 @@ fun CloudProviderEditorDialog(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(
                                     if (isPrimary) luma.incomeGreen.copy(alpha = 0.16f)
-                                    else luma.hairline.copy(alpha = 0.42f)
+                                    else luma.subtleFill
                                 )
                                 .border(
                                     0.75.dp,

@@ -157,16 +157,83 @@ fun LumaInteractiveDonutChart(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
+        // Non-overlapping Floating Liquid Glass Tooltip Banner positioned cleanly ABOVE the ring
+        androidx.compose.animation.AnimatedVisibility(
+            visible = selectedArc != null,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.94f),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.96f)
+        ) {
+            selectedArc?.let { arc ->
+                val st = arc.stat
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 10.dp)
+                        .lumaLiquidGlass(
+                            shape = RoundedCornerShape(16.dp),
+                            elevation = 6.dp,
+                            tintAlpha = if (luma.isDark) 0.88f else 0.94f,
+                            borderWidth = 0.85.dp,
+                            isActiveLens = true
+                        )
+                        .clickable { onDrillDownCategory(st) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(st.category.color)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${st.category.name} · ${formatMoney(st.amount, privacyMask)}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                color = luma.textPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val momText = st.momDeltaPct?.let { d ->
+                                val arrow = if (d >= 0) "↑" else "↓"
+                                "环比 $arrow${String.format(Locale.US, "%.0f", kotlin.math.abs(d))}%"
+                            } ?: "本月新增"
+                            Text(
+                                text = "$momText · 占比 ${String.format(Locale.US, "%.1f", st.sharePct)}% · ${st.txCount}笔",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = luma.textSecondary,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "查看明细 →",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = luma.champagne,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(276.dp)
+                .height(256.dp)
                 .testTag("interactive_donut_chart"),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(246.dp)
+                    .size(238.dp)
                     .pointerInput(arcRanges) {
                         detectTapGestures { offset ->
                             val hit = resolveSliceAtOffset(offset, Size(size.width.toFloat(), size.height.toFloat()))
@@ -208,31 +275,32 @@ fun LumaInteractiveDonutChart(
 
                     if (arcRanges.isEmpty()) {
                         drawArc(
-                            color = luma.hairline,
+                            color = luma.subtleFill,
                             startAngle = 0f,
                             sweepAngle = 360f,
                             useCenter = false,
                             topLeft = baseTopLeft,
                             size = arcSize,
-                            style = Stroke(width = strokeBase, cap = StrokeCap.Round)
+                            style = Stroke(width = strokeBase, cap = StrokeCap.Butt)
                         )
                     } else {
                         arcRanges.forEachIndexed { idx, arc ->
                             val rawSweep = arc.sweepAngleDeg * sweepProgress
-                            val gap = if (arcRanges.size > 1) 3.4f else 0f
-                            val sweep = (rawSweep - gap).coerceAtLeast(2f)
+                            // Crisp architectural Butt caps prevent tiny slices from bulging into dark ovals at 12 o'clock
+                            val gap = if (arcRanges.size > 1) minOf(2.2f, rawSweep * 0.25f) else 0f
+                            val sweep = (rawSweep - gap).coerceAtLeast(1.4f)
                             val expand = expansionFractions.getOrElse(idx) { 0f }
                             val isSelected = arc.stat.category.id == selectedCategoryId
                             val dimAlpha = if (selectedCategoryId == null || isSelected) 1f else 0.28f
 
-                            val radialShift = expand * (strokeBase * 0.28f)
+                            val radialShift = expand * (strokeBase * 0.26f)
                             val midRad = (arc.midAngleDeg * PI / 180.0)
                             val shiftOffset = Offset(
                                 x = (cos(midRad) * radialShift).toFloat(),
                                 y = (sin(midRad) * radialShift).toFloat()
                             )
 
-                            val strokeW = strokeBase * (1f + expand * 0.26f)
+                            val strokeW = strokeBase * (1f + expand * 0.22f)
                             drawArc(
                                 color = arc.stat.category.color.copy(alpha = dimAlpha),
                                 startAngle = arc.startAngleDeg + (gap / 2f),
@@ -240,7 +308,7 @@ fun LumaInteractiveDonutChart(
                                 useCenter = false,
                                 topLeft = baseTopLeft + shiftOffset,
                                 size = arcSize,
-                                style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                                style = Stroke(width = strokeW, cap = StrokeCap.Butt)
                             )
                         }
                     }
@@ -277,75 +345,6 @@ fun LumaInteractiveDonutChart(
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = luma.textSecondary
                         )
-                    }
-                }
-            }
-
-            // Quadrant-Aware Floating Liquid Glass Tooltip Card
-            val tooltipAlign = if (selectedArc != null) {
-                val rad = selectedArc.midAngleDeg * PI / 180.0
-                val isRightHalf = cos(rad) >= 0
-                val isBottomHalf = sin(rad) >= 0
-                when {
-                    isRightHalf && isBottomHalf -> Alignment.TopStart
-                    !isRightHalf && isBottomHalf -> Alignment.TopEnd
-                    isRightHalf && !isBottomHalf -> Alignment.BottomStart
-                    else -> Alignment.BottomEnd
-                }
-            } else Alignment.TopEnd
-
-            androidx.compose.animation.AnimatedVisibility(
-                visible = selectedArc != null,
-                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.9f),
-                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.92f),
-                modifier = Modifier
-                    .align(tooltipAlign)
-                    .padding(4.dp)
-            ) {
-                selectedArc?.let { arc ->
-                    val st = arc.stat
-                    Row(
-                        modifier = Modifier
-                            .widthIn(max = 196.dp)
-                            .lumaLiquidGlass(
-                                shape = RoundedCornerShape(16.dp),
-                                elevation = 8.dp,
-                                tintAlpha = if (luma.isDark) 0.88f else 0.94f,
-                                borderWidth = 0.85.dp,
-                                isActiveLens = true
-                            )
-                            .clickable { onDrillDownCategory(st) }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(10.dp)
-                                .clip(CircleShape)
-                                .background(st.category.color)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = st.category.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = luma.textPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val momText = st.momDeltaPct?.let { d ->
-                                val arrow = if (d >= 0) "↑" else "↓"
-                                "环比 $arrow${String.format(Locale.US, "%.0f", kotlin.math.abs(d))}%"
-                            } ?: "本月新增"
-                            Text(
-                                text = "$momText · 点此下钻 →",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = luma.champagne,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1
-                            )
-                        }
                     }
                 }
             }

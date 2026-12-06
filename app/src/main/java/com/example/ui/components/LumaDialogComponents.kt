@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -435,7 +436,7 @@ fun LumaGlassChip(
     val bg = when {
         selected && accentColor != null -> accentColor
         selected -> luma.fabContainer
-        else -> luma.hairline.copy(alpha = if (luma.isDark) 0.55f else 0.48f)
+        else -> luma.subtleFill
     }
     val fg = when {
         selected && accentColor != null -> Color.White
@@ -546,6 +547,168 @@ fun LumaBottomSheet(
                 )
                 Spacer(Modifier.height(10.dp))
                 content()
+            }
+        }
+    }
+}
+
+/**
+ * Data model for a single selectable row inside [LumaGlassOptionPickerDialog].
+ */
+@androidx.compose.runtime.Immutable
+data class LumaPickerOption<T>(
+    val value: T,
+    val title: String,
+    val subtitle: String? = null,
+    val dotColor: Color? = null,
+    val icon: ImageVector? = null,
+    val badge: String? = null
+)
+
+/**
+ * Unified Apple Liquid Glass Popover / Option Picker Dialog replacing ugly stock Material
+ * DropdownMenus across the app (ledger switcher, gesture action picker, category pickers, etc.).
+ */
+@Composable
+fun <T> LumaGlassOptionPickerDialog(
+    title: String,
+    eyebrow: String,
+    options: List<LumaPickerOption<T>>,
+    selectedValue: T?,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+    subtitle: String? = null,
+    footerActionText: String? = null,
+    onFooterAction: (() -> Unit)? = null
+) {
+    val luma = LocalLumaColors.current
+    val haptic = LocalHapticFeedback.current
+
+    LumaGlassDialog(
+        title = title,
+        eyebrow = eyebrow,
+        subtitle = subtitle,
+        onDismiss = onDismiss,
+        actions = if (!footerActionText.isNullOrBlank() && onFooterAction != null) {
+            {
+                LumaFrostedButton(
+                    text = footerActionText,
+                    onClick = {
+                        onDismiss()
+                        onFooterAction()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        } else null
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            options.forEach { option ->
+                val isSelected = option.value == selectedValue
+                val accent = option.dotColor ?: luma.champagne
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(
+                            if (isSelected) accent.copy(alpha = if (luma.isDark) 0.22f else 0.13f)
+                            else luma.subtleFill
+                        )
+                        .border(
+                            width = if (isSelected) 1.dp else 0.6.dp,
+                            color = if (isSelected) accent.copy(alpha = 0.52f) else luma.glassBorderSubtle,
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelect(option.value)
+                            onDismiss()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        when {
+                            option.icon != null -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(accent.copy(alpha = 0.15f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = option.icon,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            option.dotColor != null -> {
+                                Box(
+                                    modifier = Modifier
+                                        .size(12.dp)
+                                        .clip(CircleShape)
+                                        .background(option.dotColor)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = option.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = luma.textPrimary,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!option.badge.isNullOrBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(luma.champagne.copy(alpha = 0.14f))
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    ) {
+                                        Text(
+                                            text = option.badge,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = luma.champagne,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                            if (!option.subtitle.isNullOrBlank()) {
+                                Text(
+                                    text = option.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (isSelected) {
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选中",
+                            tint = accent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
             }
         }
     }

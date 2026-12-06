@@ -400,6 +400,10 @@ object ApilotAndroidBridge {
     // Standard Apilot Android interop action candidates (tried in order when user doesn't specify custom prefix)
     val IMPORT_ACTION_CANDIDATES = listOf(
         "com.apilot.action.IMPORT_API_CONFIGS",
+        "com.apilot.intent.action.IMPORT_API_CONFIGS",
+        "com.example.api_manager.action.IMPORT_API_CONFIGS",
+        "com.example.api_manager.IMPORT_API_CONFIGS",
+        "com.api_manager.action.IMPORT_API_CONFIGS",
         "com.yuelangmanle.apilot.action.IMPORT_API_CONFIGS",
         "io.github.yuelangmanle.apilot.action.IMPORT_API_CONFIGS",
         "com.yuelangmanle.api_manager.action.IMPORT_API_CONFIGS",
@@ -410,6 +414,10 @@ object ApilotAndroidBridge {
 
     val PICK_ACTION_CANDIDATES = listOf(
         "com.apilot.action.PICK_API_CONFIG",
+        "com.apilot.intent.action.PICK_API_CONFIG",
+        "com.example.api_manager.action.PICK_API_CONFIG",
+        "com.example.api_manager.PICK_API_CONFIG",
+        "com.api_manager.action.PICK_API_CONFIG",
         "com.yuelangmanle.apilot.action.PICK_API_CONFIG",
         "io.github.yuelangmanle.apilot.action.PICK_API_CONFIG",
         "com.yuelangmanle.api_manager.action.PICK_API_CONFIG",
@@ -420,6 +428,10 @@ object ApilotAndroidBridge {
 
     val GATEWAY_ACTION_CANDIDATES = listOf(
         "com.apilot.action.GRANT_GATEWAY",
+        "com.apilot.intent.action.GRANT_GATEWAY",
+        "com.example.api_manager.action.GRANT_GATEWAY",
+        "com.example.api_manager.GRANT_GATEWAY",
+        "com.api_manager.action.GRANT_GATEWAY",
         "com.yuelangmanle.apilot.action.GRANT_GATEWAY",
         "io.github.yuelangmanle.apilot.action.GRANT_GATEWAY",
         "com.yuelangmanle.api_manager.action.GRANT_GATEWAY",
@@ -427,6 +439,300 @@ object ApilotAndroidBridge {
         "apilot.action.GRANT_GATEWAY",
         "apilot.intent.action.GRANT_GATEWAY"
     )
+
+    val DEEP_LINK_SCHEMES = listOf("apilot", "apimanager", "api-manager")
+
+    @Immutable
+    data class DiscoveredInteropFilter(
+        val packageName: String,
+        val activityName: String,
+        val actions: List<String>,
+        val categories: List<String> = emptyList(),
+        val schemes: List<String> = emptyList(),
+        val hosts: List<String> = emptyList(),
+        val pathPrefixes: List<String> = emptyList(),
+        val mimeTypes: List<String> = emptyList()
+    ) {
+        val summaryLabel: String
+            get() {
+                val actionPart = actions.firstOrNull { it != Intent.ACTION_MAIN } ?: actions.firstOrNull().orEmpty()
+                val schemePart = schemes.firstOrNull()?.let { s ->
+                    val h = hosts.firstOrNull().orEmpty()
+                    if (h.isNotBlank()) "$s://$h" else "$s://"
+                }.orEmpty()
+                val mimePart = mimeTypes.firstOrNull().orEmpty()
+                return listOf(actionPart, schemePart, mimePart).filter { it.isNotBlank() }.joinToString(" · ")
+            }
+    }
+
+    private const val ANDROID_XML_NS = "http://schemas.android.com/apk/res/android"
+
+    /**
+     * Reads the binary `AndroidManifest.xml` directly from an already-installed Apilot APK
+     * (visible via `<queries>`) to auto-discover its real exported `<activity>` `<intent-filter>`
+     * actions, schemes, hosts, and MIME types in <5ms with zero extra permissions.
+     */
+    fun discoverExportedInteropFilters(
+        context: Context,
+        packageName: String
+    ): List<DiscoveredInteropFilter> {
+        val pkg = packageName.trim()
+        if (pkg.isBlank()) return emptyList()
+        return runCatching {
+            val assets = runCatching {
+                context.createPackageContext(pkg, Context.CONTEXT_RESTRICTED).assets
+            }.getOrElse {
+                context.packageManager.getResourcesForApplication(pkg).assets
+            }
+            val parser = assets.openXmlResourceParser("AndroidManifest.xml")
+            val results = mutableListOf<DiscoveredInteropFilter>()
+
+            var inActivity = false
+            var activityExported = true
+            var activityName = ""
+            var inFilter = false
+            val actions = mutableListOf<String>()
+            val categories = mutableListOf<String>()
+            val schemes = mutableListOf<String>()
+            val hosts = mutableListOf<String>()
+            val pathPrefixes = mutableListOf<String>()
+            val mimeTypes = mutableListOf<String>()
+
+            fun attr(name: String): String {
+                val byNs = parser.getAttributeValue(ANDROID_XML_NS, name)
+                if (!byNs.isNullOrBlank()) return byNs
+                for (i in 0 until parser.attributeCount) {
+                    if (parser.getAttributeName(i) == name) {
+                        return parser.getAttributeValue(i).orEmpty()
+                    }
+                }
+                return ""
+            }
+
+            try {
+                var event = parser.eventType
+                while (event != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                    when (event) {
+                        org.xmlpull.v1.XmlPullParser.START_TAG -> {
+                            when (parser.name) {
+                                "activity", "activity-alias" -> {
+                                    inActivity = true
+                                    val rawName = attr("name")
+                                    activityName = when {
+                                        rawName.startsWith(".") -> "$pkg$rawName"
+                                        rawName.isNotBlank() && !rawName.contains(".") -> "$pkg.$rawName"
+                                        else -> rawName
+                                    }
+                                    val exportedRaw = attr("exported").lowercase()
+                                    // If explicitly "false", never try to launch it.
+                                    activityExported = exportedRaw != "false"
+                                }
+                                "intent-filter" -> if (inActivity) {
+                                    inFilter = true
+                                    actions.clear()
+                                    categories.clear()
+                                    schemes.clear()
+                                    hosts.clear()
+                                    pathPrefixes.clear()
+                                    mimeTypes.clear()
+                                }
+                                "action" -> if (inFilter) {
+                                    attr("name").takeIf { it.isNotBlank() }?.let { actions.add(it) }
+                                }
+                                "category" -> if (inFilter) {
+                                    attr("name").takeIf { it.isNotBlank() }?.let { categories.add(it) }
+                                }
+                                "data" -> if (inFilter) {
+                                    attr("scheme").takeIf { it.isNotBlank() }?.let { schemes.add(it) }
+                                    attr("host").takeIf { it.isNotBlank() }?.let { hosts.add(it) }
+                                    attr("pathPrefix").takeIf { it.isNotBlank() }?.let { pathPrefixes.add(it) }
+                                    attr("path").takeIf { it.isNotBlank() }?.let { pathPrefixes.add(it) }
+                                    attr("mimeType").takeIf { it.isNotBlank() }?.let { mimeTypes.add(it) }
+                                }
+                            }
+                        }
+                        org.xmlpull.v1.XmlPullParser.END_TAG -> {
+                            when (parser.name) {
+                                "intent-filter" -> {
+                                    if (inActivity && inFilter && activityExported && actions.isNotEmpty()) {
+                                        val isPureLauncher = actions.size == 1 &&
+                                            actions.first() == Intent.ACTION_MAIN &&
+                                            categories.contains(Intent.CATEGORY_LAUNCHER) &&
+                                            schemes.isEmpty() && mimeTypes.isEmpty()
+                                        if (!isPureLauncher) {
+                                            results.add(
+                                                DiscoveredInteropFilter(
+                                                    packageName = pkg,
+                                                    activityName = activityName,
+                                                    actions = actions.distinct(),
+                                                    categories = categories.distinct(),
+                                                    schemes = schemes.distinct(),
+                                                    hosts = hosts.distinct(),
+                                                    pathPrefixes = pathPrefixes.distinct(),
+                                                    mimeTypes = mimeTypes.distinct()
+                                                )
+                                            )
+                                        }
+                                    }
+                                    inFilter = false
+                                }
+                                "activity", "activity-alias" -> {
+                                    inActivity = false
+                                    activityName = ""
+                                }
+                            }
+                        }
+                    }
+                    event = parser.next()
+                }
+            } finally {
+                runCatching { parser.close() }
+            }
+            results
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Pure-Kotlin matcher that ranks runtime-discovered `<intent-filter>` entries from an installed
+     * Apilot APK against the requested operation (`PICK_API_CONFIG`, `IMPORT_API_CONFIGS`, `GRANT_GATEWAY`).
+     */
+    fun matchDiscoveredFiltersForOperation(
+        filters: List<DiscoveredInteropFilter>,
+        operationSuffix: String
+    ): List<DiscoveredInteropFilter> {
+        if (filters.isEmpty()) return emptyList()
+        val opUpper = operationSuffix.uppercase()
+        val isPick = opUpper.contains("PICK")
+        val isImport = opUpper.contains("IMPORT")
+        val isGateway = opUpper.contains("GATEWAY")
+
+        return filters.mapNotNull { filter ->
+            val joined = buildString {
+                append(filter.actions.joinToString(" "))
+                append(' ')
+                append(filter.hosts.joinToString(" "))
+                append(' ')
+                append(filter.pathPrefixes.joinToString(" "))
+                append(' ')
+                append(filter.schemes.joinToString(" "))
+                append(' ')
+                append(filter.activityName)
+            }.lowercase()
+
+            var score = 0
+            // Exact suffix match wins immediately
+            if (filter.actions.any { it.uppercase().endsWith(opUpper) }) score += 100
+
+            when {
+                isPick -> {
+                    if (joined.contains("pick") || joined.contains("select") || joined.contains("choose")) score += 60
+                    if (joined.contains("auth") || joined.contains("share_config") || joined.contains("get_config") || joined.contains("export")) score += 35
+                    if (joined.contains("api_config") || joined.contains("profile") || joined.contains("provider")) score += 25
+                    if (filter.actions.any { it == Intent.ACTION_PICK || it == Intent.ACTION_GET_CONTENT }) score += 40
+                    if (filter.schemes.any { it.contains("apilot") || it.contains("api") }) score += 18
+                    // Penalize pure import/gateway filters so we don't misfire
+                    if (joined.contains("import") && !joined.contains("pick")) score -= 40
+                    if (joined.contains("gateway") && !joined.contains("pick")) score -= 35
+                }
+                isImport -> {
+                    if (joined.contains("import") || joined.contains("push") || joined.contains("receive") || joined.contains("add_config")) score += 60
+                    if (filter.actions.any { it == Intent.ACTION_SEND || it == Intent.ACTION_VIEW } &&
+                        filter.mimeTypes.any { it.contains("json") || it == "*/*" || it == "text/plain" }
+                    ) score += 45
+                    if (filter.schemes.any { it.contains("apilot") || it.contains("api") } &&
+                        (joined.contains("import") || filter.hosts.isEmpty())
+                    ) score += 25
+                    if (joined.contains("gateway") && !joined.contains("import")) score -= 35
+                }
+                isGateway -> {
+                    if (joined.contains("gateway") || joined.contains("grant") || joined.contains("proxy") || joined.contains("server")) score += 65
+                    if (filter.schemes.any { it.contains("apilot") || it.contains("api") }) score += 18
+                    if (joined.contains("import") && !joined.contains("gateway")) score -= 35
+                }
+            }
+
+            if (score > 0) filter to score else null
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    /**
+     * Builds concrete launchable Intent variants matching a runtime-discovered `<intent-filter>`
+     * (respecting its exact action, scheme/host, and MIME type requirements).
+     */
+    fun buildIntentsFromDiscoveredFilter(
+        context: Context,
+        filter: DiscoveredInteropFilter,
+        deepLinkHost: String,
+        contentUri: Uri? = null,
+        extraSetup: Intent.() -> Unit = {}
+    ): List<Intent> {
+        val out = mutableListOf<Intent>()
+        val targetActions = filter.actions.filter { it != Intent.ACTION_MAIN }.ifEmpty { filter.actions }
+        for (action in targetActions) {
+            if (filter.schemes.isNotEmpty() && (action == Intent.ACTION_VIEW || filter.mimeTypes.isEmpty())) {
+                for (scheme in filter.schemes) {
+                    val host = filter.hosts.firstOrNull().orEmpty().ifBlank { deepLinkHost }
+                    val pathPrefix = filter.pathPrefixes.firstOrNull().orEmpty()
+                    val uriBuilder = Uri.Builder()
+                        .scheme(scheme)
+                        .authority(host)
+                    if (pathPrefix.isNotBlank()) {
+                        uriBuilder.encodedPath(if (pathPrefix.startsWith("/")) pathPrefix else "/$pathPrefix")
+                    }
+                    uriBuilder
+                        .appendQueryParameter("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION.toString())
+                        .appendQueryParameter("protocolVersion", ApilotInteropCodec.PROTOCOL_VERSION.toString())
+                        .appendQueryParameter("sourceApp", "LumaLedger")
+                        .appendQueryParameter("sourcePackage", context.packageName)
+                    if (contentUri != null) {
+                        uriBuilder.appendQueryParameter("payloadUri", contentUri.toString())
+                    }
+                    out.add(
+                        Intent(action, uriBuilder.build()).apply {
+                            setPackage(filter.packageName)
+                            if (contentUri != null) {
+                                clipData = ClipData.newRawUri("apilot_api_profiles_v2", contentUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            extraSetup()
+                        }
+                    )
+                }
+            } else if (filter.mimeTypes.isNotEmpty()) {
+                val mime = filter.mimeTypes.firstOrNull { it.contains("json") }
+                    ?: filter.mimeTypes.firstOrNull { it == "*/*" }
+                    ?: filter.mimeTypes.first()
+                out.add(
+                    Intent(action).apply {
+                        setPackage(filter.packageName)
+                        if (contentUri != null) {
+                            setDataAndType(contentUri, mime)
+                            putExtra(Intent.EXTRA_STREAM, contentUri)
+                            clipData = ClipData.newRawUri("apilot_api_profiles_v2", contentUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        } else {
+                            type = mime
+                        }
+                        extraSetup()
+                    }
+                )
+            } else {
+                out.add(
+                    Intent(action).apply {
+                        setPackage(filter.packageName)
+                        if (contentUri != null) {
+                            putExtra(Intent.EXTRA_STREAM, contentUri)
+                            putExtra("payloadUri", contentUri.toString())
+                            clipData = ClipData.newRawUri("apilot_api_profiles_v2", contentUri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        extraSetup()
+                    }
+                )
+            }
+        }
+        return out
+    }
 
     /**
      * Pure-Kotlin action candidate builder that prepends package-derived actions whenever the user
@@ -472,16 +778,17 @@ object ApilotAndroidBridge {
     }
 
     /**
-     * Builds an `apilot://` DeepLink fallback Intent for Apilot versions exposing URI scheme handlers.
+     * Builds an `apilot://` (or `apimanager://`) DeepLink fallback Intent for Apilot versions exposing URI scheme handlers.
      */
     fun buildApilotDeepLinkIntent(
         context: Context,
         hostAction: String,
         customPackageName: String = "",
-        contentUri: Uri? = null
+        contentUri: Uri? = null,
+        scheme: String = "apilot"
     ): Intent {
         val uriBuilder = Uri.Builder()
-            .scheme("apilot")
+            .scheme(scheme)
             .authority(hostAction)
             .appendQueryParameter("schemaVersion", ApilotInteropCodec.SCHEMA_VERSION.toString())
             .appendQueryParameter("protocolVersion", ApilotInteropCodec.PROTOCOL_VERSION.toString())

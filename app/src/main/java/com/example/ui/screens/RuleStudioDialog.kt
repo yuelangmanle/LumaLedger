@@ -594,7 +594,7 @@ fun RuleStudioDialog(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .background(luma.hairline.copy(alpha = 0.35f))
+                                                    .background(luma.subtleFill)
                                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
@@ -746,7 +746,7 @@ private fun CustomRuleCard(
                     color = luma.textPrimary,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(luma.hairline.copy(alpha = 0.45f))
+                        .background(luma.subtleFill)
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
