@@ -124,6 +124,7 @@ class MainActivity : FragmentActivity() {
 
             val scope = rememberCoroutineScope()
             var apiHubOpen by remember { mutableStateOf(false) }
+            var ruleStudioOpen by remember { mutableStateOf(false) }
             var autoAccountingHubOpen by remember { mutableStateOf(false) }
             var ledgerPreferencesOpen by remember { mutableStateOf(false) }
             var gestureStudioOpen by remember { mutableStateOf(false) }
@@ -215,7 +216,7 @@ class MainActivity : FragmentActivity() {
                         }
                     )
                 } else {
-                    val anyModalOpen = quickEntryVisible || apiHubOpen || autoAccountingHubOpen ||
+                    val anyModalOpen = quickEntryVisible || apiHubOpen || ruleStudioOpen || autoAccountingHubOpen ||
                         ledgerPreferencesOpen || gestureStudioOpen || strokePadOpen || changelogOpen ||
                         updateDialogOpen || pendingApilotImport != null
                     Box(
@@ -272,7 +273,11 @@ class MainActivity : FragmentActivity() {
                                                     viewModel.simulatePaymentNotification("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE")
                                                 },
                                                 onOpenStrokePad = { strokePadOpen = true },
-                                                onBatchModeChanged = { ledgerBatchMode = it }
+                                                onBatchModeChanged = { ledgerBatchMode = it },
+                                                onPreviewLocalRules = viewModel::previewLocalRules,
+                                                onInstantBookDrafts = { drafts ->
+                                                    viewModel.saveParsedDraftsBatch(drafts, "CLIPBOARD_INSTANT", null)
+                                                }
                                             )
 
                                             MainTab.STATS -> StatsScreen(
@@ -314,6 +319,7 @@ class MainActivity : FragmentActivity() {
                                                 currentUser = currentUser,
                                                 updateCheckState = updateCheckState,
                                                 onOpenApiHub = { apiHubOpen = true },
+                                                onOpenRuleStudio = { ruleStudioOpen = true },
                                                 onOpenAutoAccountingHub = { autoAccountingHubOpen = true },
                                                 onOpenGestureStudio = { gestureStudioOpen = true },
                                                 onOpenLedgerPreferences = { ledgerPreferencesOpen = true },
@@ -422,7 +428,25 @@ class MainActivity : FragmentActivity() {
                             onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
                             onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
                             onUpdateDraft = viewModel::updateParsedDraft,
-                            onSaveBatchDrafts = viewModel::saveParsedDraftsBatch
+                            onSaveBatchDrafts = viewModel::saveParsedDraftsBatch,
+                            onPreviewLocalRules = viewModel::previewLocalRules,
+                            onOpenRuleStudio = { ruleStudioOpen = true }
+                        )
+                    }
+
+                    if (ruleStudioOpen) {
+                        com.example.ui.screens.RuleStudioDialog(
+                            state = dashboard,
+                            onDismiss = { ruleStudioOpen = false },
+                            onPreviewRules = viewModel::previewLocalRules,
+                            onSaveCustomRule = viewModel::saveCustomRule,
+                            onToggleCustomRule = viewModel::toggleCustomRule,
+                            onDeleteCustomRule = viewModel::deleteCustomRule,
+                            onPromoteLearnedRule = viewModel::promoteLearnedRule,
+                            onDeleteLearnedRule = viewModel::deleteLearnedRule,
+                            onClearAllLearnedRules = viewModel::clearAllLearnedRules,
+                            onExportCustomRulesJson = viewModel::exportCustomRulesJson,
+                            onImportCustomRulesJson = viewModel::importCustomRulesJson
                         )
                     }
 

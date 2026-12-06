@@ -83,6 +83,20 @@
             </intent-filter>
         </service>
 
+        <!-- Optional Payment-Page Accessibility Capture (strict allowlist, local-only, opt-in) -->
+        <service
+            android:name=".auto.PaymentAccessibilityService"
+            android:exported="false"
+            android:label="@string/auto_accessibility_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/payment_accessibility_config" />
+        </service>
+
         <!-- Quick-confirm / dismiss receiver for auto-bookkeeping notifications -->
         <receiver
             android:name=".auto.AutoRecordActionReceiver"

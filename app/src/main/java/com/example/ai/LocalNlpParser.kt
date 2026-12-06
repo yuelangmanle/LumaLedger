@@ -28,9 +28,10 @@ object LocalNlpParser {
         RegexOption.IGNORE_CASE
     )
     private val NOTE_FILLER_STRIP_REGEX = Regex(
-        """(?:今天|昨天|前天|刚才|刚刚|花了|付了|支付了?|用了|微信|支付宝|招行卡|储蓄卡|信用卡|现金|待报销|一共|共计|总共)"""
+        """(?:今天|昨天|前天|大前天|昨晚|昨早|今早|今晚|刚才|刚刚|花了|付了|支付了?|用了|微信|支付宝|招行卡|储蓄卡|信用卡|现金|待报销|一共|共计|总共)"""
     )
     private val EXTRA_SPACE_REGEX = Regex("""\s+""")
+    private val QUANTITY_NO_MONEY_CHECK_REGEX = Regex("""[¥￥$€£]|块钱|元|块|毛|角""")
 
     private val MERCHANT_PATTERNS = listOf(
         Regex("""向\s*([^\s，,。：:支付付款消费]{2,18}?)\s*(?:支付|付款|转账)"""),
@@ -105,12 +106,12 @@ object LocalNlpParser {
     )
 
     private val amountRegex = Regex(
-        """(?:人民币|RMB|CNY|¥|￥|\$|€|£)?\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块|CNY|RMB|USD|JPY|EUR|HKD|GBP|美元|日元|欧元|港币|英镑)?""",
+        """(?:人民币|RMB|CNY|¥|￥|\$|€|£)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块|CNY|RMB|USD|JPY|EUR|HKD|GBP|美元|日元|欧元|港币|英镑)?""",
         RegexOption.IGNORE_CASE
     )
 
     private val strongAmountRegex = Regex(
-        """(?:花了|消费|支付|实付|付款|扣款|扣费|支出|付了|收了|收到|到账|赚了|报销了?|转入|转出|转了|打了|发了|给了|收入|入账|代扣|缴费|用了|买了.*?|吃了.*?|喝了.*?|打车|地铁|拉面|奶茶|咖啡|房租|人民币|RMB|¥|￥|\$|€|£)\s*(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)|(\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块|美元|日元|欧元|港币|英镑|CNY|USD|JPY|EUR|HKD|GBP)""",
+        """(?:花了|消费|支付|实付|付款|扣款|扣费|支出|付了|收了|收到|到账|赚了|报销了?|转入|转出|转了|打了|发了|给了|收入|入账|代扣|缴费|用了|买了.*?|吃了.*?|喝了.*?|打车|地铁|拉面|奶茶|咖啡|房租|人民币|RMB|¥|￥|\$|€|£)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)|(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块|美元|日元|欧元|港币|英镑|CNY|USD|JPY|EUR|HKD|GBP)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -191,27 +192,43 @@ object LocalNlpParser {
 
     fun parseBatchParagraph(
         rawInput: String,
-        learnedRules: List<LearnedCorrectionRule> = emptyList()
-    ): List<ParsedTransactionDraft> = parseBatchWithConfidence(rawInput, learnedRules).first
+        learnedRules: List<LearnedCorrectionRule> = emptyList(),
+        customRules: List<CustomLocalRule> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<ParsedTransactionDraft> = parseBatchWithConfidence(rawInput, learnedRules, customRules, nowMillis).first
 
     /**
      * Parses a sentence or multi-item paragraph and returns `(drafts, confidence 0f..1f)`.
-     * Crucially merges dangling context clauses (e.g. "今天中午吃黄焖鸡米饭" + "10块钱")
-     * before extracting amounts so context and meal-time tags are never lost across commas.
+     * Merges dangling context clauses (e.g. "今天中午吃黄焖鸡米饭" + "10块钱"), resolves relative dates,
+     * detects internal transfers & N-way AA, strips quantities, and evaluates compiled Custom/Learned rules in O(L).
      */
     fun parseBatchWithConfidence(
         rawInput: String,
-        learnedRules: List<LearnedCorrectionRule> = emptyList()
+        learnedRules: List<LearnedCorrectionRule> = emptyList(),
+        customRules: List<CustomLocalRule> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis()
     ): Pair<List<ParsedTransactionDraft>, Float> {
+        val (drafts, conf, _) = parseBatchWithTrace(rawInput, customRules, learnedRules, nowMillis)
+        return drafts to conf
+    }
+
+    /**
+     * Full trace-enabled batch parser used by both Live Preview and the Rule Studio Sandbox.
+     */
+    fun parseBatchWithTrace(
+        rawInput: String,
+        customRules: List<CustomLocalRule> = emptyList(),
+        learnedRules: List<LearnedCorrectionRule> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): Triple<List<ParsedTransactionDraft>, Float, List<RuleClauseTrace>> {
         val cleaned = rawInput.trim()
-        if (cleaned.isBlank()) return emptyList<ParsedTransactionDraft>() to 0f
+        if (cleaned.isBlank()) return Triple(emptyList(), 0f, emptyList())
 
         val rawClauses = cleaned.split(CLAUSE_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotBlank() }
 
-        // Merge clauses that have context but no amount into the following clause that carries the amount
-        // Example: ["今天中午吃黄焖鸡米饭", "10块钱"] -> ["今天中午吃黄焖鸡米饭 10块钱"]
+        // Merge dangling context clauses (e.g. "昨天中午吃黄焖鸡米饭" + "10块钱")
         val mergedClauses = mutableListOf<String>()
         var pendingContext = ""
         for (piece in rawClauses) {
@@ -229,16 +246,29 @@ object LocalNlpParser {
                 mergedClauses.add(combined)
             }
         }
-        // If trailing context remains after the last drafted clause (e.g. "10块钱，吃黄焖鸡"), attach to last clause
         if (pendingContext.isNotBlank() && mergedClauses.isNotEmpty()) {
             val lastIdx = mergedClauses.lastIndex
             mergedClauses[lastIdx] = "${mergedClauses[lastIdx]} $pendingContext"
         }
 
+        // Carry paragraph-level explicit relative date (e.g. "昨天：早饭8块，中午黄焖鸡18块") across subsequent clauses
+        var inheritedDate: ParsedDateResult? = null
         val drafts = mutableListOf<ParsedTransactionDraft>()
+        val traces = mutableListOf<RuleClauseTrace>()
         var totalConfidence = 0f
+
         for (clause in mergedClauses) {
-            val (draft, conf) = parseSingleClauseWithConfidence(clause, learnedRules)
+            val (draft, conf, trace, clauseDate) = parseSingleClauseDetailed(
+                clause = clause,
+                customRules = customRules,
+                learnedRules = learnedRules,
+                inheritedDate = inheritedDate,
+                nowMillis = nowMillis
+            )
+            if (clauseDate.hasExplicitDate) {
+                inheritedDate = clauseDate
+            }
+            traces.add(trace)
             if (draft != null) {
                 drafts.add(draft)
                 totalConfidence += conf
@@ -246,28 +276,74 @@ object LocalNlpParser {
         }
 
         if (drafts.isEmpty()) {
-            val (single, conf) = parseSingleClauseWithConfidence(cleaned, learnedRules)
+            val (single, conf, trace, _) = parseSingleClauseDetailed(
+                clause = cleaned,
+                customRules = customRules,
+                learnedRules = learnedRules,
+                inheritedDate = null,
+                nowMillis = nowMillis
+            )
             if (single != null) {
-                drafts.add(single)
-                return drafts to conf
+                return Triple(listOf(single), conf, listOf(trace))
             }
-            return emptyList<ParsedTransactionDraft>() to 0f
+            return Triple(emptyList(), 0f, traces.ifEmpty { listOf(trace) })
         }
         val avgConf = (totalConfidence / drafts.size).coerceIn(0f, 1f)
-        return drafts to avgConf
+        return Triple(drafts, avgConf, traces)
     }
 
     fun parseSingleClause(
         clause: String,
-        learnedRules: List<LearnedCorrectionRule> = emptyList()
-    ): ParsedTransactionDraft? = parseSingleClauseWithConfidence(clause, learnedRules).first
+        learnedRules: List<LearnedCorrectionRule> = emptyList(),
+        customRules: List<CustomLocalRule> = emptyList(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): ParsedTransactionDraft? = parseSingleClauseDetailed(
+        clause = clause,
+        customRules = customRules,
+        learnedRules = learnedRules,
+        inheritedDate = null,
+        nowMillis = nowMillis
+    ).first
 
-    private fun parseSingleClauseWithConfidence(
+    private data class ClauseParseOutput(
+        val first: ParsedTransactionDraft?,
+        val second: Float,
+        val third: RuleClauseTrace,
+        val fourth: ParsedDateResult
+    )
+
+    private fun parseSingleClauseDetailed(
         clause: String,
-        learnedRules: List<LearnedCorrectionRule>
-    ): Pair<ParsedTransactionDraft?, Float> {
-        val amount = extractAmount(clause) ?: return null to 0f
-        if (amount <= 0.0) return null to 0f
+        customRules: List<CustomLocalRule>,
+        learnedRules: List<LearnedCorrectionRule>,
+        inheritedDate: ParsedDateResult?,
+        nowMillis: Long
+    ): ClauseParseOutput {
+        // 1. Parse Chinese relative / explicit dates first and strip date tokens before extracting money
+        val ownDate = ChineseDateParser.parse(clause, nowMillis)
+        val effectiveDate = if (ownDate.hasExplicitDate) ownDate else inheritedDate
+
+        // 2. Strip quantities (e.g. "3瓶", "两杯", "3人") so quantities are never misread as currency
+        val (noQtyText, strippedQuantities) = LocalRuleEngine.stripQuantitiesForAmount(ownDate.strippedForAmount)
+        val amount = extractAmountFromPrepared(noQtyText)
+        if (amount == null || amount <= 0.0) {
+            val emptyTrace = RuleClauseTrace(
+                rawClause = clause,
+                matchedLayer = DraftMatchOrigin.BUILTIN_RULE,
+                matchedRuleName = "未检测到有效金额",
+                dateLabel = effectiveDate?.label.orEmpty(),
+                strippedQuantities = strippedQuantities,
+                transferSummary = "",
+                aaSummary = "",
+                confidence = 0f,
+                draft = null
+            )
+            return ClauseParseOutput(null, 0f, emptyTrace, ownDate)
+        }
+
+        // 3. Single-pass Aho-Corasick match: Custom Rules > Learned Memory > Internal Transfer > Built-in
+        val (customHit, learnedHit) = LocalRuleEngine.matchRulesForClause(clause, customRules, learnedRules)
+        val internalTransfer = if (customHit == null) LocalRuleEngine.detectInternalTransfer(clause) else null
 
         val directionalType = UserLearningEngine.detectStrongDirectionalType(clause)
         val isIncomeByKeyword = incomeKeywords.any { clause.contains(it) } &&
@@ -275,68 +351,166 @@ object LocalNlpParser {
             !clause.contains("需要报销") &&
             !clause.contains("垫付")
 
-        val type = when {
-            directionalType != null -> directionalType
-            isIncomeByKeyword -> "INCOME"
-            else -> "EXPENSE"
-        }
+        var matchOrigin = DraftMatchOrigin.BUILTIN_RULE
+        var matchedRuleName = "内置语义规则"
+        var toAccountHint = ""
+        var account = detectAccount(clause)
         val currency = detectCurrency(clause)
-        val account = detectAccount(clause)
-        val matchedCat = FinanceCatalog.guessCategory(clause, type)
 
+        val type: String
+        var categoryId: String
+        var customTags: List<String> = emptyList()
+
+        when {
+            customHit != null -> {
+                type = customHit.targetType
+                categoryId = if (type == "TRANSFER") "transfer" else customHit.targetCategoryId
+                if (customHit.targetAccountHint.isNotBlank()) account = customHit.targetAccountHint
+                if (customHit.targetToAccountHint.isNotBlank()) toAccountHint = customHit.targetToAccountHint
+                customTags = customHit.autoTags
+                matchOrigin = DraftMatchOrigin.CUSTOM_RULE
+                matchedRuleName = customHit.name
+            }
+            internalTransfer != null -> {
+                type = "TRANSFER"
+                categoryId = "transfer"
+                account = internalTransfer.fromAccountHint
+                toAccountHint = internalTransfer.toAccountHint
+                matchOrigin = DraftMatchOrigin.BUILTIN_RULE
+                matchedRuleName = "内部划转 · ${internalTransfer.label}"
+            }
+            learnedHit != null -> {
+                type = learnedHit.preferredType
+                categoryId = learnedHit.preferredCategoryId
+                if (account.isBlank() && learnedHit.preferredAccountHint.isNotBlank()) {
+                    account = learnedHit.preferredAccountHint
+                }
+                customTags = learnedHit.preferredTags
+                matchOrigin = DraftMatchOrigin.LEARNED_MEMORY
+                matchedRuleName = "自学习「${learnedHit.pattern}」"
+            }
+            else -> {
+                type = when {
+                    directionalType != null -> directionalType
+                    isIncomeByKeyword -> "INCOME"
+                    else -> "EXPENSE"
+                }
+                categoryId = FinanceCatalog.guessCategory(clause, type).id
+                matchedRuleName = when {
+                    directionalType == "INCOME" -> "中文收入方向规则"
+                    directionalType == "EXPENSE" -> "中文支出方向规则"
+                    isIncomeByKeyword -> "收入关键词规则"
+                    categoryId != "other_exp" && categoryId != "other_inc" -> "分类词典 · ${FinanceCatalog.findCategory(categoryId).name}"
+                    else -> "通用金额兜底"
+                }
+            }
+        }
+
+        // 4. Precise N-way AA & Reimburse math
+        val aa = if (type == "EXPENSE") LocalRuleEngine.parseAaDetails(clause, amount) else AaMathResult(false, 0, false, 0.0)
         val reimburseStatus = when {
-            clause.contains("AA", ignoreCase = true) || clause.contains("平摊") || clause.contains("垫付") -> "PENDING_AA"
-            clause.contains("待报销") || clause.contains("可报销") || (clause.contains("出差") && type == "EXPENSE") -> "PENDING_REIMBURSE"
+            type != "EXPENSE" -> "NONE"
+            aa.isAa && !aa.perPersonMode -> "PENDING_AA"
+            clause.contains("垫付") -> "PENDING_AA"
+            clause.contains("待报销") || clause.contains("可报销") || clause.contains("出差") -> "PENDING_REIMBURSE"
             else -> "NONE"
         }
 
         val splitAmount = when (reimburseStatus) {
-            "PENDING_AA" -> ((amount / 2.0) * 100.0).roundToLong() / 100.0
+            "PENDING_AA" -> if (aa.isAa) aa.splitReceivable else ((amount / 2.0) * 100.0).roundToLong() / 100.0
             "PENDING_REIMBURSE" -> amount
             else -> 0.0
         }
 
-        val note = buildCleanNote(clause, matchedCat.name)
+        val fallbackLabel = if (type == "TRANSFER") {
+            internalTransfer?.label ?: if (account.isNotBlank() && toAccountHint.isNotBlank()) "$account→$toAccountHint" else "内部划转"
+        } else {
+            FinanceCatalog.findCategory(categoryId).name
+        }
+        val note = buildCleanNote(ownDate.strippedForAmount, fallbackLabel)
         val inferredTags = SmartTaggingEngine.inferTags(
             rawText = clause,
-            categoryId = matchedCat.id,
-            type = type
+            categoryId = categoryId,
+            type = type,
+            learnedTags = customTags
         )
 
-        val rawDraft = ParsedTransactionDraft(
+        val draft = ParsedTransactionDraft(
             id = UUID.randomUUID().toString(),
             type = type,
             amount = amount,
             currencyCode = currency,
-            categoryId = matchedCat.id,
+            categoryId = categoryId,
             accountHint = account,
+            toAccountHint = toAccountHint,
             note = note,
             reimburseStatus = reimburseStatus,
             splitAmount = splitAmount,
+            aaParticipantCount = if (aa.isAa) aa.participantCount else 0,
             tags = inferredTags,
+            timestampMillis = effectiveDate?.timestampMillis,
+            dateLabel = effectiveDate?.label.orEmpty(),
+            matchOrigin = matchOrigin,
+            matchedRuleName = matchedRuleName,
             selected = true
         )
-        val finalDraft = UserLearningEngine.applyGuardAndPersonalMemory(rawDraft, clause, learnedRules)
 
-        // Score rule confidence for Rule-First Hybrid Routing:
-        // High confidence (>= 0.85) -> 0ms instant answer! Lower -> auto-escalate to AI if desired.
-        val hasLearnedRule = UserLearningEngine.findBestMatch(clause, learnedRules) != null
+        val finalDraft = if (customHit == null && internalTransfer == null && learnedHit == null) {
+            UserLearningEngine.applyGuardAndPersonalMemory(draft, clause, learnedRules, customRules)
+        } else {
+            draft
+        }
+
+        // 5. Score rule confidence for Rule-First Hybrid Routing (>= 0.82 -> 0ms instant answer!)
         val isSpecificCategory = finalDraft.categoryId != "other_exp" && finalDraft.categoryId != "other_inc"
         var confidence = 0.72f
-        if (hasLearnedRule) confidence += 0.26f
-        if (isSpecificCategory) confidence += 0.16f
-        if (directionalType != null || isIncomeByKeyword) confidence += 0.10f
-        if (account.isNotBlank()) confidence += 0.05f
-        if (finalDraft.tags.isNotEmpty()) confidence += 0.03f
-        if (clause.length > 42 && !hasLearnedRule) confidence -= 0.15f // Complex narration benefits from LLM
-        return finalDraft to confidence.coerceIn(0f, 1f)
+        if (customHit != null) confidence = 0.99f
+        else if (internalTransfer != null) confidence = 0.96f
+        else {
+            if (learnedHit != null) confidence += 0.26f
+            if (isSpecificCategory) confidence += 0.16f
+            if (directionalType != null || isIncomeByKeyword) confidence += 0.12f
+            if (account.isNotBlank()) confidence += 0.05f
+            if (finalDraft.tags.isNotEmpty()) confidence += 0.04f
+            if (effectiveDate?.hasExplicitDate == true) confidence += 0.03f
+            if (clause.length > 42 && learnedHit == null) confidence -= 0.18f
+        }
+        val clampedConf = confidence.coerceIn(0f, 1f)
+
+        val transferSummary = if (finalDraft.type == "TRANSFER") {
+            "${finalDraft.accountHint.ifBlank { "源账户" }} → ${finalDraft.toAccountHint.ifBlank { "目标账户" }}"
+        } else ""
+        val aaSummary = when {
+            aa.isAa && aa.perPersonMode -> "AA 人均自付 ¥$amount"
+            aa.isAa -> "${aa.participantCount}人AA · 总额¥$amount · 待收¥$splitAmount"
+            else -> ""
+        }
+
+        val trace = RuleClauseTrace(
+            rawClause = clause,
+            matchedLayer = finalDraft.matchOrigin,
+            matchedRuleName = finalDraft.matchedRuleName,
+            dateLabel = finalDraft.dateLabel,
+            strippedQuantities = strippedQuantities,
+            transferSummary = transferSummary,
+            aaSummary = aaSummary,
+            confidence = clampedConf,
+            draft = finalDraft
+        )
+        return ClauseParseOutput(finalDraft, clampedConf, trace, ownDate)
     }
 
     /**
      * Universal Payment Notification Parser supporting ANY payment, bank, SMS, e-commerce,
      * delivery, ride-hailing, travel, or digital wallet notification across the entire phone.
      */
-    fun parsePaymentNotification(packageName: String, title: String, content: String): ParsedNotificationRecord? {
+    fun parsePaymentNotification(
+        packageName: String,
+        title: String,
+        content: String,
+        customRules: List<CustomLocalRule> = emptyList(),
+        learnedRules: List<LearnedCorrectionRule> = emptyList()
+    ): ParsedNotificationRecord? {
         val full = "$title $content".trim()
         if (full.length < 4) return null
 
@@ -384,10 +558,10 @@ object LocalNlpParser {
         val isIncome = notificationIncomeKeywords.any { full.contains(it) } &&
             !notificationExpenseKeywords.any { full.contains(it) }
 
-        val type = if (isIncome) "INCOME" else "EXPENSE"
+        var type = if (isIncome) "INCOME" else "EXPENSE"
         val sourceApp = resolveSourceAppName(packageName, title, full)
 
-        val accountHint = when {
+        var accountHint = when {
             sourceApp.contains("微信") -> "微信"
             sourceApp.contains("支付宝") || full.contains("花呗") -> "支付宝"
             full.contains("信用卡") || full.contains("白条") || full.contains("月付") -> "信用卡"
@@ -395,8 +569,24 @@ object LocalNlpParser {
         }
 
         val merchant = extractMerchant(full) ?: sourceApp
-        val category = FinanceCatalog.guessCategory("$merchant $sourceApp $full", type)
-        val tags = SmartTaggingEngine.inferTags("$merchant $sourceApp $full", category.id, type)
+        val context = "$merchant $sourceApp $full"
+        val (customHit, learnedHit) = LocalRuleEngine.matchRulesForClause(context, customRules, learnedRules)
+        var categoryId = FinanceCatalog.guessCategory(context, type).id
+        var ruleTags: List<String> = emptyList()
+
+        if (customHit != null && customHit.targetType in setOf("EXPENSE", "INCOME")) {
+            type = customHit.targetType
+            categoryId = customHit.targetCategoryId
+            if (customHit.targetAccountHint.isNotBlank()) accountHint = customHit.targetAccountHint
+            ruleTags = customHit.autoTags
+        } else if (learnedHit != null) {
+            type = learnedHit.preferredType
+            categoryId = learnedHit.preferredCategoryId
+            if (learnedHit.preferredAccountHint.isNotBlank()) accountHint = learnedHit.preferredAccountHint
+            ruleTags = learnedHit.preferredTags
+        }
+
+        val tags = SmartTaggingEngine.inferTags(context, categoryId, type, learnedTags = ruleTags)
 
         return ParsedNotificationRecord(
             sourceApp = sourceApp,
@@ -404,7 +594,7 @@ object LocalNlpParser {
             merchant = merchant,
             amount = amount,
             type = type,
-            categoryId = category.id,
+            categoryId = categoryId,
             rawText = full,
             tags = tags
         )
@@ -449,8 +639,14 @@ object LocalNlpParser {
     }
 
     fun extractAmount(text: String): Double? {
+        val dateStripped = ChineseDateParser.parse(text).strippedForAmount
+        val (noQty, _) = LocalRuleEngine.stripQuantitiesForAmount(dateStripped)
+        return extractAmountFromPrepared(noQty)
+    }
+
+    private fun extractAmountFromPrepared(preparedText: String): Double? {
         // 0. Strip card tail numbers (尾号1234), dates, times, and balance suffixes using precompiled regexes
-        val sanitized = text
+        val sanitized = preparedText
             .replace(CARD_TAIL_REGEX, " ")
             .replace(FULL_DATE_REGEX, " ")
             .replace(SHORT_DATE_REGEX, " ")
@@ -489,7 +685,7 @@ object LocalNlpParser {
             if (total > 0.0) return (total * 100.0).roundToLong() / 100.0
         }
 
-        // 5. Fallback numeric match
+        // 5. Fallback numeric match (only on already-quantity-stripped text!)
         val matches = amountRegex.findAll(sanitized).mapNotNull {
             it.groupValues[1].replace(",", "").toDoubleOrNull()
         }.toList()

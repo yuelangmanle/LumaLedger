@@ -32,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,10 +42,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.example.data.CategoryInfo
 import com.example.data.FinanceCatalog
 import com.example.data.TransactionEntity
 import com.example.domain.BillingCycleEngine
+import com.example.domain.CategoryStat
+import com.example.domain.CycleTrendPoint
 import com.example.domain.HabitAnalyticsEngine
+import com.example.domain.HeatmapDayCell
+import com.example.domain.PeriodComparisonSummary
+import com.example.domain.SpendingAnomalyAlert
+import com.example.domain.TagStat
+import com.example.domain.WeekdayWeekendSummary
 import com.example.ui.components.LumaAnomalyAlertCard
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
@@ -82,6 +93,7 @@ fun StatsScreen(
     // Active precision filters for Spending Composition (supports Tag, Category, or Category × Tag!)
     var filterCategoryId by remember { mutableStateOf<String?>(null) }
     var filterTag by remember { mutableStateOf<String?>(null) }
+    var filterExpanded by remember { mutableStateOf(false) }
 
     var drillDownCatId by remember { mutableStateOf<String?>(null) }
     var drillDownTag by remember { mutableStateOf<String?>(null) }
@@ -94,90 +106,83 @@ fun StatsScreen(
         if (periodIdx == 0) state.cycleTransactions else state.yearTransactions
     }
 
-    val prevPeriodTxs = remember(state.allTransactions, ledgerId, state.selectedYear, state.selectedMonth, state.prefs.paydayStartDay, periodIdx) {
-        if (periodIdx == 0) {
-            val (py, pm) = BillingCycleEngine.shiftAnchor(state.selectedYear, state.selectedMonth, -1)
-            val prevCycle = BillingCycleEngine.cycleFor(py, pm, state.prefs.paydayStartDay)
-            BillingCycleEngine.filterTransactionsInCycle(state.allTransactions, ledgerId, prevCycle)
-        } else {
-            BillingCycleEngine.filterTransactionsInYear(state.allTransactions, ledgerId, state.selectedYear - 1)
-        }
-    }
-
-    val prevYearSamePeriodTxs = remember(state.allTransactions, ledgerId, state.selectedYear, state.selectedMonth, state.prefs.paydayStartDay, periodIdx) {
-        if (periodIdx == 0) {
-            val yoyCycle = BillingCycleEngine.cycleFor(state.selectedYear - 1, state.selectedMonth, state.prefs.paydayStartDay)
-            BillingCycleEngine.filterTransactionsInCycle(state.allTransactions, ledgerId, yoyCycle)
-        } else {
-            BillingCycleEngine.filterTransactionsInYear(state.allTransactions, ledgerId, state.selectedYear - 1)
-        }
-    }
-
-    // Available categories & tags in the unfiltered period so the user can pick any filter smoothly
-    val allPeriodCategories = remember(basePeriodTxs, targetType) {
-        HabitAnalyticsEngine.computeCategoryBreakdown(basePeriodTxs, emptyList(), emptyList(), targetType)
-            .map { it.category }
-    }
-    val tagStats = remember(basePeriodTxs, targetType) {
-        HabitAnalyticsEngine.computeTagStats(basePeriodTxs, targetType)
-    }
-
-    // Filtered transaction subsets (apply Tag and/or Category filters consistently across MoM & YoY!)
     val hasActiveFilter = filterCategoryId != null || filterTag != null
-    val filteredPeriodTxs = remember(basePeriodTxs, filterCategoryId, filterTag) {
-        HabitAnalyticsEngine.filterByDimension(basePeriodTxs, filterCategoryId, filterTag)
-    }
-    val filteredPrevPeriodTxs = remember(prevPeriodTxs, filterCategoryId, filterTag) {
-        HabitAnalyticsEngine.filterByDimension(prevPeriodTxs, filterCategoryId, filterTag)
-    }
-    val filteredPrevYearTxs = remember(prevYearSamePeriodTxs, filterCategoryId, filterTag) {
-        HabitAnalyticsEngine.filterByDimension(prevYearSamePeriodTxs, filterCategoryId, filterTag)
+
+    // 120Hz Off-Main-Thread Analytics Bundle (runs on Dispatchers.Default so switching filters/periods never hitches UI)
+    val analyticsBundle by produceState(
+        initialValue = StatsAnalyticsSnapshot(),
+        key1 = state.allTransactions,
+        key2 = Triple(ledgerId, state.selectedYear, state.selectedMonth),
+        key3 = Triple(periodIdx, targetType, filterCategoryId to filterTag)
+    ) {
+        value = withContext(Dispatchers.Default) {
+            val prevPeriodTxs = if (periodIdx == 0) {
+                val (py, pm) = BillingCycleEngine.shiftAnchor(state.selectedYear, state.selectedMonth, -1)
+                val prevCycle = BillingCycleEngine.cycleFor(py, pm, state.prefs.paydayStartDay)
+                BillingCycleEngine.filterTransactionsInCycle(state.allTransactions, ledgerId, prevCycle)
+            } else {
+                BillingCycleEngine.filterTransactionsInYear(state.allTransactions, ledgerId, state.selectedYear - 1)
+            }
+            val prevYearSamePeriodTxs = if (periodIdx == 0) {
+                val yoyCycle = BillingCycleEngine.cycleFor(state.selectedYear - 1, state.selectedMonth, state.prefs.paydayStartDay)
+                BillingCycleEngine.filterTransactionsInCycle(state.allTransactions, ledgerId, yoyCycle)
+            } else {
+                BillingCycleEngine.filterTransactionsInYear(state.allTransactions, ledgerId, state.selectedYear - 1)
+            }
+            val allCats = HabitAnalyticsEngine.computeCategoryBreakdown(basePeriodTxs, emptyList(), emptyList(), targetType)
+                .map { it.category }
+            val tags = HabitAnalyticsEngine.computeTagStats(basePeriodTxs, targetType)
+            val filteredCurr = HabitAnalyticsEngine.filterByDimension(basePeriodTxs, filterCategoryId, filterTag)
+            val filteredPrev = HabitAnalyticsEngine.filterByDimension(prevPeriodTxs, filterCategoryId, filterTag)
+            val filteredPrevYear = HabitAnalyticsEngine.filterByDimension(prevYearSamePeriodTxs, filterCategoryId, filterTag)
+            val comp = HabitAnalyticsEngine.computePeriodComparison(filteredCurr, filteredPrev, filteredPrevYear, targetType)
+            val catStats = HabitAnalyticsEngine.computeCategoryBreakdown(filteredCurr, filteredPrev, filteredPrevYear, targetType)
+            val tagSlices = HabitAnalyticsEngine.computeTagBreakdownAsSlices(filteredCurr, filteredPrev, filteredPrevYear, targetType)
+            val trend = HabitAnalyticsEngine.computeSixMonthTrend(
+                allTransactions = state.allTransactions,
+                ledgerId = ledgerId,
+                anchorYear = state.selectedYear,
+                anchorMonth = state.selectedMonth,
+                paydayStartDay = state.prefs.paydayStartDay
+            )
+            val scopedCycle = HabitAnalyticsEngine.filterByDimension(state.cycleTransactions, filterCategoryId, filterTag)
+            val heatmap = HabitAnalyticsEngine.computeCalendarHeatmap(scopedCycle, state.activeCycle, targetType)
+            val wdWe = HabitAnalyticsEngine.computeWeekdayVsWeekend(heatmap)
+            val anom = if (targetType == "EXPENSE" && periodIdx == 0) {
+                HabitAnalyticsEngine.detectSpendingAnomalies(state.allTransactions, ledgerId, state.activeCycle)
+            } else emptyList()
+            val pendingReimb = state.allTransactions.filter {
+                it.reimburseStatus == "PENDING_REIMBURSE" || it.reimburseStatus == "PENDING_AA"
+            }
+            StatsAnalyticsSnapshot(
+                allPeriodCategories = allCats,
+                tagStats = tags,
+                filteredPeriodTxs = filteredCurr,
+                comparison = comp,
+                categoryStats = catStats,
+                tagSliceStats = tagSlices,
+                sixMonthTrend = trend,
+                heatmapCells = heatmap,
+                weekdayWeekend = wdWe,
+                anomalies = anom,
+                pendingReimburseList = pendingReimb
+            )
+        }
     }
 
-    val comparison = remember(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType) {
-        HabitAnalyticsEngine.computePeriodComparison(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType)
-    }
-
-    val categoryStats = remember(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType) {
-        HabitAnalyticsEngine.computeCategoryBreakdown(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType)
-    }
-
-    val tagSliceStats = remember(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType) {
-        HabitAnalyticsEngine.computeTagBreakdownAsSlices(filteredPeriodTxs, filteredPrevPeriodTxs, filteredPrevYearTxs, targetType)
-    }
+    val allPeriodCategories = analyticsBundle.allPeriodCategories
+    val tagStats = analyticsBundle.tagStats
+    val filteredPeriodTxs = analyticsBundle.filteredPeriodTxs
+    val comparison = analyticsBundle.comparison
+    val categoryStats = analyticsBundle.categoryStats
+    val tagSliceStats = analyticsBundle.tagSliceStats
+    val sixMonthTrend = analyticsBundle.sixMonthTrend
+    val heatmapCells = analyticsBundle.heatmapCells
+    val weekdayWeekend = analyticsBundle.weekdayWeekend
+    val anomalies = analyticsBundle.anomalies
+    val pendingReimburseList = analyticsBundle.pendingReimburseList
 
     val activeCompositionStats = if (compositionModeIdx == 0) categoryStats else tagSliceStats
-
-    val sixMonthTrend = remember(state.allTransactions, ledgerId, state.selectedYear, state.selectedMonth, state.prefs.paydayStartDay) {
-        HabitAnalyticsEngine.computeSixMonthTrend(
-            allTransactions = state.allTransactions,
-            ledgerId = ledgerId,
-            anchorYear = state.selectedYear,
-            anchorMonth = state.selectedMonth,
-            paydayStartDay = state.prefs.paydayStartDay
-        )
-    }
-
-    val heatmapCells = remember(state.cycleTransactions, state.activeCycle, targetType, filterCategoryId, filterTag) {
-        val scopedCycle = HabitAnalyticsEngine.filterByDimension(state.cycleTransactions, filterCategoryId, filterTag)
-        HabitAnalyticsEngine.computeCalendarHeatmap(scopedCycle, state.activeCycle, targetType)
-    }
-
-    val weekdayWeekend = remember(heatmapCells) {
-        HabitAnalyticsEngine.computeWeekdayVsWeekend(heatmapCells)
-    }
-
-    val anomalies = remember(state.allTransactions, ledgerId, state.activeCycle, flowTypeIdx, periodIdx) {
-        if (flowTypeIdx == 0 && periodIdx == 0) {
-            HabitAnalyticsEngine.detectSpendingAnomalies(state.allTransactions, ledgerId, state.activeCycle)
-        } else emptyList()
-    }
-
-    val pendingReimburseList = remember(state.allTransactions) {
-        state.allTransactions.filter {
-            it.reimburseStatus == "PENDING_REIMBURSE" || it.reimburseStatus == "PENDING_AA"
-        }
-    }
 
     val activeFilterLabel = remember(filterCategoryId, filterTag) {
         buildList {
@@ -234,42 +239,56 @@ fun StatsScreen(
             }
         }
 
-        // 1. Precision Composition Filter Bar (Filter by Category and/or #Tag, e.g. 餐饮 × #午餐)
+        // 1. Precision Composition Filter Bar (Compact by default so Donut Chart lands above the fold!)
         if (allPeriodCategories.isNotEmpty() || tagStats.isNotEmpty()) {
-            item {
-                LumaGlassCard(contentPadding = 14.dp) {
+            item(key = "stats_filter_bar", contentType = "filter_bar") {
+                val showFullRows = filterExpanded || hasActiveFilter
+                LumaGlassCard(contentPadding = if (showFullRows) 14.dp else 11.dp) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { filterExpanded = !filterExpanded },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (hasActiveFilter) "已筛选：$activeFilterLabel" else "按分类或 #标签 精准筛选花销组分",
+                            text = if (hasActiveFilter) "已筛选：$activeFilterLabel" else "按分类 / #标签 筛选花销组分",
                             style = MaterialTheme.typography.labelLarge,
                             color = if (hasActiveFilter) luma.champagne else luma.textPrimary,
                             fontWeight = FontWeight.SemiBold
                         )
-                        if (hasActiveFilter) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (hasActiveFilter) {
+                                Text(
+                                    text = "清除",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.expenseCoral,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .testTag("stats_clear_filters")
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(luma.expenseCoral.copy(alpha = 0.12f))
+                                        .clickable {
+                                            filterCategoryId = null
+                                            filterTag = null
+                                            selectedSliceId = null
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                             Text(
-                                text = "清除筛选",
+                                text = if (showFullRows) "收起 ▲" else "展开筛选 ▾",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = luma.expenseCoral,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier
-                                    .testTag("stats_clear_filters")
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(luma.expenseCoral.copy(alpha = 0.12f))
-                                    .clickable {
-                                        filterCategoryId = null
-                                        filterTag = null
-                                        selectedSliceId = null
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                                color = luma.sapphire,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
 
-                    if (allPeriodCategories.isNotEmpty()) {
+                    if (showFullRows && allPeriodCategories.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             item(key = "filter_cat_all") {
@@ -306,7 +325,7 @@ fun StatsScreen(
                         }
                     }
 
-                    if (tagStats.isNotEmpty()) {
+                    if (showFullRows && tagStats.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             item(key = "filter_tag_all") {
@@ -842,3 +861,17 @@ private fun VarianceBadge(
         )
     }
 }
+
+private data class StatsAnalyticsSnapshot(
+    val allPeriodCategories: List<CategoryInfo> = emptyList(),
+    val tagStats: List<TagStat> = emptyList(),
+    val filteredPeriodTxs: List<TransactionEntity> = emptyList(),
+    val comparison: PeriodComparisonSummary = PeriodComparisonSummary(0.0, 0.0, null, 0.0, null),
+    val categoryStats: List<CategoryStat> = emptyList(),
+    val tagSliceStats: List<CategoryStat> = emptyList(),
+    val sixMonthTrend: List<CycleTrendPoint> = emptyList(),
+    val heatmapCells: List<HeatmapDayCell> = emptyList(),
+    val weekdayWeekend: WeekdayWeekendSummary = WeekdayWeekendSummary(0.0, 0.0, 0.0, 0.0, 0, 0, null),
+    val anomalies: List<SpendingAnomalyAlert> = emptyList(),
+    val pendingReimburseList: List<TransactionEntity> = emptyList()
+)

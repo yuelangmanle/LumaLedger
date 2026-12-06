@@ -193,4 +193,13 @@ object NotificationHelper {
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
+
+    fun isAccessibilityServiceEnabled(context: Context): Boolean {
+        val enabled = android.provider.Settings.Secure.getString(
+            context.contentResolver,
+            android.provider.Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        return enabled.contains(context.packageName) &&
+            enabled.contains(PaymentAccessibilityService::class.java.simpleName)
+    }
 }

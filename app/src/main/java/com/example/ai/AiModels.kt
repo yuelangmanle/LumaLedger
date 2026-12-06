@@ -115,18 +115,31 @@ data class ScenarioRouting(
     }
 }
 
+enum class DraftMatchOrigin(val badgeLabel: String) {
+    CUSTOM_RULE("自定义规则"),
+    LEARNED_MEMORY("自学习记忆"),
+    BUILTIN_RULE("内置规则"),
+    AI_MODEL("AI 解析")
+}
+
 @Immutable
 data class ParsedTransactionDraft(
     val id: String,
-    val type: String, // "EXPENSE" or "INCOME"
+    val type: String, // "EXPENSE", "INCOME", or "TRANSFER"
     val amount: Double,
     val currencyCode: String = "CNY",
     val categoryId: String,
     val accountHint: String = "",
+    val toAccountHint: String = "",
     val note: String,
     val reimburseStatus: String = "NONE",
     val splitAmount: Double = 0.0,
+    val aaParticipantCount: Int = 0,
     val tags: List<String> = emptyList(),
+    val timestampMillis: Long? = null,
+    val dateLabel: String = "",
+    val matchOrigin: DraftMatchOrigin = DraftMatchOrigin.BUILTIN_RULE,
+    val matchedRuleName: String = "",
     val selected: Boolean = true
 )
 

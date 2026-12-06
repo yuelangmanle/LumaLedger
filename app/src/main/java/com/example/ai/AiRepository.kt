@@ -479,15 +479,27 @@ class LumaAiRepository(
     ): AiParseResult {
         val startMs = System.currentTimeMillis()
         val learnedRules = prefs.learnedRules
+        val customRules = prefs.customRules
 
-        // Stage 1: Rule-First + Personal Memory Fast Path (~1-3ms, zero AI latency when confident)
+        // Stage 1: Compiled Aho-Corasick Rule-First + Personal Memory Fast Path (<0.5ms, zero AI latency when confident)
         if (prefs.ruleFirstEnabled && !forceAi) {
-            val (ruleDrafts, confidence) = LocalNlpParser.parseBatchWithConfidence(text, learnedRules)
-            if (ruleDrafts.isNotEmpty() && confidence >= 0.85f) {
+            val report = LocalRuleEngine.evaluateWithTrace(text, customRules, learnedRules)
+            if (report.shouldBypassAi) {
+                val matchedCustomNames = report.drafts
+                    .filter { it.matchOrigin == DraftMatchOrigin.CUSTOM_RULE && it.matchedRuleName.isNotBlank() }
+                    .map { it.matchedRuleName }
+                if (matchedCustomNames.isNotEmpty()) {
+                    runCatching { secureStore.recordCustomRuleHits(matchedCustomNames) }
+                }
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+                val originTag = when {
+                    matchedCustomNames.isNotEmpty() -> "自定义规则秒出 · ${report.elapsedLabel}"
+                    report.drafts.any { it.matchOrigin == DraftMatchOrigin.LEARNED_MEMORY } -> "自学习记忆秒出 · ${report.elapsedLabel}"
+                    else -> "极速本地规则 · ${report.elapsedLabel}"
+                }
                 return AiParseResult(
-                    drafts = ruleDrafts,
-                    engineLabel = "极速规则引擎 · ${elapsed}ms",
+                    drafts = report.drafts,
+                    engineLabel = originTag,
                     requiresFirebaseNotice = false,
                     usedRuleFirst = true,
                     elapsedMs = elapsed,
@@ -631,7 +643,7 @@ class LumaAiRepository(
 
                     AiEngineType.LOCAL_LITERT_LM -> {
                         AiParseResult(
-                            drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules),
+                            drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules, customRules),
                             engineLabel = "本机极速中文规则引擎",
                             requiresFirebaseNotice = false
                         )
@@ -640,11 +652,17 @@ class LumaAiRepository(
             }
         }
 
-        // Stage 3: Post-AI Directional & Personal Memory Guard (prevents small LLMs from flipping income/expense)
+        // Stage 3: Post-AI Guard + Custom Rules + Personal Memory (prevents small LLMs from flipping income/expense/transfer)
+        val aiTagged = rawResult.drafts.map { d ->
+            if (d.matchOrigin == DraftMatchOrigin.BUILTIN_RULE && !rawResult.engineLabel.contains("规则")) {
+                d.copy(matchOrigin = DraftMatchOrigin.AI_MODEL, matchedRuleName = rawResult.engineLabel)
+            } else d
+        }
         val guardedDrafts = UserLearningEngine.applyGuardAndPersonalMemory(
-            drafts = rawResult.drafts,
+            drafts = aiTagged,
             sourceText = text,
-            learnedRules = learnedRules
+            learnedRules = learnedRules,
+            customRules = customRules
         )
         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
         return rawResult.copy(
@@ -664,10 +682,14 @@ class LumaAiRepository(
         val learnedRules = prefs.learnedRules
         val route = resolveRoute(AiScenario.RECEIPT_OCR, prefs)
 
-        // Stage 1: Built-in Google ML Kit Chinese On-Device OCR (~100ms, <15MB RAM, 100% offline!)
-        // Runs first when routed to ML Kit OR when ruleFirstEnabled && !forceAi, and also supplies OCR text as grounding hint for VLMs.
+        // Stage 1: Built-in Offline 2D Spatial Layout OCR (ML Kit Chinese bundled, ~120ms, ~15MB RAM, zero GMS download!)
         val ocrResult = runCatching {
-            OnDeviceReceiptOcrEngine.recognizeAndExtract(bitmap, captionHint, learnedRules)
+            OnDeviceReceiptOcrEngine.recognizeAndExtract(
+                bitmap = bitmap,
+                captionHint = captionHint,
+                learnedRules = learnedRules,
+                customRules = prefs.customRules
+            )
         }.getOrNull()
 
         val shouldReturnOcrImmediately = ocrResult != null &&
@@ -680,9 +702,10 @@ class LumaAiRepository(
                 drafts = UserLearningEngine.applyGuardAndPersonalMemory(
                     drafts = ocrResult.drafts,
                     sourceText = "${ocrResult.rawText} $captionHint",
-                    learnedRules = learnedRules
+                    learnedRules = learnedRules,
+                    customRules = prefs.customRules
                 ),
-                engineLabel = "极速离线 OCR (ML Kit) · ${elapsed}ms",
+                engineLabel = "${ocrResult.templateLabel} · ${elapsed}ms",
                 requiresFirebaseNotice = false,
                 usedRuleFirst = true,
                 elapsedMs = elapsed,

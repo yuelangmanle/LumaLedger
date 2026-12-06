@@ -94,7 +94,7 @@ fun SavingsAssetsScreen(
     onOpenTransferEntry: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    var sectionIdx by remember { mutableIntStateOf(0) } // 0: 心愿与挑战, 1: 预算与周期, 2: 资产账户
+    var sectionIdx by remember { mutableIntStateOf(0) } // 0: 资产账户, 1: 预算与周期, 2: 心愿与挑战
 
     // Dialog states
     var showAddGoalDialog by remember { mutableStateOf(false) }
@@ -123,7 +123,7 @@ fun SavingsAssetsScreen(
                     title = "存钱与资产"
                 )
                 LumaSegmentedControl(
-                    items = listOf("心愿与挑战", "预算与周期", "资产账户"),
+                    items = listOf("资产账户", "预算与周期", "心愿与挑战"),
                     selectedIndex = sectionIdx,
                     onSelect = { sectionIdx = it }
                 )
@@ -131,8 +131,8 @@ fun SavingsAssetsScreen(
         }
 
         when (sectionIdx) {
-            // ============ 0. 心愿储蓄罐 + 趣味存钱挑战 ============
-            0 -> {
+            // ============ 2. 心愿储蓄罐 + 趣味存钱挑战 ============
+            2 -> {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -449,8 +449,8 @@ fun SavingsAssetsScreen(
                 }
             }
 
-            // ============ 2. 资金账户余额联动与净资产总览 ============
-            2 -> {
+            // ============ 0. 资金账户余额联动与净资产总览 ============
+            0 -> {
                 item {
                     LumaAuroraHeroCard(
                         accentPrimary = luma.champagne,

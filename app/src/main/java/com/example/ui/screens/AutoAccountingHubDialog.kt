@@ -73,8 +73,10 @@ fun AutoAccountingHubDialog(
     val luma = LocalLumaColors.current
     val context = LocalContext.current
     val listenerEnabled = NotificationHelper.isNotificationListenerEnabled(context)
+    val accessibilityEnabled = NotificationHelper.isAccessibilityServiceEnabled(context)
     val batteryUnrestricted = NotificationHelper.isIgnoringBatteryOptimizations(context)
     val isServiceBound by NotificationCaptureDiagnostics.isServiceBound.collectAsStateWithLifecycle()
+    val isA11yBound by NotificationCaptureDiagnostics.isAccessibilityBound.collectAsStateWithLifecycle()
     val captureEvents by NotificationCaptureDiagnostics.events.collectAsStateWithLifecycle()
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -99,12 +101,12 @@ fun AutoAccountingHubDialog(
                     LumaModalHeader(
                         eyebrow = "AUTO ACCOUNTING",
                         title = "全平台自动记账与诊断",
-                        subtitle = "后台秒级监听 · 微信/支付宝/银行/全平台消费 · 实时捕获排查",
+                        subtitle = "通知监听 + 可选无障碍直读支付页 · 20秒跨通道自动去重",
                         onDismiss = onDismiss
                     )
                 }
 
-                // 1. Sculpted 2-Column Status Tiles (clean replacement for old grey strip rows)
+                // 1. Sculpted 2-Column Status Tiles
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -149,6 +151,32 @@ fun AutoAccountingHubDialog(
                             }
                         )
                     }
+                }
+
+                // 1b. Optional Zero-Screenshot Payment-Page Accessibility Capture Tile
+                item {
+                    StatusActionTile(
+                        title = "支付页无障碍直读（可选·免截图）",
+                        statusLabel = when {
+                            accessibilityEnabled && isA11yBound -> "运行中"
+                            accessibilityEnabled -> "已授权"
+                            else -> "可选开启"
+                        },
+                        subtitle = "直接读取微信/支付宝/云闪付/美团/电商支付完成页文本控件，零截屏延迟。严格白名单，绝不读取聊天与密码框，100%本地解析并与通知监听自动去重。",
+                        isHealthy = accessibilityEnabled,
+                        icon = LumaIcons.AutoAwesome,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tile_accessibility_payment"),
+                        onClick = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            }
+                        }
+                    )
                 }
 
                 // 2. Booking Mode Segmented Control

@@ -17,7 +17,9 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.AiEngineType
 import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
+import com.example.ai.CustomLocalRule
 import com.example.ai.LearnedCorrectionRule
+import com.example.ai.LocalRuleEngine
 import com.example.ai.ScenarioRouting
 import com.example.ai.UserLearningEngine
 import com.example.auto.CustomGestureConfig
@@ -66,7 +68,9 @@ data class UserPreferencesState(
     val ruleFirstEnabled: Boolean = true,
     val customCategories: List<CustomCategorySpec> = emptyList(),
     val customTags: List<String> = emptyList(),
-    val learnedRules: List<LearnedCorrectionRule> = emptyList()
+    val learnedRules: List<LearnedCorrectionRule> = emptyList(),
+    val customRules: List<CustomLocalRule> = LocalRuleEngine.defaultStarterCustomRules(),
+    val lastUsedAccountId: Long = 0L
 )
 
 fun defaultApiProfiles(): List<ApiProfile> = listOf(
@@ -140,6 +144,8 @@ class LocalSecureStore(private val context: Context) {
         val CUSTOM_CATEGORIES_JSON = stringPreferencesKey("custom_categories_json")
         val CUSTOM_TAGS_CSV = stringPreferencesKey("custom_tags_csv")
         val LEARNED_RULES_JSON = stringPreferencesKey("learned_rules_json")
+        val CUSTOM_RULES_JSON = stringPreferencesKey("custom_rules_json")
+        val LAST_USED_ACCOUNT_ID = stringPreferencesKey("last_used_account_id")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -158,6 +164,13 @@ class LocalSecureStore(private val context: Context) {
                 .filter { it.isNotBlank() }
                 .distinct()
             val learnedRules = UserLearningEngine.deserializeRules(prefs[Keys.LEARNED_RULES_JSON])
+            val rawCustomRulesJson = prefs[Keys.CUSTOM_RULES_JSON]
+            val customRules = if (rawCustomRulesJson == null) {
+                LocalRuleEngine.defaultStarterCustomRules()
+            } else {
+                LocalRuleEngine.deserializeCustomRules(rawCustomRulesJson)
+            }
+            val lastUsedAccountId = prefs[Keys.LAST_USED_ACCOUNT_ID]?.toLongOrNull() ?: 0L
             UserPreferencesState(
                 darkMode = prefs[Keys.DARK_MODE] ?: false,
                 privacyMask = prefs[Keys.PRIVACY_MASK] ?: false,
@@ -214,7 +227,9 @@ class LocalSecureStore(private val context: Context) {
                 ruleFirstEnabled = prefs[Keys.RULE_FIRST_ENABLED] ?: true,
                 customCategories = customCats,
                 customTags = customTags,
-                learnedRules = learnedRules
+                learnedRules = learnedRules,
+                customRules = customRules,
+                lastUsedAccountId = lastUsedAccountId
             )
         }
 
@@ -222,6 +237,93 @@ class LocalSecureStore(private val context: Context) {
 
     suspend fun setRuleFirstEnabled(enabled: Boolean) {
         context.lumaDataStore.edit { it[Keys.RULE_FIRST_ENABLED] = enabled }
+    }
+
+    suspend fun setLastUsedAccountId(accountId: Long) {
+        if (accountId <= 0L) return
+        context.lumaDataStore.edit { it[Keys.LAST_USED_ACCOUNT_ID] = accountId.toString() }
+    }
+
+    suspend fun saveCustomRule(rule: CustomLocalRule) {
+        context.lumaDataStore.edit { prefs ->
+            val current = if (prefs[Keys.CUSTOM_RULES_JSON] == null) {
+                LocalRuleEngine.defaultStarterCustomRules().toMutableList()
+            } else {
+                LocalRuleEngine.deserializeCustomRules(prefs[Keys.CUSTOM_RULES_JSON]).toMutableList()
+            }
+            val idx = current.indexOfFirst { it.id == rule.id }
+            val stamped = rule.copy(updatedAt = System.currentTimeMillis())
+            if (idx >= 0) current[idx] = stamped else current.add(0, stamped)
+            val sorted = current.sortedWith(compareByDescending<CustomLocalRule> { it.priority }.thenByDescending { it.updatedAt })
+            prefs[Keys.CUSTOM_RULES_JSON] = LocalRuleEngine.serializeCustomRules(sorted)
+        }
+    }
+
+    suspend fun toggleCustomRule(ruleId: String, enabled: Boolean) {
+        context.lumaDataStore.edit { prefs ->
+            val current = if (prefs[Keys.CUSTOM_RULES_JSON] == null) {
+                LocalRuleEngine.defaultStarterCustomRules()
+            } else {
+                LocalRuleEngine.deserializeCustomRules(prefs[Keys.CUSTOM_RULES_JSON])
+            }
+            val updated = current.map { if (it.id == ruleId) it.copy(enabled = enabled, updatedAt = System.currentTimeMillis()) else it }
+            prefs[Keys.CUSTOM_RULES_JSON] = LocalRuleEngine.serializeCustomRules(updated)
+        }
+    }
+
+    suspend fun deleteCustomRule(ruleId: String) {
+        context.lumaDataStore.edit { prefs ->
+            val current = if (prefs[Keys.CUSTOM_RULES_JSON] == null) {
+                LocalRuleEngine.defaultStarterCustomRules()
+            } else {
+                LocalRuleEngine.deserializeCustomRules(prefs[Keys.CUSTOM_RULES_JSON])
+            }
+            val updated = current.filterNot { it.id == ruleId }
+            prefs[Keys.CUSTOM_RULES_JSON] = LocalRuleEngine.serializeCustomRules(updated)
+        }
+    }
+
+    suspend fun recordCustomRuleHits(matchedNames: List<String>) {
+        if (matchedNames.isEmpty()) return
+        val nameSet = matchedNames.toSet()
+        context.lumaDataStore.edit { prefs ->
+            val current = if (prefs[Keys.CUSTOM_RULES_JSON] == null) {
+                LocalRuleEngine.defaultStarterCustomRules()
+            } else {
+                LocalRuleEngine.deserializeCustomRules(prefs[Keys.CUSTOM_RULES_JSON])
+            }
+            var changed = false
+            val updated = current.map { r ->
+                if (r.name in nameSet) {
+                    changed = true
+                    r.copy(hitCount = r.hitCount + 1)
+                } else r
+            }
+            if (changed) {
+                prefs[Keys.CUSTOM_RULES_JSON] = LocalRuleEngine.serializeCustomRules(updated)
+            }
+        }
+    }
+
+    suspend fun importCustomRulesJson(rawJson: String): Int {
+        val incoming = LocalRuleEngine.deserializeCustomRules(rawJson)
+        if (incoming.isEmpty()) return 0
+        var importedCount = 0
+        context.lumaDataStore.edit { prefs ->
+            val current = if (prefs[Keys.CUSTOM_RULES_JSON] == null) {
+                LocalRuleEngine.defaultStarterCustomRules().toMutableList()
+            } else {
+                LocalRuleEngine.deserializeCustomRules(prefs[Keys.CUSTOM_RULES_JSON]).toMutableList()
+            }
+            incoming.forEach { rule ->
+                val idx = current.indexOfFirst { it.id == rule.id || it.name.equals(rule.name, ignoreCase = true) }
+                if (idx >= 0) current[idx] = rule else current.add(0, rule)
+                importedCount++
+            }
+            val sorted = current.sortedWith(compareByDescending<CustomLocalRule> { it.priority }.thenByDescending { it.updatedAt })
+            prefs[Keys.CUSTOM_RULES_JSON] = LocalRuleEngine.serializeCustomRules(sorted)
+        }
+        return importedCount
     }
 
     suspend fun saveCustomCategory(spec: CustomCategorySpec) {

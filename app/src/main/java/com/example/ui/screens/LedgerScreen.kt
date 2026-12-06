@@ -63,11 +63,22 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.ai.LocalRuleEngine
+import com.example.ai.ParsedTransactionDraft
+import com.example.ai.RuleTraceReport
 import com.example.data.FinanceCatalog
 import com.example.data.PendingAutoRecordEntity
 import com.example.data.QuickTemplateEntity
 import com.example.data.TransactionEntity
 import com.example.domain.LedgerFilterCriteria
+import com.example.domain.LedgerFilterResult
 import com.example.domain.LedgerSortOrder
 import com.example.domain.LedgerTypeFilter
 import com.example.domain.MultiFilterEngine
@@ -93,6 +104,7 @@ import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
 import com.example.ui.theme.LumaMoneySmallStyle
 import com.example.viewmodel.FinanceDashboardState
+import com.example.viewmodel.PrecomputedDayGroup
 import com.example.viewmodel.QuickEntryTab
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -122,10 +134,14 @@ fun LedgerScreen(
     backgroundParseRunningCount: Int = 0,
     onSimulateAutoNotify: () -> Unit,
     onOpenStrokePad: () -> Unit,
-    onBatchModeChanged: (Boolean) -> Unit = {}
+    onBatchModeChanged: (Boolean) -> Unit = {},
+    onPreviewLocalRules: (String) -> RuleTraceReport = { LocalRuleEngine.evaluateWithTrace(it) },
+    onInstantBookDrafts: (List<ParsedTransactionDraft>) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var ledgerMenuOpen by remember { mutableStateOf(false) }
     var filterCriteria by remember { mutableStateOf(LedgerFilterCriteria()) }
@@ -134,6 +150,31 @@ fun LedgerScreen(
 
     var inspectingTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var refundTargetTx by remember { mutableStateOf<TransactionEntity?>(null) }
+
+    // Zero-wait Clipboard Instant-Parse Pill state (checked quietly on ON_RESUME)
+    var clipboardSuggestion by remember { mutableStateOf<Pair<String, RuleTraceReport>?>(null) }
+    var dismissedClipboardText by remember { mutableStateOf<String?>(null) }
+
+    DisposableEffect(lifecycleOwner, state.prefs.customRules, state.prefs.learnedRules) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val clipText = runCatching {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                }.getOrNull()
+                if (!clipText.isNullOrBlank() && clipText.length in 3..180 && clipText != dismissedClipboardText) {
+                    val report = onPreviewLocalRules(clipText)
+                    if (report.shouldBypassAi && report.drafts.isNotEmpty()) {
+                        clipboardSuggestion = clipText to report
+                    } else if (clipboardSuggestion?.first != clipText) {
+                        clipboardSuggestion = null
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Long-press multi-select batch mode
     var batchMode by remember { mutableStateOf(false) }
@@ -152,21 +193,54 @@ fun LedgerScreen(
         batchMode = false
     }
 
-    val accountsMap = remember(state.accounts) { state.accounts.associateBy { it.id } }
+    val accountsMap = state.accountsById
+    val isDefaultUnfiltered = remember(filterCriteria) { filterCriteria == LedgerFilterCriteria() }
 
-    val filterResult = remember(state.cycleTransactions, filterCriteria) {
-        MultiFilterEngine.filterAndSort(state.cycleTransactions, filterCriteria)
+    val filterResult = remember(state.cycleTransactions, filterCriteria, isDefaultUnfiltered) {
+        if (isDefaultUnfiltered) {
+            LedgerFilterResult(
+                transactions = state.cycleTransactions,
+                netExpense = state.monthlyExpense,
+                totalIncome = state.monthlyIncome,
+                totalRefund = 0.0
+            )
+        } else {
+            MultiFilterEngine.filterAndSort(state.cycleTransactions, filterCriteria)
+        }
     }
     val filteredTransactions = filterResult.transactions
 
     val dayFormat = remember { SimpleDateFormat("M月d日 EEEE", Locale.CHINA) }
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    val groupedByDay = remember(filteredTransactions, filterCriteria.sortOrder) {
-        if (filterCriteria.sortOrder == LedgerSortOrder.TIME_DESC || filterCriteria.sortOrder == LedgerSortOrder.TIME_ASC) {
+    // 120Hz fast-path: reuse off-main-thread precomputed day groups when unfiltered!
+    val dayGroups: List<PrecomputedDayGroup> = remember(
+        isDefaultUnfiltered,
+        state.precomputedDayGroups,
+        filteredTransactions,
+        filterCriteria.sortOrder
+    ) {
+        if (isDefaultUnfiltered) {
+            state.precomputedDayGroups
+        } else if (filterCriteria.sortOrder == LedgerSortOrder.TIME_DESC || filterCriteria.sortOrder == LedgerSortOrder.TIME_ASC) {
             filteredTransactions.groupBy { tx -> dayFormat.format(Date(tx.timestamp)) }
+                .map { (label, list) ->
+                    PrecomputedDayGroup(
+                        dayLabel = label,
+                        transactions = list,
+                        netExpense = list.sumOf { it.netExpenseCny },
+                        totalIncome = list.filter { it.type == "INCOME" }.sumOf { it.amountCny }
+                    )
+                }
         } else {
-            mapOf("按金额排序结果 (${filteredTransactions.size} 笔)" to filteredTransactions)
+            listOf(
+                PrecomputedDayGroup(
+                    dayLabel = "按金额排序结果 (${filteredTransactions.size} 笔)",
+                    transactions = filteredTransactions,
+                    netExpense = filteredTransactions.sumOf { it.netExpenseCny },
+                    totalIncome = filteredTransactions.filter { it.type == "INCOME" }.sumOf { it.amountCny }
+                )
+            )
         }
     }
 
@@ -179,7 +253,7 @@ fun LedgerScreen(
             verticalArrangement = Arrangement.spacedBy(13.dp)
         ) {
             // 1. Unified Editorial Header + Frosted Ledger Controls
-            item {
+            item(key = "ledger_header", contentType = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LumaScreenHeader(
                         eyebrow = "LUMALEDGER · ${state.activeCycle.shortRangeLabel}",
@@ -188,7 +262,7 @@ fun LedgerScreen(
                             Box(
                                 modifier = Modifier
                                     .testTag("ledger_stroke_pad_button")
-                                    .size(38.dp)
+                                    .size(40.dp)
                                     .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
                                     .clickable { onOpenStrokePad() },
                                 contentAlignment = Alignment.Center
@@ -197,14 +271,14 @@ fun LedgerScreen(
                                     imageVector = LumaIcons.Gesture,
                                     contentDescription = "打开屏幕手势画板",
                                     tint = luma.champagne,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
 
                             Box(
                                 modifier = Modifier
                                     .testTag("privacy_mask_toggle")
-                                    .size(38.dp)
+                                    .size(40.dp)
                                     .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
                                     .clickable { onTogglePrivacy() },
                                 contentAlignment = Alignment.Center
@@ -213,34 +287,92 @@ fun LedgerScreen(
                                     imageVector = if (state.prefs.privacyMask) LumaIcons.VisibilityOff else LumaIcons.Visibility,
                                     contentDescription = "隐私隐藏金额",
                                     tint = if (state.prefs.privacyMask) luma.champagne else luma.textSecondary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(luma.champagne.copy(alpha = 0.14f))
-                                    .border(0.65.dp, luma.champagne.copy(alpha = 0.34f), RoundedCornerShape(18.dp))
-                                    .padding(horizontal = 9.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = LumaIcons.LocalFireDepartment,
-                                    contentDescription = "连续打卡",
-                                    tint = luma.champagne,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = "${state.prefs.currentStreak}天",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = luma.champagne,
-                                    fontWeight = FontWeight.SemiBold
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
                     )
+
+                    // Zero-Wait Clipboard Instant-Parse Pill (appears only when clipboard contains a high-confidence bill)
+                    clipboardSuggestion?.let { (rawClip, report) ->
+                        val firstDraft = report.drafts.first()
+                        val cat = FinanceCatalog.findCategory(firstDraft.categoryId)
+                        val sign = when (firstDraft.type) {
+                            "INCOME" -> "+"
+                            "TRANSFER" -> "⇄"
+                            else -> "-"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("clipboard_instant_parse_pill")
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(luma.incomeGreen.copy(alpha = 0.11f))
+                                .border(0.8.dp, luma.incomeGreen.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "⚡ 剪贴板秒解 (${report.drafts.size}笔 · ${report.elapsedLabel})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.incomeGreen,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = buildString {
+                                        if (firstDraft.dateLabel.isNotBlank()) append("[${firstDraft.dateLabel}] ")
+                                        if (firstDraft.type == "TRANSFER") {
+                                            append("${firstDraft.accountHint.ifBlank { "源" }}→${firstDraft.toAccountHint.ifBlank { "目标" }} ")
+                                        } else {
+                                            append("${cat.name} ")
+                                        }
+                                        append("$sign¥${String.format(Locale.US, "%.2f", firstDraft.amount)}")
+                                        if (report.drafts.size > 1) append(" 等${report.drafts.size}笔")
+                                    },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = luma.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(luma.fabContainer)
+                                        .clickable {
+                                            onInstantBookDrafts(report.drafts)
+                                            dismissedClipboardText = rawClip
+                                            clipboardSuggestion = null
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = "一键秒记",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.fabContent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Text(
+                                    text = "忽略",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textTertiary,
+                                    modifier = Modifier
+                                        .clickable {
+                                            dismissedClipboardText = rawClip
+                                            clipboardSuggestion = null
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -732,9 +864,9 @@ fun LedgerScreen(
                 }
             }
 
-            // 6. Empty State or Daily Grouped Glass Cards (Long-Press Multi-Select Supported)
-            if (groupedByDay.isEmpty()) {
-                item {
+            // 6. Empty State or Daily Grouped Glass Cards (120Hz precomputed + Long-Press Multi-Select)
+            if (dayGroups.isEmpty()) {
+                item(key = "ledger_empty_state", contentType = "empty_state") {
                     LumaGlassCard(
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = 22.dp
@@ -788,67 +920,71 @@ fun LedgerScreen(
                     }
                 }
             } else {
-                groupedByDay.forEach { (dayLabel, dayList) ->
-                    item(key = "day_$dayLabel") {
-                        val dayNetExp = dayList.sumOf { it.netExpenseCny }
-                        val dayInc = dayList.filter { it.type == "INCOME" }.sumOf { it.amountCny }
-                        LumaGlassCard(contentPadding = 14.dp) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = dayLabel,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = luma.textSecondary
-                                )
-                                Text(
-                                    text = buildString {
-                                        if (dayNetExp > 0) append("净支 ${formatMoney(dayNetExp, state.prefs.privacyMask)} ")
-                                        if (dayInc > 0) append("收 ${formatMoney(dayInc, state.prefs.privacyMask)}")
-                                    }.trim(),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                    color = luma.textTertiary
+                items(
+                    items = dayGroups,
+                    key = { "day_${it.dayLabel}" },
+                    contentType = { "day_group" }
+                ) { group ->
+                    val dayLabel = group.dayLabel
+                    val dayList = group.transactions
+                    val dayNetExp = group.netExpense
+                    val dayInc = group.totalIncome
+                    LumaGlassCard(contentPadding = 14.dp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = dayLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = luma.textSecondary
+                            )
+                            Text(
+                                text = buildString {
+                                    if (dayNetExp > 0) append("净支 ${formatMoney(dayNetExp, state.prefs.privacyMask)} ")
+                                    if (dayInc > 0) append("收 ${formatMoney(dayInc, state.prefs.privacyMask)}")
+                                }.trim(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = luma.textTertiary
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        dayList.forEachIndexed { idx, tx ->
+                            if (idx > 0) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(start = 52.dp, top = 4.dp, bottom = 4.dp),
+                                    thickness = 0.5.dp,
+                                    color = luma.hairline
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            dayList.forEachIndexed { idx, tx ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        modifier = Modifier.padding(start = 52.dp, top = 4.dp, bottom = 4.dp),
-                                        thickness = 0.5.dp,
-                                        color = luma.hairline
-                                    )
-                                }
-                                val isSelected = tx.id in selectedTxIds
-                                TransactionRowItem(
-                                    tx = tx,
-                                    accountName = if (tx.accountId <= 0L) "不记账户" else (accountsMap[tx.accountId]?.name ?: "其他账户"),
-                                    timeLabel = timeFormat.format(Date(tx.timestamp)),
-                                    privacyMask = state.prefs.privacyMask,
-                                    batchMode = batchMode,
-                                    isSelected = isSelected,
-                                    onClick = {
-                                        if (batchMode) {
-                                            selectedTxIds = if (isSelected) selectedTxIds - tx.id else selectedTxIds + tx.id
-                                        } else {
-                                            inspectingTx = tx
-                                        }
-                                    },
-                                    onLongClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        if (!batchMode) {
-                                            batchMode = true
-                                            selectedTxIds = setOf(tx.id)
-                                        } else {
-                                            selectedTxIds = if (isSelected) selectedTxIds - tx.id else selectedTxIds + tx.id
-                                        }
+                            val isSelected = tx.id in selectedTxIds
+                            TransactionRowItem(
+                                tx = tx,
+                                accountName = if (tx.accountId <= 0L) "不记账户" else (accountsMap[tx.accountId]?.name ?: "其他账户"),
+                                timeLabel = state.formattedTimesByTxId[tx.id] ?: timeFormat.format(Date(tx.timestamp)),
+                                privacyMask = state.prefs.privacyMask,
+                                batchMode = batchMode,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (batchMode) {
+                                        selectedTxIds = if (isSelected) selectedTxIds - tx.id else selectedTxIds + tx.id
+                                    } else {
+                                        inspectingTx = tx
                                     }
-                                )
-                            }
+                                },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (!batchMode) {
+                                        batchMode = true
+                                        selectedTxIds = setOf(tx.id)
+                                    } else {
+                                        selectedTxIds = if (isSelected) selectedTxIds - tx.id else selectedTxIds + tx.id
+                                    }
+                                }
+                            )
                         }
                     }
                 }

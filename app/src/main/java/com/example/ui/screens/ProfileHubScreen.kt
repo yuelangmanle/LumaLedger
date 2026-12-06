@@ -67,6 +67,7 @@ fun ProfileHubScreen(
     currentUser: FirebaseUser?,
     updateCheckState: UpdateCheckUiState,
     onOpenApiHub: () -> Unit,
+    onOpenRuleStudio: () -> Unit = {},
     onOpenAutoAccountingHub: () -> Unit,
     onOpenGestureStudio: () -> Unit,
     onOpenLedgerPreferences: () -> Unit,
@@ -188,13 +189,13 @@ fun ProfileHubScreen(
                 HubNavigationRow(
                     icon = LumaIcons.Memory,
                     iconTint = luma.sapphire,
-                    title = "AI 引擎与离线模型商店",
+                    title = "智能引擎与云端配置",
                     subtitle = if (localModelState.isReady) {
-                        "端侧已加载 ${localModelState.modelDisplayName} · 共 ${state.prefs.apiProfiles.size} 套方案"
+                        "默认 0ms 轻引擎 + 2D 离线 OCR · 实验室已加载 ${localModelState.modelDisplayName}"
                     } else {
-                        "共 ${state.prefs.apiProfiles.size} 套方案 · LFM3 / 星火 X2.5 / Gemma 4 离线商店"
+                        "默认 0ms 轻引擎 + 2D 离线 OCR · 共 ${state.prefs.apiProfiles.size} 套云端方案 · 高级实验室"
                     },
-                    badgeText = null,
+                    badgeText = "轻引擎",
                     badgeColor = luma.sapphire,
                     onClick = onOpenApiHub,
                     modifier = Modifier.testTag("open_api_hub_card")
@@ -206,17 +207,39 @@ fun ProfileHubScreen(
                     color = luma.hairline
                 )
 
+                val enabledRuleCount = remember(state.prefs.customRules) { state.prefs.customRules.count { it.enabled } }
+                HubNavigationRow(
+                    icon = LumaIcons.Speed,
+                    iconTint = luma.incomeGreen,
+                    title = "本地规则工坊与自学习记忆",
+                    subtitle = "已启用 $enabledRuleCount 条零延迟规则 · ${state.prefs.learnedRules.size} 条自学习记忆 · 实时测试沙盒",
+                    badgeText = "0ms",
+                    badgeColor = luma.incomeGreen,
+                    onClick = onOpenRuleStudio,
+                    modifier = Modifier.testTag("open_rule_studio_card")
+                )
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
+                    thickness = 0.5.dp,
+                    color = luma.hairline
+                )
+
+                val a11yEnabled = remember(context) { NotificationHelper.isAccessibilityServiceEnabled(context) }
+                val autoAnyActive = listenerEnabled || a11yEnabled
                 HubNavigationRow(
                     icon = LumaIcons.NotificationsActive,
-                    iconTint = if (listenerEnabled) luma.incomeGreen else luma.warningAmber,
-                    title = "全平台自动记账与诊断",
-                    subtitle = if (state.prefs.autoBookImmediately) {
-                        "极速直记模式（支持撤回）· 含实时捕获诊断台"
-                    } else {
-                        "待审确认模式 · 覆盖微信/支付宝/银行/全平台"
+                    iconTint = if (autoAnyActive) luma.incomeGreen else luma.warningAmber,
+                    title = "全平台自动记账与无障碍直读",
+                    subtitle = buildString {
+                        append(if (state.prefs.autoBookImmediately) "极速直记（可撤回）" else "待审确认模式")
+                        append(" · 通知")
+                        append(if (listenerEnabled) "已开" else "未开")
+                        append(" · 支付页无障碍")
+                        append(if (a11yEnabled) "已开" else "可选")
                     },
-                    badgeText = if (listenerEnabled) "运行中" else "待开启",
-                    badgeColor = if (listenerEnabled) luma.incomeGreen else luma.warningAmber,
+                    badgeText = if (autoAnyActive) "运行中" else "待开启",
+                    badgeColor = if (autoAnyActive) luma.incomeGreen else luma.warningAmber,
                     onClick = onOpenAutoAccountingHub,
                     modifier = Modifier.testTag("open_auto_accounting_card")
                 )

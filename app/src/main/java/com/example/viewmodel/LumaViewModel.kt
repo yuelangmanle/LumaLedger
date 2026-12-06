@@ -17,15 +17,20 @@ import com.example.ai.AiParseResult
 import com.example.ai.AiRepository
 import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
+import com.example.ai.CustomLocalRule
+import com.example.ai.DraftMatchOrigin
+import com.example.ai.LearnedCorrectionRule
 import com.example.ai.LiteRtLmEngineManager
 import com.example.ai.LocalModelRuntimeState
 import com.example.ai.LocalModelStoreManager
 import com.example.ai.LocalNlpParser
+import com.example.ai.LocalRuleEngine
 import com.example.ai.LumaAiRepository
 import com.example.ai.ModelMirrorSource
 import com.example.ai.ModelStoreUiState
 import com.example.ai.OnDeviceModelCatalogItem
 import com.example.ai.ParsedTransactionDraft
+import com.example.ai.RuleTraceReport
 import com.example.auto.GestureAction
 import com.example.auto.GestureTrigger
 import com.example.auto.NotificationHelper
@@ -103,12 +108,21 @@ data class ToastBanner(
 )
 
 @Immutable
+data class PrecomputedDayGroup(
+    val dayLabel: String,
+    val netExpense: Double,
+    val totalIncome: Double,
+    val transactions: List<TransactionEntity>
+)
+
+@Immutable
 data class FinanceDashboardState(
     val ledgers: List<LedgerEntity> = emptyList(),
     val selectedLedgerId: Long = 1L,
     val selectedYear: Int = Calendar.getInstance().get(Calendar.YEAR),
     val selectedMonth: Int = Calendar.getInstance().get(Calendar.MONTH) + 1,
     val accounts: List<AccountEntity> = emptyList(),
+    val accountsById: Map<Long, AccountEntity> = emptyMap(),
     val allTransactions: List<TransactionEntity> = emptyList(),
     val budgets: List<BudgetEntity> = emptyList(),
     val recurringRules: List<RecurringRuleEntity> = emptyList(),
@@ -117,7 +131,7 @@ data class FinanceDashboardState(
     val pendingAutoRecords: List<PendingAutoRecordEntity> = emptyList(),
     val quickTemplates: List<QuickTemplateEntity> = emptyList(),
     val prefs: UserPreferencesState = UserPreferencesState(),
-    // Precomputed off-main-thread aggregates for O(1) Compose reads
+    // Precomputed off-main-thread aggregates for O(1) Compose reads & 120Hz scrolling
     val selectedLedger: LedgerEntity? = null,
     val activeCycle: BillingCycleRange = BillingCycleEngine.cycleFor(
         Calendar.getInstance().get(Calendar.YEAR),
@@ -125,6 +139,8 @@ data class FinanceDashboardState(
         1
     ),
     val cycleTransactions: List<TransactionEntity> = emptyList(),
+    val precomputedDayGroups: List<PrecomputedDayGroup> = emptyList(),
+    val formattedTimesByTxId: Map<Long, String> = emptyMap(),
     val yearTransactions: List<TransactionEntity> = emptyList(),
     val monthlyExpense: Double = 0.0,
     val monthlyIncome: Double = 0.0,
@@ -267,6 +283,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val _backgroundParseRunningCount = MutableStateFlow(0)
     val backgroundParseRunningCount: StateFlow<Int> = _backgroundParseRunningCount.asStateFlow()
 
+    @Volatile
+    private var lastBookSubmitMs: Long = 0L
+
     private var advisorJob: Job? = null
 
     private val coreDataFlow = combine(
@@ -361,12 +380,41 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             }?.limitAmount
         }
 
+        val accountsById = core.accounts.associateBy { it.id }
+
+        // Precompute day headers & HH:mm strings off-main-thread so LedgerScreen scrolls at locked 120Hz
+        val dayFmt = SimpleDateFormat("M月d日 EEEE", Locale.CHINA)
+        val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val formattedTimes = HashMap<Long, String>(cycleTxs.size)
+        val groupedLinked = LinkedHashMap<String, MutableList<TransactionEntity>>()
+        cycleTxs.forEach { tx ->
+            val d = Date(tx.timestamp)
+            formattedTimes[tx.id] = timeFmt.format(d)
+            val dayKey = dayFmt.format(d)
+            groupedLinked.getOrPut(dayKey) { ArrayList() }.add(tx)
+        }
+        val precomputedDayGroups = groupedLinked.map { (dayLabel, list) ->
+            var dayExp = 0.0
+            var dayInc = 0.0
+            list.forEach { t ->
+                if (t.type == "EXPENSE") dayExp += t.netExpenseCny
+                else if (t.type == "INCOME") dayInc += t.amountCny
+            }
+            PrecomputedDayGroup(
+                dayLabel = dayLabel,
+                netExpense = MoneyMath.roundCents(dayExp),
+                totalIncome = MoneyMath.roundCents(dayInc),
+                transactions = list
+            )
+        }
+
         FinanceDashboardState(
             ledgers = core.ledgers,
             selectedLedgerId = resolvedLedgerId,
             selectedYear = ym.first,
             selectedMonth = ym.second,
             accounts = core.accounts,
+            accountsById = accountsById,
             allTransactions = core.txs,
             budgets = core.budgets,
             recurringRules = core.rules,
@@ -378,6 +426,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             selectedLedger = resolvedLedger,
             activeCycle = cycle,
             cycleTransactions = cycleTxs,
+            precomputedDayGroups = precomputedDayGroups,
+            formattedTimesByTxId = formattedTimes,
             yearTransactions = yearTxs,
             monthlyExpense = monthlyExpense,
             monthlyIncome = monthlyIncome,
@@ -567,7 +617,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             showToast("转出账户和转入账户不能相同", isWarning = true)
             return
         }
+        val now = System.currentTimeMillis()
+        if (originalIfEditing == null && now - lastBookSubmitMs < 650L) return
+        lastBookSubmitMs = now
+
         viewModelScope.launch {
+            if (tx.accountId > 0L) {
+                secureStore.setLastUsedAccountId(tx.accountId)
+            }
             if (originalIfEditing != null) {
                 financeRepo.updateTransaction(originalIfEditing, tx)
                 // Continuous self-learning: teach personal memory when user corrects type, category, or tags
@@ -589,7 +646,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 val (streak, _) = streakPair
                 checkBudgetAlertAfterExpense(inserted)
                 showToast(
-                    message = "已入账 · 连续打卡第 $streak 天",
+                    message = if (inserted.type == "TRANSFER") "已记入内部划转（不计收支）" else "已入账 · 连续打卡第 $streak 天",
                     actionLabel = "撤回",
                     onAction = { deleteTransaction(inserted, silent = true) }
                 )
@@ -609,38 +666,77 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             showToast("请至少勾选一笔有效明细", isWarning = true)
             return
         }
+        val now = System.currentTimeMillis()
+        if (now - lastBookSubmitMs < 650L) return
+        lastBookSubmitMs = now
+
         viewModelScope.launch {
             val state = dashboard.value
             val ledgerId = state.selectedLedger?.id ?: 1L
             val accounts = state.accounts
-            val defaultAccountId = accounts.firstOrNull()?.id ?: TransactionEntity.NO_ACCOUNT_ID
+            val preferredDefaultId = accounts.firstOrNull { it.id == state.prefs.lastUsedAccountId }?.id
+                ?: accounts.firstOrNull()?.id
+                ?: TransactionEntity.NO_ACCOUNT_ID
+
             val txs = selected.map { draft ->
                 val cur = FinanceCatalog.findCurrency(draft.currencyCode)
                 val resolvedAccountId = when {
-                    accountIdOverride != null -> accountIdOverride
+                    accountIdOverride != null && draft.type != "TRANSFER" -> accountIdOverride
                     else -> accounts.firstOrNull { acc ->
                         draft.accountHint.isNotBlank() && acc.name.contains(draft.accountHint, ignoreCase = true)
-                    }?.id ?: defaultAccountId
+                    }?.id ?: preferredDefaultId
                 }
+                val resolvedTargetId = if (draft.type == "TRANSFER") {
+                    accounts.firstOrNull { acc ->
+                        acc.id != resolvedAccountId &&
+                            draft.toAccountHint.isNotBlank() &&
+                            acc.name.contains(draft.toAccountHint, ignoreCase = true)
+                    }?.id ?: accounts.firstOrNull { it.id != resolvedAccountId }?.id
+                } else null
+
+                val effectiveType = if (draft.type == "TRANSFER" && resolvedTargetId == null) "EXPENSE" else draft.type
                 TransactionEntity(
                     ledgerId = ledgerId,
                     accountId = resolvedAccountId,
-                    type = draft.type,
+                    targetAccountId = resolvedTargetId,
+                    type = effectiveType,
                     amountCny = draft.amount * cur.defaultRateToCny,
                     originalAmount = draft.amount,
                     currencyCode = cur.code,
                     exchangeRate = cur.defaultRateToCny,
-                    categoryId = draft.categoryId,
+                    categoryId = if (effectiveType == "TRANSFER") "transfer" else draft.categoryId,
                     note = draft.note,
-                    timestamp = System.currentTimeMillis(),
+                    timestamp = draft.timestampMillis ?: System.currentTimeMillis(),
                     entrySource = entrySource,
-                    reimburseStatus = draft.reimburseStatus,
-                    splitAmount = draft.splitAmount * cur.defaultRateToCny,
+                    reimburseStatus = if (effectiveType == "EXPENSE") draft.reimburseStatus else "NONE",
+                    splitAmount = if (effectiveType == "EXPENSE") draft.splitAmount * cur.defaultRateToCny else 0.0,
                     tagsCsv = normalizeTagsCsv(draft.tags.joinToString(","))
                 )
             }
-            val (streak, _) = financeRepo.addTransactionsBatch(txs)
-            showToast("已批量入账 ${txs.size} 笔 · 连续打卡 ${streak} 天")
+            if (txs.size == 1) {
+                val (inserted, streakPair) = financeRepo.addTransaction(txs.first())
+                checkBudgetAlertAfterExpense(inserted)
+                val label = when (inserted.type) {
+                    "TRANSFER" -> "已记入内部划转 ¥${String.format(Locale.US, "%.2f", inserted.amountCny)}（不计收支）"
+                    "INCOME" -> "已秒记收入 +¥${String.format(Locale.US, "%.2f", inserted.amountCny)} · 第 ${streakPair.first} 天"
+                    else -> "已秒记支出 ¥${String.format(Locale.US, "%.2f", inserted.amountCny)} · 第 ${streakPair.first} 天"
+                }
+                showToast(
+                    message = label,
+                    actionLabel = "撤回",
+                    onAction = { deleteTransaction(inserted, silent = true) }
+                )
+            } else {
+                val (streak, _) = financeRepo.addTransactionsBatch(txs)
+                showToast("已批量入账 ${txs.size} 笔 · 连续打卡 ${streak} 天")
+            }
+            // Record custom rule hits if booked directly from live preview
+            val customHitNames = selected
+                .filter { it.matchOrigin == DraftMatchOrigin.CUSTOM_RULE && it.matchedRuleName.isNotBlank() }
+                .map { it.matchedRuleName }
+            if (customHitNames.isNotEmpty()) {
+                secureStore.recordCustomRuleHits(customHitNames)
+            }
             closeQuickEntry()
             LumaSummaryWidgetProvider.requestRefresh(getApplication())
         }
@@ -1200,6 +1296,55 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     fun clearAllLearnedRules() = viewModelScope.launch {
         secureStore.clearAllLearnedRules()
         showToast("已清空全部自学习纠错记忆")
+    }
+
+    // --- Visual Local Rule Studio & Live 0ms Preview ---
+    fun previewLocalRules(rawText: String): RuleTraceReport {
+        val prefs = dashboard.value.prefs
+        return LocalRuleEngine.evaluateWithTrace(
+            rawInput = rawText,
+            customRules = prefs.customRules,
+            learnedRules = prefs.learnedRules
+        )
+    }
+
+    fun saveCustomRule(rule: CustomLocalRule) = viewModelScope.launch {
+        if (rule.name.isBlank() || rule.keywords.isEmpty()) {
+            showToast("请填写规则名称与至少一个关键词", isWarning = true)
+            return@launch
+        }
+        if (rule.matchMode == com.example.ai.RuleMatchMode.REGEX && !LocalRuleEngine.isSafeCustomRegex(rule.keywords.first())) {
+            showToast("正则表达式语法无效或存在回溯风险，请简化后再试", isWarning = true)
+            return@launch
+        }
+        secureStore.saveCustomRule(rule)
+        showToast("已保存本地规则「${rule.name}」（立即生效）")
+    }
+
+    fun toggleCustomRule(ruleId: String, enabled: Boolean) = viewModelScope.launch {
+        secureStore.toggleCustomRule(ruleId, enabled)
+    }
+
+    fun deleteCustomRule(ruleId: String) = viewModelScope.launch {
+        secureStore.deleteCustomRule(ruleId)
+        showToast("已删除该本地规则")
+    }
+
+    fun promoteLearnedRule(learned: LearnedCorrectionRule) = viewModelScope.launch {
+        val promoted = LocalRuleEngine.promoteLearnedToCustomRule(learned)
+        secureStore.saveCustomRule(promoted)
+        showToast("已将「${learned.pattern}」转正为固定高优规则")
+    }
+
+    fun exportCustomRulesJson(): String = LocalRuleEngine.serializeCustomRules(dashboard.value.prefs.customRules)
+
+    fun importCustomRulesJson(rawJson: String) = viewModelScope.launch {
+        val count = secureStore.importCustomRulesJson(rawJson)
+        if (count > 0) {
+            showToast("已成功导入 $count 条本地规则并实时编译生效")
+        } else {
+            showToast("未解析到有效的光羽规则包 JSON", isWarning = true)
+        }
     }
 
     fun setScenarioRouting(scenario: AiScenario, profileId: String) = viewModelScope.launch {

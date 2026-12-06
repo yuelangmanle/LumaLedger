@@ -144,7 +144,8 @@ fun AiEngineHubDialog(
     val context = LocalContext.current
     val firebaseAvailable = remember(context) { isFirebaseConfigured(context) }
 
-    var activeSectionTab by remember { mutableIntStateOf(0) } // 0=云端API, 1=离线商店, 2=场景路由
+    var activeSectionTab by remember { mutableIntStateOf(0) } // 0=云端API, 1=场景路由, 2=高级实验室(实验性端侧模型)
+    var labExpanded by remember(localModelState.isReady) { mutableStateOf(localModelState.isReady) }
     var storeFilterIdx by remember { mutableIntStateOf(0) } // 0=全部, 1=极速OCR/识图, 2=千问/国产, 3=超轻低内存
     var showLearnedMemoryList by remember { mutableStateOf(false) }
     var editingProfile by remember { mutableStateOf<ApiProfile?>(null) }
@@ -243,16 +244,16 @@ fun AiEngineHubDialog(
             ) {
                 // Header
                 LumaModalHeader(
-                    eyebrow = "AI ENGINE HUB",
-                    title = "AI 引擎与模型中心",
-                    subtitle = "云端直连 · 端侧离线商店 · 场景智能路由",
+                    eyebrow = "ENGINE HUB",
+                    title = "智能引擎与云端配置",
+                    subtitle = "默认 0ms 轻引擎 + 2D 离线 OCR · 按需接云端 AI · 高级实验室",
                     onDismiss = onDismiss,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
 
-                // Clean 3-tab segmented control
+                // Clean 3-tab segmented control (LiteRT-LM demoted to Advanced Lab tab 2)
                 LumaSegmentedControl(
-                    items = listOf("云端 API", "离线商店", "场景路由"),
+                    items = listOf("云端 API", "场景路由", "高级实验室"),
                     selectedIndex = activeSectionTab,
                     onSelect = { activeSectionTab = it },
                     modifier = Modifier
@@ -379,7 +380,7 @@ fun AiEngineHubDialog(
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
-                                                text = "可点击上方添加服务商、直接从 Apilot 授权导入，或切换「离线商店」完全离线使用。",
+                                                text = "日常记账已由「0ms 规则 + 2D 离线 OCR」纯本地毫秒级完成；如需财务顾问分析，可添加国内云端 API 或从 Apilot 授权导入。",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = luma.textSecondary
                                             )
@@ -410,9 +411,50 @@ fun AiEngineHubDialog(
                         }
 
                         // ==============================================================
-                        // TAB 1: ON-DEVICE MODEL STORE (China Mirror + Global HF)
+                        // TAB 2: ADVANCED LAB — EXPERIMENTAL ON-DEVICE LITERT-LM MODELS
                         // ==============================================================
-                        1 -> {
+                        2 -> {
+                            item(key = "advanced_lab_notice") {
+                                LumaGlassCard {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = LumaIcons.Memory,
+                                                    contentDescription = null,
+                                                    tint = luma.warningAmber,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Text(
+                                                    text = "高级实验室 · 端侧离线大模型",
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = luma.textPrimary,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            Switch(
+                                                checked = labExpanded,
+                                                onCheckedChange = { labExpanded = it },
+                                                modifier = Modifier.testTag("advanced_lab_toggle")
+                                            )
+                                        }
+                                        Text(
+                                            text = "记账 95% 场景已由「0ms 本地规则 + 2D 空间离线 OCR + 无障碍/通知双通道」毫秒完成，无需下载几百 MB~2GB 的端侧大模型，更省电、零幻觉。仅当你希望完全断网运行本地 LLM 或深度尝鲜时，再开启下方实验性模型商店。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = luma.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (labExpanded) {
                             // 1. Active Runtime Status Card
                             item {
                                 LocalEngineStatusCard(
@@ -536,12 +578,13 @@ fun AiEngineHubDialog(
                                     onDelete = { onDeleteStoreModel(catalogItem) }
                                 )
                             }
+                            } // end if (labExpanded)
                         }
 
                         // ==============================================================
-                        // TAB 2: GRANULAR SCENARIO ROUTING + RULE-FIRST + SELF-LEARNING
+                        // TAB 1: GRANULAR SCENARIO ROUTING + RULE-FIRST + SELF-LEARNING
                         // ==============================================================
-                        2 -> {
+                        1 -> {
                             // Rule-first 0ms acceleration toggle card
                             item {
                                 LumaGlassCard(modifier = Modifier.fillMaxWidth()) {

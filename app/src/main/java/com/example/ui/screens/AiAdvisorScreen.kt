@@ -80,11 +80,25 @@ fun AiAdvisorScreen(
         }
     }
 
-    val quickPrompts = listOf(
-        "本月深度财务复盘" to "请结合我本月的真实账本数据，做一次深度消费归因复盘，指出最值得优化的 3 项支出。",
-        "隐形省钱漏洞诊断" to "帮我排查是否存在高频小额隐形消费（如饮品、订阅、外卖），给出下月立即可执行的省钱计划。",
-        "下月预算与存钱规划" to "结合我的收入、分类支出和心愿储蓄罐，帮我规划下个月的分类预算与攒钱节奏。"
-    )
+    val topCategoryName = remember(state.cycleTransactions) {
+        state.cycleTransactions
+            .filter { it.type == "EXPENSE" }
+            .groupBy { it.categoryId }
+            .maxByOrNull { (_, list) -> list.sumOf { it.netExpenseCny } }
+            ?.key
+            ?.let { com.example.data.FinanceCatalog.findCategory(it).name }
+    }
+
+    val quickPrompts = remember(topCategoryName) {
+        buildList {
+            if (!topCategoryName.isNullOrBlank()) {
+                add("复盘「$topCategoryName」花销" to "请结合我本周期的真实流水，深入剖析「$topCategoryName」分类支出偏高的具体原因与高频消费规律，给出可执行的降本建议。")
+            }
+            add("本月深度财务复盘" to "请结合我本月的真实账本数据，做一次深度消费归因复盘，指出最值得优化的 3 项支出。")
+            add("每日可花与结余诊断" to "帮我评估当前周期的收支结余和每日可花预算是否健康，是否存在月底超支风险，并排查高频小额隐形消费。")
+            add("下月预算与存钱规划" to "结合我的收入、分类支出和心愿储蓄罐，帮我规划下个月的分类预算与攒钱节奏。")
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -144,17 +158,6 @@ fun AiAdvisorScreen(
                                 color = Color(0xFFF4F2EC),
                                 fontWeight = FontWeight.Medium
                             )
-                        }
-                        if (aiState.messages.isNotEmpty()) {
-                            IconButton(
-                                onClick = onClearChat,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.10f))
-                            ) {
-                                Icon(LumaIcons.DeleteSweep, contentDescription = "清空对话", tint = Color(0xFFF4F2EC), modifier = Modifier.size(17.dp))
-                            }
                         }
                     }
 

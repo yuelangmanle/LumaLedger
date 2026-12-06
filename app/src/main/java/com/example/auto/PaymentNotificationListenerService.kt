@@ -48,8 +48,15 @@ object NotificationCaptureDiagnostics {
     private val _isServiceBound = MutableStateFlow(false)
     val isServiceBound: StateFlow<Boolean> = _isServiceBound.asStateFlow()
 
+    private val _isAccessibilityBound = MutableStateFlow(false)
+    val isAccessibilityBound: StateFlow<Boolean> = _isAccessibilityBound.asStateFlow()
+
     fun setBound(bound: Boolean) {
         _isServiceBound.value = bound
+    }
+
+    fun setAccessibilityBound(bound: Boolean) {
+        _isAccessibilityBound.value = bound
     }
 
     fun record(pkg: String, snippet: String, outcome: String, matched: Boolean) {
@@ -78,8 +85,6 @@ object NotificationCaptureDiagnostics {
 class PaymentNotificationListenerService : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val dedupMutex = Mutex()
-    private val recentSignatures = LinkedHashMap<String, Long>()
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -146,7 +151,13 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 if (isBankOrSms && !prefs.autoListenBank) return@launch
                 if (isOtherPlatform && !prefs.autoListenAllApps) return@launch
 
-                val parsed = LocalNlpParser.parsePaymentNotification(pkg, title, body)
+                val parsed = LocalNlpParser.parsePaymentNotification(
+                    packageName = pkg,
+                    title = title,
+                    content = body,
+                    customRules = prefs.customRules,
+                    learnedRules = prefs.learnedRules
+                )
                 if (parsed == null) {
                     // Record diagnostic clue for payment-related apps so users can spot hidden-detail notifications
                     if (isWeChat || isAlipay || isBankOrSms) {
@@ -161,25 +172,16 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 }
 
                 val now = System.currentTimeMillis()
-                val sig = "${parsed.type}|${String.format(Locale.US, "%.2f", parsed.amount)}"
-                val isDuplicate = dedupMutex.withLock {
-                    val iter = recentSignatures.entries.iterator()
-                    while (iter.hasNext()) {
-                        if (now - iter.next().value > DEDUP_WINDOW_MS) iter.remove()
-                    }
-                    val prev = recentSignatures[sig]
-                    if (prev != null && now - prev < DEDUP_WINDOW_MS) {
-                        true
-                    } else {
-                        recentSignatures[sig] = now
-                        false
-                    }
-                }
-                if (isDuplicate) {
+                val accepted = AutoCaptureDeduplicator.tryAccept(
+                    type = parsed.type,
+                    amount = parsed.amount,
+                    nowMillis = now
+                )
+                if (!accepted) {
                     NotificationCaptureDiagnostics.record(
                         pkg,
                         "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-                        "12秒跨平台去重已跳过",
+                        "20秒双通道去重已跳过",
                         matched = false
                     )
                     return@launch

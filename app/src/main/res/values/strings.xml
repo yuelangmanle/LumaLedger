@@ -1,6 +1,8 @@
 <resources>
     <string name="app_name">光羽记账</string>
     <string name="auto_notification_service_label">光羽自动记账支付通知监听</string>
+    <string name="auto_accessibility_service_label">光羽支付页无障碍直读（可选）</string>
+    <string name="auto_accessibility_service_desc">仅在微信、支付宝、云闪付、美团、电商等支付完成页本地提取实付金额与商户名用于自动记账，绝不读取聊天与密码框，零数据上传。</string>
     <string name="biometric_title">光羽记账隐私保护</string>
     <string name="biometric_subtitle">请验证指纹、面容或设备密码以查看账本</string>
     <string name="qs_tile_gesture_label">光羽手势记账</string>

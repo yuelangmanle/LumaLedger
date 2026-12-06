@@ -50,12 +50,13 @@ object UserLearningEngine {
     ).sortedByDescending { it.length }
 
     // Hard Chinese directional INCOME patterns that small 1B-2B models often get wrong
+    // Covers both "爸爸转了200块给我" AND "爸爸转了200块" / "老妈转200" / "转入500"
     private val STRONG_INCOMING_TRANSFER_REGEX = Regex(
-        """(?:转了?|打了?|发了?|给了?|汇了?|退了?|还了?|补了?|塞了?).{0,16}(?:给我|到我|我账户|我卡里|我微信|我支付宝|过来了)|(?:爸|爸爸|妈|妈妈|老爸|老妈|家长|家人|老婆|老公|对象|朋友|同事|老板|公司|客户|奶奶|爷爷|姐姐|哥哥|弟弟|妹妹).{0,6}(?:给|转|打|发|汇|塞).{0,14}(?:我|生活费|零花钱|红包|钱|块|元)|收到.{0,12}(?:转账|红包|钱|生活费|报销|工资|货款|退款)|(?:给我|打给我|转给我|发给我|还给我|退给我)"""
+        """(?:转了?|打了?|发了?|给了?|汇了?|退了?|还了?|补了?|塞了?).{0,16}(?:给我|到我|我账户|我卡里|我微信|我支付宝|过来了)|(?:爸|爸爸|妈|妈妈|老爸|老妈|爸妈|家长|家人|老婆|老公|对象|朋友|同事|老板|公司|客户|奶奶|爷爷|姐姐|哥哥|弟弟|妹妹).{0,6}(?:给|转|打|发|汇|塞)了?.{0,14}(?:我|生活费|零花钱|红包|钱|块|元|\d)|收到.{0,12}(?:转账|转款|红包|钱|生活费|报销|工资|货款|退款)|(?:给我|打给我|转给我|发给我|还给我|退给我)|(?:转入|入账|到账|进账)\s*[¥￥]?\s*\d"""
     )
 
     private val STRONG_OUTGOING_TRANSFER_REGEX = Regex(
-        """(?:我|自己).{0,4}(?:转给|打给|发给|付给|还给|借给|孝敬)|(?:转给|打给|发给|付给|还给|借给)(?!我)[\u4e00-\u9fa5A-Za-z]{1,6}|给(?!我)(?:爸爸|妈妈|老爸|老妈|爸妈|爸|妈|家人|对象|老婆|老公|朋友|同事|房东|老板|姐姐|哥哥|弟弟|妹妹).{0,4}(?:转|打|发|付|汇|还|借)"""
+        """(?:我|自己).{0,4}(?:转给|打给|发给|付给|还给|借给|孝敬)|(?:转给|打给|发给|付给|还给|借给)(?!我)[\u4e00-\u9fa5A-Za-z]{1,6}|给(?!我)(?:爸爸|妈妈|老爸|老妈|爸妈|爸|妈|家人|对象|老婆|老公|朋友|同事|房东|老板|姐姐|哥哥|弟弟|妹妹).{0,4}(?:转|打|发|付|汇|还|借)|(?:转出|支出)\s*[¥￥]?\s*\d"""
     )
 
     /**
@@ -175,21 +176,52 @@ object UserLearningEngine {
     fun applyGuardAndPersonalMemory(
         draft: ParsedTransactionDraft,
         rawClause: String,
-        learnedRules: List<LearnedCorrectionRule>
+        learnedRules: List<LearnedCorrectionRule>,
+        customRules: List<CustomLocalRule> = emptyList()
     ): ParsedTransactionDraft {
         val contextText = "$rawClause ${draft.note}".trim()
         var resolvedType = draft.type
         var resolvedCatId = draft.categoryId
         var resolvedAccount = draft.accountHint
+        var resolvedToAccount = draft.toAccountHint
+        var resolvedOrigin = draft.matchOrigin
+        var resolvedRuleName = draft.matchedRuleName
+        var extraRuleTags: List<String> = emptyList()
 
-        // 1. Apply personal learned rule if matched
-        val learned = findBestMatch(contextText, learnedRules)
-        if (learned != null) {
+        // 0. Check compiled Aho-Corasick Custom Rules > Learned Memory
+        val (customHit, learnedHit) = LocalRuleEngine.matchRulesForClause(contextText, customRules, learnedRules)
+        val learned = learnedHit ?: findBestMatch(contextText, learnedRules)
+
+        // 1. Check hard internal transfer / credit card repayment first unless overridden by a custom rule
+        val internalTransfer = if (customHit == null && resolvedType != "TRANSFER") {
+            LocalRuleEngine.detectInternalTransfer(rawClause)
+        } else null
+
+        if (customHit != null) {
+            resolvedType = customHit.targetType
+            resolvedCatId = if (resolvedType == "TRANSFER") "transfer" else customHit.targetCategoryId
+            if (customHit.targetAccountHint.isNotBlank()) resolvedAccount = customHit.targetAccountHint
+            if (customHit.targetToAccountHint.isNotBlank()) resolvedToAccount = customHit.targetToAccountHint
+            extraRuleTags = customHit.autoTags
+            resolvedOrigin = DraftMatchOrigin.CUSTOM_RULE
+            resolvedRuleName = customHit.name
+        } else if (internalTransfer != null) {
+            resolvedType = "TRANSFER"
+            resolvedCatId = "transfer"
+            resolvedAccount = internalTransfer.fromAccountHint
+            resolvedToAccount = internalTransfer.toAccountHint
+            resolvedOrigin = DraftMatchOrigin.BUILTIN_RULE
+            resolvedRuleName = "内部划转：${internalTransfer.label}"
+        } else if (resolvedType == "TRANSFER") {
+            resolvedCatId = "transfer"
+        } else if (learned != null) {
             resolvedType = learned.preferredType
             resolvedCatId = learned.preferredCategoryId
             if (resolvedAccount.isBlank() && learned.preferredAccountHint.isNotBlank()) {
                 resolvedAccount = learned.preferredAccountHint
             }
+            resolvedOrigin = DraftMatchOrigin.LEARNED_MEMORY
+            resolvedRuleName = "自学习「${learned.pattern}」"
         } else {
             // 2. Apply hard Chinese directional polarity guard
             val strongDirection = detectStrongDirectionalType(rawClause)
@@ -205,46 +237,62 @@ object UserLearningEngine {
         }
 
         // 3. Ensure category matches resolvedType & exists in built-in or custom catalog
-        val catObj = FinanceCatalog.findCategoryOrNull(resolvedCatId)
-        if (catObj == null || catObj.type != resolvedType) {
-            resolvedCatId = FinanceCatalog.guessCategory(contextText, resolvedType).id
+        if (resolvedType != "TRANSFER") {
+            val catObj = FinanceCatalog.findCategoryOrNull(resolvedCatId)
+            if (catObj == null || catObj.type != resolvedType) {
+                resolvedCatId = FinanceCatalog.guessCategory(contextText, resolvedType).id
+            }
+        } else {
+            resolvedCatId = "transfer"
         }
 
-        // 4. Enrich with precision smart tags + learned user tag preferences
+        // 4. Backfill relative date if AI omitted timestampMillis
+        val dateRes = if (draft.timestampMillis == null) ChineseDateParser.parse(rawClause) else null
+        val resolvedTs = draft.timestampMillis ?: dateRes?.timestampMillis
+        val resolvedDateLabel = draft.dateLabel.ifBlank { dateRes?.label.orEmpty() }
+
+        // 5. Enrich with precision smart tags + custom rule tags + learned user tag preferences
+        val mergedLearnedTags = (extraRuleTags + learned?.preferredTags.orEmpty()).distinct()
         val enrichedTags = SmartTaggingEngine.inferTags(
             rawText = contextText,
             categoryId = resolvedCatId,
             type = resolvedType,
             existingTags = draft.tags,
-            learnedTags = learned?.preferredTags.orEmpty()
+            learnedTags = mergedLearnedTags
         )
 
         return draft.copy(
             type = resolvedType,
             categoryId = resolvedCatId,
             accountHint = resolvedAccount,
-            tags = enrichedTags
+            toAccountHint = resolvedToAccount,
+            tags = enrichedTags,
+            timestampMillis = resolvedTs,
+            dateLabel = resolvedDateLabel,
+            matchOrigin = resolvedOrigin,
+            matchedRuleName = resolvedRuleName
         )
     }
 
     /**
      * Batch overload: guards an entire list of parsed drafts against small-LLM misclassification
-     * and applies personal learned rules + auto-tagging to every item.
+     * and applies custom rules, personal learned rules, relative dates & auto-tagging to every item.
      */
     fun applyGuardAndPersonalMemory(
         drafts: List<ParsedTransactionDraft>,
         sourceText: String,
-        learnedRules: List<LearnedCorrectionRule>
+        learnedRules: List<LearnedCorrectionRule>,
+        customRules: List<CustomLocalRule> = emptyList()
     ): List<ParsedTransactionDraft> {
         if (drafts.isEmpty()) return drafts
         val singleClauseMode = drafts.size == 1
         return drafts.map { draft ->
-            // In multi-item batches, prefer draft.note so morning/lunch/dinner tags don't bleed across clauses
             val clauseContext = if (singleClauseMode) sourceText else draft.note.ifBlank { sourceText.take(120) }
             applyGuardAndPersonalMemory(
                 draft = draft,
                 rawClause = clauseContext,
-                learnedRules = learnedRules
+                learnedRules = learnedRules,
+                customRules = customRules
             )
         }
     }
