@@ -1,10 +1,17 @@
 package com.example.auto
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.media.AudioManager
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.example.ai.CloudReceiptEnhancer
 import com.example.ai.CustomLocalRule
 import com.example.ai.DraftMatchOrigin
 import com.example.ai.LearnedCorrectionRule
@@ -405,10 +412,15 @@ class PaymentAccessibilityService : AccessibilityService() {
     @Volatile
     private var latestGestureConfig: CustomGestureConfig = CustomGestureConfig()
 
-    // Mode 2: Hardware volume key trigger state (zero interference with normal single volume presses)
-    private var lastVolDownTapMs: Long = 0L
-    private var lastVolUpTapMs: Long = 0L
+    // Mode 2: Zero-volume-drift hardware volume key interception state
     private var lastVolTriggerFiredMs: Long = 0L
+    private var volDownPendingReplay: Runnable? = null
+    private var volUpPendingReplay: Runnable? = null
+    private var volLongPressRunnable: Runnable? = null
+    private var volDownConsumed: Boolean = false
+    private var volUpConsumed: Boolean = false
+    private var volDownFirstTapMs: Long = 0L
+    private var volUpFirstTapMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -424,6 +436,7 @@ class PaymentAccessibilityService : AccessibilityService() {
         edgeOverlayManager = overlay
 
         // Live-observe user preferences so edge strip / corner hotzone / shield changes apply immediately
+        // AND show a 3-second labeled area preview whenever a hotzone is toggled ON, OFF, or moved!
         val store = LocalSecureStore(applicationContext)
         prefsObserverJob?.cancel()
         prefsObserverJob = serviceScope.launch {
@@ -431,80 +444,243 @@ class PaymentAccessibilityService : AccessibilityService() {
             store.preferencesFlow.collect { prefs ->
                 val prev = latestGestureConfig
                 latestGestureConfig = prefs.gestureConfig
+                val edgeTurnedOn = !isFirst && !prev.edgeStripEnabled && prefs.gestureConfig.edgeStripEnabled
+                val edgeTurnedOff = !isFirst && prev.edgeStripEnabled && !prefs.gestureConfig.edgeStripEnabled
+                val cornerTurnedOn = !isFirst && prev.cornerHotzoneMode == CornerHotzoneMode.OFF &&
+                    prefs.gestureConfig.cornerHotzoneMode != CornerHotzoneMode.OFF
+                val cornerTurnedOff = !isFirst && prev.cornerHotzoneMode != CornerHotzoneMode.OFF &&
+                    prefs.gestureConfig.cornerHotzoneMode == CornerHotzoneMode.OFF
                 val movedHotzone = !isFirst && (
-                    prev.edgeSide != prefs.gestureConfig.edgeSide ||
+                    edgeTurnedOn || cornerTurnedOn ||
+                        prev.edgeSide != prefs.gestureConfig.edgeSide ||
                         prev.edgeVerticalFraction != prefs.gestureConfig.edgeVerticalFraction ||
                         prev.edgeHeightDp != prefs.gestureConfig.edgeHeightDp ||
                         prev.cornerHotzoneMode != prefs.gestureConfig.cornerHotzoneMode
                     )
                 isFirst = false
-                overlay.updateConfig(prefs.gestureConfig, showBriefCalibrationPulse = movedHotzone)
-                updateEdgeVisibilityForPackage(latestForegroundPackage)
+                overlay.updateConfig(
+                    config = prefs.gestureConfig,
+                    showBriefCalibrationPulse = movedHotzone,
+                    edgeJustTurnedOff = edgeTurnedOff,
+                    cornerJustTurnedOff = cornerTurnedOff
+                )
+                updateEdgeVisibilityForPackage(resolveLiveForegroundPackage())
             }
         }
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
-        if (event == null || event.action != KeyEvent.ACTION_DOWN || event.repeatCount > 0) {
+        if (event == null) return super.onKeyEvent(event)
+        val keyCode = event.keyCode
+        if (keyCode != KeyEvent.KEYCODE_VOLUME_DOWN && keyCode != KeyEvent.KEYCODE_VOLUME_UP) {
             return super.onKeyEvent(event)
         }
+
         val mode = latestGestureConfig.volumeKeyTriggerMode
         if (mode == VolumeKeyTriggerMode.OFF) return false
 
-        val pkg = latestForegroundPackage
+        // Always query live foreground window so recents/gesture switches on HyperOS never leave stale package!
+        val pkg = resolveLiveForegroundPackage()
         if (pkg == applicationContext.packageName || GestureAppShield.isPackageBlocked(pkg, latestGestureConfig)) {
             return false
         }
 
         val now = System.currentTimeMillis()
-        if (now - lastVolTriggerFiredMs < 1_500L) return false
-
-        when (mode) {
-            VolumeKeyTriggerMode.DOUBLE_PRESS_DOWN -> {
-                if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                    if (now - lastVolDownTapMs in 45L..380L) {
-                        lastVolDownTapMs = 0L
-                        lastVolTriggerFiredMs = now
-                        triggerManualFallbackCapture(delayMs = 60L)
-                        return true // Consume only the second press of the double-tap
+        return when (mode) {
+            VolumeKeyTriggerMode.LONG_PRESS_DOWN -> {
+                if (keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        if (event.repeatCount > 0) return true // Suppress OS repeat volume change while holding!
+                        if (now - lastVolTriggerFiredMs < 1_200L) return true
+                        volDownConsumed = false
+                        volLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                        val task = Runnable {
+                            volDownConsumed = true
+                            lastVolTriggerFiredMs = System.currentTimeMillis()
+                            vibrateGentleConfirmation()
+                            triggerManualFallbackCapture(delayMs = 40L)
+                        }
+                        volLongPressRunnable = task
+                        mainHandler.postDelayed(task, 380L)
+                        true // Consume immediately -> ZERO system volume bar!
                     }
-                    lastVolDownTapMs = now
+                    KeyEvent.ACTION_UP -> {
+                        volLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+                        volLongPressRunnable = null
+                        if (!volDownConsumed) {
+                            // Short tap -> replay 1 normal volume down step cleanly
+                            replaySingleVolumeStep(AudioManager.ADJUST_LOWER)
+                        }
+                        volDownConsumed = false
+                        true
+                    }
+                    else -> true
+                }
+            }
+
+            VolumeKeyTriggerMode.DOUBLE_PRESS_DOWN -> {
+                if (keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        if (event.repeatCount > 0) return true
+                        if (now - lastVolTriggerFiredMs < 1_200L) return true
+                        if (volDownPendingReplay != null && now - volDownFirstTapMs in 35L..340L) {
+                            // Second tap arrived in time -> cancel pending volume replay & fire capture with ZERO volume change!
+                            volDownPendingReplay?.let { mainHandler.removeCallbacks(it) }
+                            volDownPendingReplay = null
+                            volDownFirstTapMs = 0L
+                            volDownConsumed = true
+                            lastVolTriggerFiredMs = now
+                            vibrateGentleConfirmation()
+                            triggerManualFallbackCapture(delayMs = 40L)
+                            true
+                        } else {
+                            volDownConsumed = false
+                            volDownFirstTapMs = now
+                            volDownPendingReplay?.let { mainHandler.removeCallbacks(it) }
+                            val replay = Runnable {
+                                volDownPendingReplay = null
+                                volDownFirstTapMs = 0L
+                                replaySingleVolumeStep(AudioManager.ADJUST_LOWER)
+                            }
+                            volDownPendingReplay = replay
+                            mainHandler.postDelayed(replay, 320L)
+                            true
+                        }
+                    }
+                    KeyEvent.ACTION_UP -> true
+                    else -> true
                 }
             }
 
             VolumeKeyTriggerMode.VOLUME_CHORD -> {
-                if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                    if (now - lastVolUpTapMs in 0L..220L) {
-                        lastVolUpTapMs = 0L
-                        lastVolDownTapMs = 0L
-                        lastVolTriggerFiredMs = now
-                        triggerManualFallbackCapture(delayMs = 60L)
-                        return true
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> {
+                        if (event.repeatCount > 0) return true
+                        if (now - lastVolTriggerFiredMs < 1_200L) return true
+                        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+                            if (volUpPendingReplay != null && now - volUpFirstTapMs in 0L..220L) {
+                                cancelAllPendingVolumeReplays()
+                                lastVolTriggerFiredMs = now
+                                vibrateGentleConfirmation()
+                                triggerManualFallbackCapture(delayMs = 40L)
+                                return true
+                            }
+                            volDownFirstTapMs = now
+                            volDownPendingReplay?.let { mainHandler.removeCallbacks(it) }
+                            val replay = Runnable {
+                                volDownPendingReplay = null
+                                volDownFirstTapMs = 0L
+                                replaySingleVolumeStep(AudioManager.ADJUST_LOWER)
+                            }
+                            volDownPendingReplay = replay
+                            mainHandler.postDelayed(replay, 180L)
+                            true
+                        } else {
+                            if (volDownPendingReplay != null && now - volDownFirstTapMs in 0L..220L) {
+                                cancelAllPendingVolumeReplays()
+                                lastVolTriggerFiredMs = now
+                                vibrateGentleConfirmation()
+                                triggerManualFallbackCapture(delayMs = 40L)
+                                return true
+                            }
+                            volUpFirstTapMs = now
+                            volUpPendingReplay?.let { mainHandler.removeCallbacks(it) }
+                            val replay = Runnable {
+                                volUpPendingReplay = null
+                                volUpFirstTapMs = 0L
+                                replaySingleVolumeStep(AudioManager.ADJUST_RAISE)
+                            }
+                            volUpPendingReplay = replay
+                            mainHandler.postDelayed(replay, 180L)
+                            true
+                        }
                     }
-                    lastVolDownTapMs = now
-                } else if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
-                    if (now - lastVolDownTapMs in 0L..220L) {
-                        lastVolUpTapMs = 0L
-                        lastVolDownTapMs = 0L
-                        lastVolTriggerFiredMs = now
-                        triggerManualFallbackCapture(delayMs = 60L)
-                        return true
-                    }
-                    lastVolUpTapMs = now
+                    KeyEvent.ACTION_UP -> true
+                    else -> true
                 }
             }
 
-            VolumeKeyTriggerMode.OFF -> Unit
+            VolumeKeyTriggerMode.OFF -> false
         }
-        return false
+    }
+
+    private fun cancelAllPendingVolumeReplays() {
+        volDownPendingReplay?.let { mainHandler.removeCallbacks(it) }
+        volUpPendingReplay?.let { mainHandler.removeCallbacks(it) }
+        volLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
+        volDownPendingReplay = null
+        volUpPendingReplay = null
+        volLongPressRunnable = null
+        volDownFirstTapMs = 0L
+        volUpFirstTapMs = 0L
+        volDownConsumed = true
+        volUpConsumed = true
+    }
+
+    private fun replaySingleVolumeStep(direction: Int) {
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            am.adjustSuggestedStreamVolume(
+                direction,
+                AudioManager.USE_DEFAULT_STREAM_TYPE,
+                AudioManager.FLAG_SHOW_UI
+            )
+        }
+    }
+
+    private fun vibrateGentleConfirmation() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator?.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v?.vibrate(VibrationEffect.createOneShot(36L, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v?.vibrate(36L)
+                }
+            }
+        }
+    }
+
+    private fun isIgnoredSystemOrImePackage(pkg: String): Boolean {
+        if (pkg.isBlank()) return true
+        val lower = pkg.lowercase()
+        return lower == "android" ||
+            lower == "com.android.systemui" ||
+            lower.contains("inputmethod") ||
+            lower.contains("keyboard") ||
+            lower.contains("sogou.input") ||
+            lower.contains("baidu.input") ||
+            lower.contains("iflytek.input")
+    }
+
+    private fun resolveLiveForegroundPackage(): String {
+        val live = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull().orEmpty()
+        if (!isIgnoredSystemOrImePackage(live)) {
+            if (live != latestForegroundPackage) {
+                latestForegroundPackage = live
+                updateEdgeVisibilityForPackage(live)
+            }
+            return live
+        }
+        return latestForegroundPackage
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
         val type = event.eventType
 
-        // Track foreground app changes for Game/Video Shield & hiding edge strip inside LumaLedger
-        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != "android" && pkg != "com.android.systemui") {
+        // Track foreground app changes on BOTH state & content events so HyperOS recents switches never stall!
+        if ((type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) &&
+            !isIgnoredSystemOrImePackage(pkg) &&
+            pkg != latestForegroundPackage
+        ) {
             latestForegroundPackage = pkg
             updateEdgeVisibilityForPackage(pkg)
         }
@@ -538,6 +714,7 @@ class PaymentAccessibilityService : AccessibilityService() {
         if (activeInstanceRef?.get() === this) {
             activeInstanceRef = null
         }
+        cancelAllPendingVolumeReplays()
         edgeOverlayManager?.destroy()
         edgeOverlayManager = null
         prefsObserverJob?.cancel()
@@ -553,27 +730,30 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     private fun launchCrossAppGesturePad() {
         val intent = android.content.Intent(this, GestureOverlayActivity::class.java).apply {
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra(GestureOverlayActivity.EXTRA_SOURCE_PACKAGE, latestForegroundPackage)
+            addFlags(
+                android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
+            putExtra(GestureOverlayActivity.EXTRA_SOURCE_PACKAGE, resolveLiveForegroundPackage())
         }
         runCatching { startActivity(intent) }
     }
 
     /**
-     * Two-stage user-triggered fallback capture:
+     * Three-stage user-triggered fallback capture:
      * Stage 1 (~5ms): Walk active window accessibility tree with screen 2D bounds -> 2D spatial layout parser.
-     * Stage 2 (~150ms, Android 11+): If Stage 1 misses or has low confidence (Mini-Program / WebView / Canvas),
-     *         call `AccessibilityService.takeScreenshot()` in memory (zero gallery writes!) -> enhanced 2D OCR.
+     * Stage 2 (~150ms, Android 11+): In-memory silent `takeScreenshot()` -> enhanced 2D OCR.
+     * Stage 3 (Optional when user enabled Cloud Vision Enhancement): High-res Cloud Vision / Hybrid LLM escalation!
      */
     fun triggerManualFallbackCapture(delayMs: Long = 0L) {
         serviceScope.launch {
             if (delayMs > 0L) delay(delayMs)
             try {
+                edgeOverlayManager?.showScanningIsland("光羽正在识别当前页…")
                 val store = LocalSecureStore(applicationContext)
                 val prefs = store.getPreferencesOnce()
-                val fgPkg = latestForegroundPackage.ifBlank {
-                    runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull().orEmpty()
-                }
+                val fgPkg = resolveLiveForegroundPackage()
 
                 // Stage 1: Spatial accessibility node tree (5ms, zero screenshot!)
                 val spatialNodes = collectSpatialNodesSafely()
@@ -588,26 +768,28 @@ class PaymentAccessibilityService : AccessibilityService() {
                 var bestConfidence: Float = stage1?.second ?: 0f
                 var stageLabel = "控件树直读"
 
-                // Stage 2: Android 11+ in-memory silent screenshot OCR fallback when tree missed (WebView/MiniProgram/Canvas)
+                // Stage 2: Android 11+ in-memory silent screenshot OCR (+ optional Cloud Vision escalation)
                 if ((bestRecord == null || bestConfidence < 0.78f) &&
-                    android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                 ) {
+                    edgeOverlayManager?.dismissIsland()
                     edgeOverlayManager?.setTemporarilyHidden(true)
-                    delay(70L)
+                    delay(75L)
                     val bmp = captureScreenBitmapApi30()
                     updateEdgeVisibilityForPackage(fgPkg)
 
                     if (bmp != null) {
+                        edgeOverlayManager?.showScanningIsland("光羽正在识图分析…")
                         try {
+                            val srcName = PaymentScreenNodeParser.sourceAppLabel(fgPkg)
                             val ocr = com.example.ai.OnDeviceReceiptOcrEngine.recognizeAndExtract(
                                 bitmap = bmp,
-                                captionHint = PaymentScreenNodeParser.sourceAppLabel(fgPkg),
+                                captionHint = srcName,
                                 learnedRules = prefs.learnedRules,
                                 customRules = prefs.customRules
                             )
-                            val topDraft = ocr.drafts.firstOrNull()
+                            val topDraft = ocr.drafts.firstOrNull { !it.isRefundedOrder } ?: ocr.drafts.firstOrNull()
                             if (topDraft != null && topDraft.amount > 0.0 && (bestRecord == null || ocr.confidence > bestConfidence)) {
-                                val srcName = PaymentScreenNodeParser.sourceAppLabel(fgPkg)
                                 bestRecord = ParsedNotificationRecord(
                                     sourceApp = "$srcName·截屏补记",
                                     accountHint = topDraft.accountHint.ifBlank { PaymentScreenNodeParser.defaultAccountForPackage(fgPkg) },
@@ -621,6 +803,32 @@ class PaymentAccessibilityService : AccessibilityService() {
                                 bestConfidence = ocr.confidence
                                 stageLabel = "静默截屏 OCR"
                             }
+
+                            // Stage 3: Optional Cloud Vision / Hybrid LLM escalation when enabled & local OCR uncertain
+                            if (prefs.receiptCloudVisionFallbackEnabled && (bestRecord == null || bestConfidence < 0.85f)) {
+                                val cloudRes = CloudReceiptEnhancer.enhanceScreenshotForCrossAppCapture(
+                                    bitmap = bmp,
+                                    ocrRawText = ocr.rawOcrText,
+                                    sourceAppLabel = srcName,
+                                    prefs = prefs,
+                                    secureStore = store
+                                )
+                                val cloudTop = cloudRes?.first?.firstOrNull()
+                                if (cloudTop != null && cloudTop.amount > 0.0) {
+                                    bestRecord = ParsedNotificationRecord(
+                                        sourceApp = "$srcName·云端识图",
+                                        accountHint = cloudTop.accountHint.ifBlank { PaymentScreenNodeParser.defaultAccountForPackage(fgPkg) },
+                                        merchant = cloudTop.note.ifBlank { "${srcName}消费" },
+                                        amount = cloudTop.amount,
+                                        type = cloudTop.type,
+                                        categoryId = cloudTop.categoryId,
+                                        rawText = ocr.rawOcrText.take(180),
+                                        tags = cloudTop.tags
+                                    )
+                                    bestConfidence = 0.94f
+                                    stageLabel = cloudRes.second
+                                }
+                            }
                         } finally {
                             runCatching { if (!bmp.isRecycled) bmp.recycle() }
                         }
@@ -629,11 +837,12 @@ class PaymentAccessibilityService : AccessibilityService() {
 
                 val matchedRaw = bestRecord
                 if (matchedRaw == null) {
+                    edgeOverlayManager?.dismissIsland()
                     showBriefToast("当前页面未检测到明确实付金额，可手动打开光羽记一笔")
                     NotificationCaptureDiagnostics.record(
                         pkg = "$fgPkg(手势补记)",
                         snippet = "未识别到实付金额",
-                        outcome = "两阶段扫描未命中",
+                        outcome = "三阶段扫描未命中",
                         matched = false
                     )
                     return@launch
@@ -645,11 +854,12 @@ class PaymentAccessibilityService : AccessibilityService() {
 
                 // Shared 20s cross-channel deduplication guard
                 if (!AutoCaptureDeduplicator.tryAccept(calibrated.type, calibrated.amount, now)) {
+                    edgeOverlayManager?.dismissIsland()
                     showBriefToast("20 秒内已记过 ¥${String.format(Locale.US, "%.2f", calibrated.amount)}，已自动防重复")
                     return@launch
                 }
 
-                // If refund, preview best original expense match for the floating confirmation card
+                // If refund, preview best original expense match for the Dynamic Island capsule
                 var extraHint = ""
                 if (calibrated.type == "REFUND") {
                     val db = AppDatabase.getInstance(applicationContext)
@@ -669,24 +879,66 @@ class PaymentAccessibilityService : AccessibilityService() {
                 if (mode == GestureCaptureResultMode.SILENT_WITH_UNDO && bestConfidence >= 0.80f) {
                     bookCapturedRecord(calibrated, calibrated.categoryId, stageLabel, silentWithUndo = true)
                 } else {
-                    edgeOverlayManager?.showFloatingConfirmCard(
+                    showDynamicIslandConfirmWithFallback(
                         record = calibrated,
                         stageLabel = stageLabel,
                         darkTheme = prefs.darkMode,
-                        extraHint = extraHint,
-                        onConfirm = { chosenCatId ->
-                            serviceScope.launch {
-                                bookCapturedRecord(calibrated, chosenCatId, stageLabel, silentWithUndo = false)
-                            }
-                        },
-                        onDismiss = {}
+                        extraHint = extraHint
                     )
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Manual fallback capture failed", e)
+                edgeOverlayManager?.dismissIsland()
                 showBriefToast("补记识别失败，请重试或手动记一笔")
             }
         }
+    }
+
+    private fun showDynamicIslandConfirmWithFallback(
+        record: ParsedNotificationRecord,
+        stageLabel: String,
+        darkTheme: Boolean,
+        extraHint: String
+    ) {
+        val overlay = edgeOverlayManager
+        if (overlay == null) {
+            serviceScope.launch { enqueueAndNotifyFallback(record) }
+            return
+        }
+        overlay.showFloatingConfirmCard(
+            record = record,
+            stageLabel = stageLabel,
+            darkTheme = darkTheme,
+            extraHint = extraHint,
+            onConfirm = { chosenCatId ->
+                serviceScope.launch {
+                    bookCapturedRecord(record, chosenCatId, stageLabel, silentWithUndo = false)
+                }
+            },
+            onDismiss = {},
+            onAddFailed = {
+                serviceScope.launch { enqueueAndNotifyFallback(record) }
+            }
+        )
+    }
+
+    private suspend fun enqueueAndNotifyFallback(record: ParsedNotificationRecord) {
+        val store = LocalSecureStore(applicationContext)
+        val db = AppDatabase.getInstance(applicationContext)
+        val repo = FinanceRepository(db, store)
+        repo.ensureSeedData()
+        val entity = PendingAutoRecordEntity(
+            sourceApp = record.sourceApp,
+            accountHint = record.accountHint,
+            merchant = record.merchant,
+            amount = record.amount,
+            type = record.type,
+            categoryId = record.categoryId,
+            rawText = record.rawText,
+            createdAt = System.currentTimeMillis()
+        )
+        val id = repo.enqueuePendingAutoRecord(entity)
+        NotificationHelper.showConfirmationNotification(applicationContext, entity.copy(id = id))
     }
 
     private fun calibrateRecordWithContext(
@@ -739,15 +991,23 @@ class PaymentAccessibilityService : AccessibilityService() {
             createdAt = System.currentTimeMillis()
         )
         val txId = repo.bookAutoRecordDirectly(entity)
+        val bookedRecord = parsed.copy(categoryId = categoryId)
         if (silentWithUndo) {
             NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
         }
-        val sign = if (parsed.type == "INCOME" || parsed.type == "REFUND") "+" else "-"
-        showBriefToast("光羽已入账：$sign¥${String.format(Locale.US, "%.2f", parsed.amount)} · ${parsed.merchant}")
+        // Always pop our refined 4.8s Dynamic Island Undo Capsule on successful booking!
+        edgeOverlayManager?.showAutoBookedIsland(bookedRecord) {
+            serviceScope.launch {
+                runCatching {
+                    repo.undoAutoBookedTransaction(txId)
+                    showBriefToast("已撤回该笔自动记账")
+                }
+            }
+        }
         NotificationCaptureDiagnostics.record(
             pkg = "手势补记($stageLabel)",
             snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-            outcome = if (silentWithUndo) "静默入账(可撤回)" else "悬浮确认卡入账",
+            outcome = if (silentWithUndo) "灵动岛静默入账(可撤回)" else "灵动确认岛入账",
             matched = true
         )
     }
@@ -940,10 +1200,46 @@ class PaymentAccessibilityService : AccessibilityService() {
             if (prefs.autoBookImmediately) {
                 val txId = repo.bookAutoRecordDirectly(entity)
                 NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
+                edgeOverlayManager?.showAutoBookedIsland(parsed) {
+                    serviceScope.launch {
+                        runCatching {
+                            repo.undoAutoBookedTransaction(txId)
+                            showBriefToast("已撤回该笔自动记账")
+                        }
+                    }
+                }
                 NotificationCaptureDiagnostics.record(
                     pkg = "$pkg(支付页)",
                     snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-                    outcome = "支付页直读·已极速入账",
+                    outcome = "支付页直读·灵动岛已入账",
+                    matched = true
+                )
+            } else if (prefs.gestureConfig.captureResultMode == GestureCaptureResultMode.CONFIRM_CARD &&
+                edgeOverlayManager != null
+            ) {
+                var extraHint = ""
+                if (parsed.type == "REFUND") {
+                    val recent = db.financeDao().getAllTransactionsOnce()
+                    val bestMatch = RefundAutoMatcher.findCandidates(
+                        refundAmount = parsed.amount,
+                        merchantOrNote = parsed.merchant,
+                        refundTimestampMs = now,
+                        recentExpenses = recent
+                    ).firstOrNull()
+                    if (bestMatch != null) {
+                        extraHint = "已自动关联原单：${bestMatch.expenseTx.note.take(14)}（${bestMatch.reason}）"
+                    }
+                }
+                showDynamicIslandConfirmWithFallback(
+                    record = parsed,
+                    stageLabel = "支付页直读",
+                    darkTheme = prefs.darkMode,
+                    extraHint = extraHint
+                )
+                NotificationCaptureDiagnostics.record(
+                    pkg = "$pkg(支付页)",
+                    snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
+                    outcome = "支付页直读·弹出灵动确认岛",
                     matched = true
                 )
             } else {
@@ -975,6 +1271,40 @@ class PaymentAccessibilityService : AccessibilityService() {
         fun requestFallbackCaptureFromExternal(delayMs: Long = 260L): Boolean {
             val svc = activeInstanceRef?.get() ?: return false
             svc.triggerManualFallbackCapture(delayMs = delayMs)
+            return true
+        }
+
+        /**
+         * Collapses the Quick Settings / Notification shade via Accessibility global action and triggers
+         * IN-PLACE capture of the underlying app — ZERO Activity launch, NEVER pulls LumaLedger forward!
+         */
+        fun collapseShadeAndCaptureInPlace(): Boolean {
+            val svc = activeInstanceRef?.get() ?: return false
+            svc.mainHandler.post {
+                val dismissed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching { svc.performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE) }.getOrDefault(false)
+                } else {
+                    false
+                }
+                if (!dismissed) {
+                    runCatching { svc.performGlobalAction(GLOBAL_ACTION_BACK) }
+                }
+            }
+            svc.triggerManualFallbackCapture(delayMs = 460L)
+            return true
+        }
+
+        /**
+         * Triggers an immediate 3-second glowing Champagne-Gold visual preview of active hotzones on screen.
+         */
+        fun previewHotzonesNow(previewEdge: Boolean = true, previewCorner: Boolean = true): Boolean {
+            val svc = activeInstanceRef?.get() ?: return false
+            val cfg = svc.latestGestureConfig
+            svc.edgeOverlayManager?.showHotzonePreviewNow(
+                config = cfg,
+                previewEdge = previewEdge && cfg.edgeStripEnabled,
+                previewCorner = previewCorner && cfg.cornerHotzoneMode != CornerHotzoneMode.OFF
+            )
             return true
         }
     }

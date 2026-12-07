@@ -153,31 +153,74 @@ object ApilotInteropCodec {
                 }
             } else {
                 val root = JSONObject(trimmed)
-                val listArray = root.optJSONArray("apiProfiles")
-                    ?: root.optJSONArray("profiles")
-                    ?: root.optJSONArray("configs")
-                    ?: root.optJSONArray("services")
-                    ?: root.optJSONArray("items")
-                    ?: root.optJSONArray("data")
-
-                if (listArray != null) {
-                    for (i in 0 until minOf(listArray.length(), MAX_PROFILE_COUNT)) {
-                        listArray.optJSONObject(i)?.let { addObject(it) }
+                fun collectFromNode(node: Any?, fallbackName: String = "", depth: Int = 0) {
+                    if (node == null || depth > 4 || parsed.size >= MAX_PROFILE_COUNT) return
+                    when (node) {
+                        is JSONArray -> {
+                            for (i in 0 until minOf(node.length(), MAX_PROFILE_COUNT)) {
+                                collectFromNode(node.opt(i), fallbackName, depth + 1)
+                            }
+                        }
+                        is JSONObject -> {
+                            val arrayKeys = listOf(
+                                "apiProfiles", "api_profiles", "profiles", "configs",
+                                "services", "items", "list", "providers", "data", "result"
+                            )
+                            var handledContainer = false
+                            for (k in arrayKeys) {
+                                val arr = node.optJSONArray(k)
+                                if (arr != null && arr.length() > 0) {
+                                    collectFromNode(arr, fallbackName, depth + 1)
+                                    handledContainer = true
+                                }
+                            }
+                            if (!handledContainer) {
+                                val mapObj = node.optJSONObject("providers") ?: node.optJSONObject("profilesMap")
+                                if (mapObj != null && extractBaseUrl(mapObj).isBlank()) {
+                                    val keys = mapObj.keys()
+                                    while (keys.hasNext() && parsed.size < MAX_PROFILE_COUNT) {
+                                        val pk = keys.next()
+                                        mapObj.optJSONObject(pk)?.let { collectFromNode(it, pk, depth + 1) }
+                                    }
+                                    handledContainer = true
+                                }
+                            }
+                            if (!handledContainer) {
+                                val wrapperKeys = listOf(
+                                    "apiProfile", "api_profile", "apiConfig", "api_config",
+                                    "selected", "selectedConfig", "selectedProfile", "profile",
+                                    "config", "provider", "payload", "data", "result", "item", "api"
+                                )
+                                for (wk in wrapperKeys) {
+                                    val nested = node.optJSONObject(wk)
+                                    if (nested != null) {
+                                        val before = parsed.size
+                                        collectFromNode(nested, fallbackName, depth + 1)
+                                        if (parsed.size > before) {
+                                            handledContainer = true
+                                        }
+                                    } else {
+                                        val nestedStr = node.optString(wk, "").trim()
+                                        if ((nestedStr.startsWith("{") && nestedStr.endsWith("}")) ||
+                                            (nestedStr.startsWith("[") && nestedStr.endsWith("]"))
+                                        ) {
+                                            runCatching {
+                                                val parsedNested = if (nestedStr.startsWith("[")) JSONArray(nestedStr) else JSONObject(nestedStr)
+                                                val before = parsed.size
+                                                collectFromNode(parsedNested, fallbackName, depth + 1)
+                                                if (parsed.size > before) handledContainer = true
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (!handledContainer) {
+                                addObject(node, fallbackName)
+                            }
+                        }
                     }
-                } else if (root.has("providers") && root.optJSONObject("providers") != null) {
-                    val map = root.getJSONObject("providers")
-                    val keys = map.keys()
-                    while (keys.hasNext() && parsed.size < MAX_PROFILE_COUNT) {
-                        val providerKey = keys.next()
-                        map.optJSONObject(providerKey)?.let { addObject(it, fallbackName = providerKey) }
-                    }
-                } else if (root.has("profile") && root.optJSONObject("profile") != null) {
-                    addObject(root.getJSONObject("profile"))
-                } else if (root.has("config") && root.optJSONObject("config") != null) {
-                    addObject(root.getJSONObject("config"))
-                } else {
-                    addObject(root)
                 }
+                collectFromNode(root)
             }
 
             if (parsed.isEmpty()) {
@@ -236,11 +279,38 @@ object ApilotInteropCodec {
         )
     }
 
+    internal fun normalizeCandidateBaseUrl(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.contains("://")) return trimmed
+        // Allow bare host/domain returned by some pickers (e.g. "api.deepseek.com/v1") while rejecting schemes like "javascript:"
+        val firstSeg = trimmed.substringBefore("/")
+        if (!firstSeg.contains(":") && firstSeg.contains(".") && !firstSeg.contains(" ")) {
+            return "https://$trimmed"
+        }
+        return trimmed
+    }
+
     private fun extractBaseUrl(obj: JSONObject): String {
-        val candidates = listOf("baseUrl", "base_url", "gatewayUrl", "gateway_url", "apiBase", "api_base", "endpoint", "url")
+        val candidates = listOf(
+            "baseUrl", "base_url", "apiUrl", "api_url", "gatewayUrl", "gateway_url",
+            "apiBase", "api_base", "apiBaseUrl", "api_base_url", "openaiBaseUrl", "openai_base_url",
+            "serverUrl", "server_url", "requestUrl", "request_url", "apiHost", "api_host",
+            "endpoint", "apiEndpoint", "api_endpoint", "host", "url"
+        )
         for (key in candidates) {
-            val v = obj.optString(key, "").trim()
+            val v = normalizeCandidateBaseUrl(obj.optString(key, ""))
             if (v.isNotEmpty()) return v
+        }
+        // Fallback: scan all keys case-insensitively for any http(s) URL field
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val kl = k.lowercase()
+            if (kl.contains("url") || kl.contains("endpoint") || kl.contains("host") || kl.contains("base")) {
+                val v = normalizeCandidateBaseUrl(obj.optString(k, ""))
+                if (OpenAiCompatibleClient.isSafeHttpBaseUrl(v)) return v
+            }
         }
         return ""
     }
@@ -256,8 +326,10 @@ object ApilotInteropCodec {
         val models = LinkedHashSet<String>()
         val visionModels = LinkedHashSet<String>()
 
-        val primaryCandidate = listOf("defaultModel", "default_model", "modelName", "model_name", "model")
-            .firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
+        val primaryCandidate = listOf(
+            "defaultModel", "default_model", "modelName", "model_name", "selectedModel",
+            "selected_model", "modelId", "model_id", "model", "chatModel", "chat_model"
+        ).firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
         if (!primaryCandidate.isNullOrBlank()) {
             models.add(primaryCandidate)
         }
@@ -309,12 +381,16 @@ object ApilotInteropCodec {
         val explicitVisionFlag = obj.optBoolean("supportsVision", false) || obj.optBoolean("vision", false)
         if (explicitVisionFlag) visionModels.add(defaultModel)
 
-        val apiKey = listOf("apiKey", "api_key", "token", "accessToken", "key")
-            .firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
+        val apiKey = listOf(
+            "apiKey", "api_key", "secretKey", "secret_key", "token", "accessToken",
+            "access_token", "gatewayToken", "gateway_token", "authToken", "auth_token", "key", "secret"
+        ).firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
             .orEmpty()
 
-        val rawName = listOf("name", "displayName", "title", "label", "providerName")
-            .firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
+        val rawName = listOf(
+            "name", "displayName", "display_name", "profileName", "profile_name",
+            "configName", "config_name", "title", "label", "providerName", "provider_name"
+        ).firstNotNullOfOrNull { key -> obj.optString(key, "").trim().takeIf { it.isNotBlank() } }
             ?: fallbackName.ifBlank { inferFriendlyName(baseUrl) }
 
         val providerType = obj.optString("provider", "")
@@ -927,6 +1003,114 @@ object ApilotAndroidBridge {
     }
 
     /**
+     * Pure-Kotlin parser over flattened key/value extras (including nested Bundles / normalized prefixes),
+     * fully JVM unit-testable for Apilot `PICK_API_CONFIG` & `GRANT_GATEWAY` responses.
+     */
+    fun extractProfilesFromFlatExtras(
+        flatStrings: Map<String, String>,
+        flatStringLists: Map<String, List<String>> = emptyMap(),
+        defaultSourceTag: String = ApiProfile.SOURCE_APILOT_PICK
+    ): Result<List<ApilotTransferProfile>> {
+        // 1. Try ANY string value that looks like JSON object/array
+        for ((_, rawVal) in flatStrings) {
+            val trimmed = rawVal.trim()
+            if ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+                (trimmed.startsWith("[") && trimmed.endsWith("]"))
+            ) {
+                val decoded = ApilotInteropCodec.decodeIncomingJson(trimmed, defaultSourceTag)
+                if (decoded.isSuccess) return decoded
+            }
+        }
+
+        // 2. Normalize all keys (strip package/extra prefixes like `com.example.api_manager.extra.` and underscores)
+        fun normalizeKey(rawKey: String): String {
+            val tail = rawKey.substringAfterLast('.').substringAfterLast(':')
+            return tail.lowercase()
+                .removePrefix("extra_")
+                .removePrefix("extra")
+                .replace("_", "")
+                .replace("-", "")
+        }
+
+        val normalizedEntries = flatStrings.entries
+            .map { (k, v) -> normalizeKey(k) to v.trim() }
+            .filter { it.second.isNotBlank() }
+
+        fun findByExactOrContains(exact: List<String>, contains: List<String>): String? {
+            for (e in exact) {
+                normalizedEntries.firstOrNull { it.first == e }?.let { return it.second }
+            }
+            for (c in contains) {
+                normalizedEntries.firstOrNull { it.first.contains(c) }?.let { return it.second }
+            }
+            return null
+        }
+
+        // URL candidate: prefer explicit url/endpoint/base/host keys, then any value starting with http(s)://
+        val rawUrl = findByExactOrContains(
+            exact = listOf(
+                "gatewayurl", "baseurl", "apiurl", "apibase", "apibaseurl",
+                "endpoint", "apiendpoint", "openaibaseurl", "serverurl", "requesturl", "apihost", "host", "url"
+            ),
+            contains = listOf("baseurl", "apiurl", "gatewayurl", "endpoint", "url", "host")
+        ) ?: normalizedEntries.firstOrNull {
+            val v = it.second.lowercase()
+            v.startsWith("https://") || v.startsWith("http://")
+        }?.second
+
+        val cleanUrl = ApilotInteropCodec.normalizeCandidateBaseUrl(rawUrl)
+        if (cleanUrl.isNotBlank() && OpenAiCompatibleClient.isSafeHttpBaseUrl(cleanUrl)) {
+            val name = findByExactOrContains(
+                exact = listOf("name", "displayname", "profilename", "configname", "providername", "title", "label"),
+                contains = listOf("profilename", "configname", "displayname", "name", "title", "label")
+            )
+            val model = findByExactOrContains(
+                exact = listOf("defaultmodel", "modelname", "selectedmodel", "modelid", "model", "chatmodel"),
+                contains = listOf("defaultmodel", "selectedmodel", "modelname", "modelid", "model")
+            )
+            val key = findByExactOrContains(
+                exact = listOf("apikey", "secretkey", "gatewaytoken", "accesstoken", "authtoken", "token", "key", "secret"),
+                contains = listOf("apikey", "token", "secret", "key")
+            )
+            val provider = findByExactOrContains(
+                exact = listOf("provider", "providertype", "vendor", "protocol"),
+                contains = listOf("provider")
+            )
+
+            val modelsList = LinkedHashSet<String>()
+            flatStringLists.forEach { (k, list) ->
+                if (normalizeKey(k).contains("model")) {
+                    list.forEach { item -> item.trim().takeIf { it.isNotBlank() }?.let { modelsList.add(it) } }
+                }
+            }
+            normalizedEntries.forEach { (nk, v) ->
+                if (nk == "models" || nk == "modellist" || nk == "availablemodels") {
+                    if (v.startsWith("[")) {
+                        modelsList.addAll(OpenAiCompatibleClient.parseModelsListJson(v))
+                    } else {
+                        v.split(",", "\n", ";").map { it.trim() }.filter { it.isNotBlank() }.forEach { modelsList.add(it) }
+                    }
+                }
+            }
+
+            val profile = ApilotInteropCodec.decodeDiscreteFields(
+                name = name,
+                baseUrl = cleanUrl,
+                defaultModel = model,
+                models = modelsList.toList(),
+                apiKey = key,
+                providerType = provider,
+                sourceTag = defaultSourceTag
+            )
+            if (profile != null) {
+                return Result.success(listOf(profile))
+            }
+        }
+
+        return Result.failure(IllegalArgumentException("未能从返回字段中解析出有效的接口地址"))
+    }
+
+    /**
      * Extracts Apilot profiles from any incoming Android Intent (`PICK_API_CONFIG` result,
      * `GRANT_GATEWAY` result, `IMPORT_API_CONFIGS`, `ACTION_VIEW`, or `ACTION_SEND`).
      */
@@ -939,66 +1123,101 @@ object ApilotAndroidBridge {
             return Result.failure(IllegalArgumentException("未收到来自 Apilot 的返回数据"))
         }
 
-        // 1. Check one-time content:// URI (V2 apiProfiles convention: data / EXTRA_STREAM / clipData)
-        val streamUri: Uri? = intent.data
-            ?: getParcelableStreamUri(intent)
-            ?: intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-
-        if (streamUri != null) {
-            val textRes = readBoundedUtf8FromUri(context, streamUri)
-            if (textRes.isSuccess) {
-                val decoded = ApilotInteropCodec.decodeIncomingJson(textRes.getOrThrow(), defaultSourceTag)
-                if (decoded.isSuccess) return decoded
+        val candidateUris = LinkedHashSet<Uri>()
+        intent.data?.let { candidateUris.add(it) }
+        getParcelableStreamUri(intent)?.let { candidateUris.add(it) }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { candidateUris.add(it) }
             }
         }
 
-        // 2. Check inline JSON extras
-        val jsonExtraKeys = listOf("apiProfiles", "api_profiles", "payload", "configJson", "profileJson", "json", Intent.EXTRA_TEXT)
-        for (key in jsonExtraKeys) {
-            val raw = intent.getStringExtra(key)?.trim()
-            if (!raw.isNullOrBlank() && (raw.startsWith("{") || raw.startsWith("["))) {
-                val decoded = ApilotInteropCodec.decodeIncomingJson(raw, defaultSourceTag)
-                if (decoded.isSuccess) return decoded
-            }
-        }
+        // Collect ALL extras recursively (including nested Bundles, Uri extras, String arrays, CharSequences)
+        val flatStrings = LinkedHashMap<String, String>()
+        val flatLists = LinkedHashMap<String, List<String>>()
+        val discoveredKeyNames = LinkedHashSet<String>()
 
-        // 3. Check discrete Intent extras (common in PICK_API_CONFIG & GRANT_GATEWAY)
-        val url = listOf("gatewayUrl", "gateway_url", "baseUrl", "base_url", "endpoint", "url")
-            .firstNotNullOfOrNull { intent.getStringExtra(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
-        if (!url.isNullOrBlank()) {
-            val name = listOf("name", "displayName", "profileName", "providerName")
-                .firstNotNullOfOrNull { intent.getStringExtra(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
-            val model = listOf("defaultModel", "default_model", "model", "modelName")
-                .firstNotNullOfOrNull { intent.getStringExtra(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
-            val key = listOf("apiKey", "api_key", "token", "accessToken", "gatewayToken")
-                .firstNotNullOfOrNull { intent.getStringExtra(it)?.trim()?.takeIf { s -> s.isNotBlank() } }
-            val provider = intent.getStringExtra("provider")
-            val modelsList = mutableListOf<String>()
-            intent.getStringArrayListExtra("models")?.let { modelsList.addAll(it) }
-            intent.getStringArrayExtra("models")?.let { modelsList.addAll(it) }
-            intent.getStringExtra("models")?.let { rawModels ->
-                if (rawModels.trim().startsWith("[")) {
-                    modelsList.addAll(OpenAiCompatibleClient.parseModelsListJson(rawModels))
-                } else {
-                    modelsList.addAll(rawModels.split(",").map { it.trim() }.filter { it.isNotBlank() })
+        fun collectBundle(bundle: android.os.Bundle?, prefix: String = "", depth: Int = 0) {
+            if (bundle == null || depth > 3) return
+            for (k in bundle.keySet()) {
+                val fullKey = if (prefix.isBlank()) k else "$prefix.$k"
+                discoveredKeyNames.add(fullKey)
+                @Suppress("DEPRECATION")
+                val value = runCatching { bundle.get(k) }.getOrNull() ?: continue
+                when (value) {
+                    is Uri -> candidateUris.add(value)
+                    is android.os.Bundle -> collectBundle(value, fullKey, depth + 1)
+                    is String -> {
+                        val t = value.trim()
+                        if (t.startsWith("content://") || t.startsWith("file://")) {
+                            runCatching { Uri.parse(t) }.getOrNull()?.let { candidateUris.add(it) }
+                        }
+                        flatStrings[fullKey] = t
+                    }
+                    is CharSequence -> {
+                        flatStrings[fullKey] = value.toString().trim()
+                    }
+                    is Array<*> -> {
+                        val strs = value.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+                        if (strs.isNotEmpty()) flatLists[fullKey] = strs
+                    }
+                    is ArrayList<*> -> {
+                        val strs = value.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotBlank() } }
+                        if (strs.isNotEmpty()) flatLists[fullKey] = strs
+                    }
                 }
             }
+        }
+        collectBundle(intent.extras)
 
-            val profile = ApilotInteropCodec.decodeDiscreteFields(
-                name = name,
-                baseUrl = url,
-                defaultModel = model,
-                models = modelsList,
-                apiKey = key,
-                providerType = provider,
-                sourceTag = defaultSourceTag
-            )
-            if (profile != null) {
-                return Result.success(listOf(profile))
+        // 1. Check any content:// / file:// URI (from intent.data, EXTRA_STREAM, clipData, or string extra)
+        for (uri in candidateUris) {
+            if (uri.scheme == "content" || uri.scheme == "file") {
+                val textRes = readBoundedUtf8FromUri(context, uri)
+                if (textRes.isSuccess) {
+                    val decoded = ApilotInteropCodec.decodeIncomingJson(textRes.getOrThrow(), defaultSourceTag)
+                    if (decoded.isSuccess) return decoded
+                }
+            } else {
+                // Custom scheme URI carrying query parameters (e.g. apilot://result?baseUrl=...&apiKey=...)
+                val queryMap = LinkedHashMap<String, String>()
+                runCatching {
+                    uri.queryParameterNames.forEach { qk ->
+                        uri.getQueryParameter(qk)?.takeIf { it.isNotBlank() }?.let { queryMap[qk] = it }
+                    }
+                }
+                if (queryMap.isNotEmpty()) {
+                    val fromQuery = extractProfilesFromFlatExtras(queryMap, emptyMap(), defaultSourceTag)
+                    if (fromQuery.isSuccess) return fromQuery
+                }
             }
         }
 
-        return Result.failure(IllegalArgumentException("未能从返回数据中解析出有效的 API 配置（请检查协议版本或使用 JSON 文件互传）"))
+        // 2. Check ClipData text items (some pickers pass JSON in ClipData text)
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                val clipText = clip.getItemAt(i)?.coerceToText(context)?.toString()?.trim()
+                if (!clipText.isNullOrBlank() && (clipText.startsWith("{") || clipText.startsWith("["))) {
+                    val decoded = ApilotInteropCodec.decodeIncomingJson(clipText, defaultSourceTag)
+                    if (decoded.isSuccess) return decoded
+                }
+            }
+        }
+
+        // 3. Universal recursive extra scanner (handles ANY JSON key or discrete field naming convention)
+        val fromExtras = extractProfilesFromFlatExtras(flatStrings, flatLists, defaultSourceTag)
+        if (fromExtras.isSuccess) return fromExtras
+
+        val keyHint = if (discoveredKeyNames.isNotEmpty()) {
+            "（收到字段：${discoveredKeyNames.take(8).joinToString(", ")}）"
+        } else if (intent.data != null) {
+            "（收到 URI scheme=${intent.data?.scheme ?: "unknown"}）"
+        } else {
+            "（未收到任何返回字段）"
+        }
+        return Result.failure(
+            IllegalArgumentException("未能从返回数据中解析出有效的 API 配置$keyHint，请改用 JSON 互传或反馈字段名")
+        )
     }
 
     private fun getParcelableStreamUri(intent: Intent): Uri? =

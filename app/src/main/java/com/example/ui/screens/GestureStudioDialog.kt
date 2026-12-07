@@ -475,9 +475,9 @@ fun GestureStudioDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("方式 1 · 侧边防冲突隐形条（沿边下滑原地补记）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("方式 1 · 侧边防冲突隐形条（沿边下滑/长按补记）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "20dp 透明贴边条已屏蔽系统返回冲突；沿边缘向下轻滑即原地识别，绝不跳画板",
+                                    text = "24dp 透明贴边条已屏蔽系统返回；开启/关闭或调整位置时自动高亮显示 3 秒热区位置",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.textSecondary
                                 )
@@ -587,40 +587,56 @@ fun GestureStudioDialog(
                         HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
                         Spacer(Modifier.height(10.dp))
 
-                        // Mode 2: Hardware Volume Key Trigger
-                        Text("方式 2 · 实体音量键触发（100% 盲操零遮挡 · 最稳定）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                        // Mode 2: Hardware Volume Key Trigger (2x2 clean grid, zero-volume-drift)
+                        Text("方式 2 · 实体音量键触发（零音量条干扰 · 最稳）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = "单按音量键仍正常调音量；游戏/视频内自动暂停监听",
+                            text = "触发补记时自动拦截系统音量调节，绝不乱调音量；单按音量键仍正常调音；抖音商城已默认放行",
                             style = MaterialTheme.typography.labelSmall,
                             color = luma.textSecondary
                         )
                         Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            VolumeKeyTriggerMode.entries.forEach { mode ->
-                                val selected = config.volumeKeyTriggerMode == mode
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(if (selected) luma.fabContainer else luma.subtleFill)
-                                        .clickable {
-                                            onSetEdgeStripConfig(null, null, null, null, null, null, mode, null, null, null)
-                                        }
-                                        .padding(vertical = 8.dp, horizontal = 4.dp)
-                                        .testTag("vol_mode_${mode.name.lowercase()}"),
-                                    contentAlignment = Alignment.Center
+                        val volModes = VolumeKeyTriggerMode.entries.chunked(2)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            volModes.forEach { rowModes ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(
-                                        text = mode.label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) luma.fabContent else luma.textSecondary,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        maxLines = 1
-                                    )
+                                    rowModes.forEach { mode ->
+                                        val selected = config.volumeKeyTriggerMode == mode
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(if (selected) luma.fabContainer else luma.subtleFill)
+                                                .clickable {
+                                                    onSetEdgeStripConfig(null, null, null, null, null, null, mode, null, null, null)
+                                                }
+                                                .padding(vertical = 8.dp, horizontal = 10.dp)
+                                                .testTag("vol_mode_${mode.name.lowercase()}"),
+                                            horizontalAlignment = Alignment.Start
+                                        ) {
+                                            Text(
+                                                text = if (mode == VolumeKeyTriggerMode.LONG_PRESS_DOWN) "${mode.label}（推荐）" else mode.label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (selected) luma.fabContent else luma.textPrimary,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = when (mode) {
+                                                    VolumeKeyTriggerMode.LONG_PRESS_DOWN -> "按住 0.4 秒 · 零音量条"
+                                                    VolumeKeyTriggerMode.DOUBLE_PRESS_DOWN -> "0.32 秒内连按 2 次"
+                                                    VolumeKeyTriggerMode.VOLUME_CHORD -> "同时轻按音量上+下"
+                                                    VolumeKeyTriggerMode.OFF -> "暂不监听音量键"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) luma.fabContent.copy(alpha = 0.8f) else luma.textTertiary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -630,7 +646,13 @@ fun GestureStudioDialog(
                         Spacer(Modifier.height(10.dp))
 
                         // Mode 3: Top-Corner Invisible Hotzone
-                        Text("方式 3 · 顶部角落隐形下拉热区（状态栏下方轻拉）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("方式 3 · 顶部角落隐形热区（下拉或长按 0.26 秒）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = "位于状态栏下方左右角 58×52dp 区域，切换开关时自动亮起金色位置框 3 秒",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -658,6 +680,40 @@ fun GestureStudioDialog(
                                         maxLines = 1
                                     )
                                 }
+                            }
+                        }
+
+                        if (config.edgeStripEnabled || config.cornerHotzoneMode != CornerHotzoneMode.OFF) {
+                            Spacer(Modifier.height(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(luma.champagne.copy(alpha = 0.14f))
+                                    .border(0.8.dp, luma.champagne.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        val ok = com.example.auto.PaymentAccessibilityService.previewHotzonesNow(
+                                            previewEdge = config.edgeStripEnabled,
+                                            previewCorner = config.cornerHotzoneMode != CornerHotzoneMode.OFF
+                                        )
+                                        if (!ok) {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                "请先在上方开启「无障碍跨应用服务」，即可高亮预览热区位置",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    }
+                                    .padding(vertical = 9.dp, horizontal = 12.dp)
+                                    .testTag("preview_hotzone_areas_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "✦ 点击高亮预览热区实际位置（亮起 3 秒）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = luma.champagne,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
 

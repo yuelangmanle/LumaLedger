@@ -858,16 +858,16 @@ fun AiEngineHubDialog(
                                             verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
                                             Text(
-                                                text = "小票低置信度自动走云端视觉",
+                                                text = "智能云端识图增强（高清视觉 + 大模型混合解析）",
                                                 style = MaterialTheme.typography.titleSmall,
                                                 color = luma.textPrimary,
                                                 fontWeight = FontWeight.SemiBold
                                             )
                                             Text(
                                                 text = if (visionProviders.isNotEmpty()) {
-                                                    "离线 2D OCR 识别把握不足（<78%）或未检出金额时，自动交由「${visionProviders.first().name}」精析；关闭则严格 100% 纯离线。"
+                                                    "开启后优先调用「${visionProviders.first().name}」高清识图（配合本地 2D OCR 校准，复杂拼多多/淘宝/小票识别率飙升）；断网自动回退离线 OCR。"
                                                 } else {
-                                                    "开启后，离线 OCR 把握不足时会自动升级至云端视觉模型（当前尚未配置支持识图的云端服务商，可在「云端 API」页添加）。"
+                                                    "开启后若已配置云端视觉模型（推荐 Qwen2.5-VL / GLM-4V-Flash / Doubao-Vision）将直连高清识图；仅配置纯文本大模型（如 DeepSeek）也会自动启用「2D OCR + 云端语义精析」。"
                                                 },
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = luma.textSecondary

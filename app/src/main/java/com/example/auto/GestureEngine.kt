@@ -52,8 +52,8 @@ enum class EdgeSide(val label: String) {
 }
 
 enum class GestureCaptureResultMode(val label: String, val subtitle: String) {
-    CONFIRM_CARD("轻量悬浮确认卡", "识别后在当前页弹出玻璃卡片，1秒核对点入账"),
-    SILENT_WITH_UNDO("极速静默入账 + 撤回通知", "高置信度直接入账并弹可撤回通知，低置信度仍弹确认卡");
+    CONFIRM_CARD("灵动岛悬浮确认胶囊", "识别后在屏幕顶部弹出紧凑灵动胶囊，1秒核对点入账，不挡原页"),
+    SILENT_WITH_UNDO("极速静默入账 + 灵动撤回岛", "高置信度直接入账并弹顶部可撤回胶囊与焦点通知，低置信度仍弹确认");
 
     companion object {
         fun fromKey(raw: String?): GestureCaptureResultMode =
@@ -62,13 +62,14 @@ enum class GestureCaptureResultMode(val label: String, val subtitle: String) {
 }
 
 enum class VolumeKeyTriggerMode(val label: String, val subtitle: String) {
-    OFF("关闭", "不监听实体音量键"),
-    DOUBLE_PRESS_DOWN("双击音量减", "0.38秒内连按两次音量减，原地无感补记当前页"),
-    VOLUME_CHORD("同时按音量上下键", "同时轻按音量上+下键，原地补记（零误触）");
+    LONG_PRESS_DOWN("长按音量减", "按住音量减 0.4 秒原地补记，零音量条干扰、最稳"),
+    DOUBLE_PRESS_DOWN("双击音量减", "0.32 秒内连按两次音量减，拦截触发且不调音量"),
+    VOLUME_CHORD("同时按上下键", "同时轻按音量上+下键原地补记，完全不弹音量条"),
+    OFF("关闭", "不监听实体音量键");
 
     companion object {
         fun fromKey(raw: String?): VolumeKeyTriggerMode =
-            entries.firstOrNull { it.name == raw } ?: DOUBLE_PRESS_DOWN
+            entries.firstOrNull { it.name == raw } ?: LONG_PRESS_DOWN
     }
 }
 
@@ -102,7 +103,7 @@ data class CustomGestureConfig(
     val edgeHeightDp: Int = 148,
     val edgeLongPressCapture: Boolean = true,
     val edgeSwipeDownCapture: Boolean = true,
-    val volumeKeyTriggerMode: VolumeKeyTriggerMode = VolumeKeyTriggerMode.DOUBLE_PRESS_DOWN,
+    val volumeKeyTriggerMode: VolumeKeyTriggerMode = VolumeKeyTriggerMode.LONG_PRESS_DOWN,
     val cornerHotzoneMode: CornerHotzoneMode = CornerHotzoneMode.OFF,
     val qsTileDirectCapture: Boolean = true,
     val captureResultMode: GestureCaptureResultMode = GestureCaptureResultMode.CONFIRM_CARD
@@ -147,22 +148,19 @@ object GestureAppShield {
         ShieldedAppPreset("com.tencent.tmgp.cf", "穿越火线手游", "GAME"),
         ShieldedAppPreset("com.hypergryph.arknights", "明日方舟", "GAME"),
         ShieldedAppPreset("com.tencent.tmgp.cod", "使命召唤手游", "GAME"),
-        // Popular Video & Streaming Apps
-        ShieldedAppPreset("com.ss.android.ugc.aweme", "抖音", "VIDEO"),
-        ShieldedAppPreset("com.smile.gifmaker", "快手", "VIDEO"),
+        // Popular Long-Video & Streaming Apps (Douyin / Xiaohongshu intentionally NOT auto-blocked so 抖音商城 / 小红书买手店 gestures work!)
         ShieldedAppPreset("tv.danmaku.bili", "哔哩哔哩", "VIDEO"),
         ShieldedAppPreset("com.qiyi.video", "爱奇艺", "VIDEO"),
         ShieldedAppPreset("com.tencent.qqlive", "腾讯视频", "VIDEO"),
         ShieldedAppPreset("com.youku.phone", "优酷视频", "VIDEO"),
         ShieldedAppPreset("com.hunantv.imgo.activity", "芒果TV", "VIDEO"),
         ShieldedAppPreset("com.google.android.youtube", "YouTube", "VIDEO"),
-        ShieldedAppPreset("com.netflix.mediaclient", "Netflix", "VIDEO"),
-        ShieldedAppPreset("com.xingin.xhs", "小红书", "VIDEO")
+        ShieldedAppPreset("com.netflix.mediaclient", "Netflix", "VIDEO")
     )
 
     private val SMART_GAME_VIDEO_KEYWORDS = listOf(
         "tmgp", "mihoyo", "game", "pubg", "lolm", "arknights", "genshin",
-        "video", "qqlive", "qiyi", "youku", "bili", "aweme", "gifmaker", "youtube", "netflix", "hunantv"
+        "qqlive", "qiyi", "youku", "bili", "youtube", "netflix", "hunantv"
     )
 
     fun isPackageBlocked(packageName: String?, config: CustomGestureConfig): Boolean {

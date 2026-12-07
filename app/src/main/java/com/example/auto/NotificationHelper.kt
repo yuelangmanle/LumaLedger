@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Bundle
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -16,6 +17,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.data.FinanceCatalog
 import com.example.data.PendingAutoRecordEntity
+import org.json.JSONObject
 import java.util.Locale
 
 object NotificationHelper {
@@ -56,9 +58,10 @@ object NotificationHelper {
         if (!canPostNotifications(context)) return
 
         val notifId = (record.id.toInt() and 0x7FFF) + 4000
-        val sign = if (record.type == "INCOME") "+" else "-"
+        val sign = if (record.type == "INCOME" || record.type == "REFUND") "+" else "-"
         val amountText = "$sign¥${String.format(Locale.US, "%.2f", record.amount)}"
         val catName = FinanceCatalog.findCategory(record.categoryId).name
+        val typeTitle = if (record.type == "REFUND") "监测到退款" else "监测到${record.sourceApp}"
 
         val openPending = buildOpenAppPendingIntent(context, notifId)
 
@@ -86,15 +89,24 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val hyperExtras = buildHyperOsFocusExtras(
+            title = record.merchant.take(12).ifBlank { record.sourceApp },
+            subtitle = "$catName · ${record.accountHint.ifBlank { record.sourceApp }}",
+            amountText = amountText,
+            isPositive = record.type == "INCOME" || record.type == "REFUND",
+            statusBadge = if (record.type == "REFUND") "待确认退款" else "待确认"
+        )
+
         val notification = NotificationCompat.Builder(context, CHANNEL_AUTO_RECORD)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("监测到${record.sourceApp} · $amountText")
+            .setContentTitle("$typeTitle · $amountText")
             .setContentText("${record.merchant} · 推荐分类「$catName」· 账户：${record.accountHint.ifBlank { record.sourceApp }}")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openPending)
             .addAction(0, "一键入账", confirmPending)
             .addAction(0, "忽略", dismissPending)
+            .addExtras(hyperExtras)
             .build()
 
         try {
@@ -117,7 +129,7 @@ object NotificationHelper {
         if (!canPostNotifications(context)) return
 
         val notifId = (txId.toInt() and 0x7FFF) + 9000
-        val sign = if (record.type == "INCOME") "+" else "-"
+        val sign = if (record.type == "INCOME" || record.type == "REFUND") "+" else "-"
         val amountText = "$sign¥${String.format(Locale.US, "%.2f", record.amount)}"
         val catName = FinanceCatalog.findCategory(record.categoryId).name
 
@@ -134,6 +146,14 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val hyperExtras = buildHyperOsFocusExtras(
+            title = record.merchant.take(12).ifBlank { record.sourceApp },
+            subtitle = "已入账 · $catName",
+            amountText = amountText,
+            isPositive = record.type == "INCOME" || record.type == "REFUND",
+            statusBadge = "已记账"
+        )
+
         val notification = NotificationCompat.Builder(context, CHANNEL_AUTO_RECORD)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("已自动记账 · ${record.sourceApp} $amountText")
@@ -143,11 +163,90 @@ object NotificationHelper {
             .setTimeoutAfter(30_000L)
             .setContentIntent(openPending)
             .addAction(0, "误记撤回", undoPending)
+            .addExtras(hyperExtras)
             .build()
 
         try {
             NotificationManagerCompat.from(context).notify(notifId, notification)
         } catch (_: SecurityException) {
+        }
+    }
+
+    /**
+     * Pure-Kotlin Xiaomi HyperOS Focus Notification / Super Island (`miui.focus.param` v2 + `param_island`)
+     * JSON payload builder. Guaranteed compact (< 3072 bytes per HyperOS Focus spec).
+     */
+    fun buildHyperOsFocusParamJson(
+        title: String,
+        subtitle: String,
+        amountText: String,
+        isPositive: Boolean,
+        statusBadge: String
+    ): String {
+        val highlight = if (isPositive) "#22C55E" else "#E5C898"
+        val cleanTitle = title.trim().take(14).ifBlank { "光羽记账" }
+        val cleanSub = subtitle.trim().take(20)
+        val cleanAmt = amountText.trim().take(14)
+
+        val paramIsland = JSONObject().apply {
+            put("islandProperty", 1)
+            put("islandTimeout", 8)
+            put("highlightColor", highlight)
+            put("bigIslandArea", JSONObject().apply {
+                put("imageTextInfoLeft", JSONObject().apply {
+                    put("type", 1)
+                    put("textInfo", JSONObject().apply {
+                        put("title", cleanTitle)
+                        put("content", cleanSub)
+                    })
+                })
+                put("imageTextInfoRight", JSONObject().apply {
+                    put("type", 2)
+                    put("textInfo", JSONObject().apply {
+                        put("title", cleanAmt)
+                        put("content", statusBadge.take(8))
+                        put("showHighlightColor", true)
+                    })
+                })
+            })
+            put("smallIslandArea", JSONObject().apply {
+                put("combinePicInfo", JSONObject().apply {
+                    put("title", cleanAmt)
+                })
+            })
+        }
+
+        val paramV2 = JSONObject().apply {
+            put("business", "lumaledger_auto_book")
+            put("ticker", "光羽 $cleanAmt · $cleanTitle")
+            put("enableFloat", true)
+            put("updatable", true)
+            put("timeout", 2)
+            put("baseInfo", JSONObject().apply {
+                put("type", 2)
+                put("title", "$cleanTitle $cleanAmt")
+                put("content", cleanSub)
+                put("colorTitle", highlight)
+            })
+            put("param_island", paramIsland)
+        }
+
+        return JSONObject().apply {
+            put("param_v2", paramV2)
+        }.toString()
+    }
+
+    private fun buildHyperOsFocusExtras(
+        title: String,
+        subtitle: String,
+        amountText: String,
+        isPositive: Boolean,
+        statusBadge: String
+    ): Bundle = Bundle().apply {
+        val focusJson = buildHyperOsFocusParamJson(title, subtitle, amountText, isPositive, statusBadge)
+        if (focusJson.toByteArray(Charsets.UTF_8).size < 3072) {
+            putString("miui.focus.param", focusJson)
+            putString("miui.focus.ticker", "光羽 $amountText · ${title.take(10)}")
         }
     }
 

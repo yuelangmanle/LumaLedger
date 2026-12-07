@@ -50,6 +50,19 @@ fun ChangelogDialog(
     val luma = LocalLumaColors.current
     val releases = listOf(
         ReleaseNoteEntry(
+            version = "v2.8.1",
+            buildLabel = "Build 11 · 灵动岛胶囊、零音量条干扰、热区位置可视化与高清云端识图升级版",
+            date = "2026-12",
+            headline = "彻底修复下拉磁贴跳回应用、悬浮确认卡不弹出、音量键触发弹出音量条、热区位置不可见、Apilot 选定方案后解析失败，以及小票/截图识图模糊与准确率问题，并全新升级顶部灵动岛交互与小米澎湃超级岛焦点通知适配",
+            highlights = listOf(
+                "下拉控制中心零跳转原地补记：点击「光羽补记当前页」磁贴不再拉起任何 Activity，直接通过无障碍自动收起通知栏并原地识别当前页面。",
+                "顶部「灵动岛」液态玻璃胶囊 + 小米澎湃超级岛焦点通知：全新重绘顶部灵动确认胶囊（丝滑弹簧展开、上滑忽略、点按切分类、退款关联徽标、4.8 秒已入账一键撤回岛与识图中呼吸胶囊），同时全面适配小米 HyperOS `miui.focus.param` 超级岛焦点通知协议；被动支付页捕获同步遵循悬浮确认岛设置。",
+                "实体音量键零音量条干扰 + 热区位置 3 秒金色高亮预览：新增「长按音量减 0.4 秒（推荐）」并在长按/双击/上下同按触发时全程拦截系统音量调节，彻底告别误调音量与音量条；实时刷新前台包名并默认放行抖音商城；侧边与顶角热区支持开/关或调整位置时自动亮起 3 秒带文字标注的香槟金位置框，也可随时一键预览。",
+                "Apilot 返回配置全字段动态兼容解析：递归扫描所有返回 Extra、嵌套 Bundle、Content URI、自定义 Scheme 参数与任意嵌套 JSON 包装（如 data/result/selectedConfig/api_url/com.example.api_manager.extra.*），彻底解决选定方案后报「未能从返回数据中解析出有效 API 配置」的问题。",
+                "截图与小票识别三阶高清重构：修复云端传图被压糊至 768px 的瓶颈，升级至 1280×2560 高清 detail=high 传图；开启「智能云端识图增强」后支持「高清视觉大模型（Qwen2.5-VL / GLM-4V / Doubao-Vision）」直连与「本地 2D OCR + 纯文本云端大模型（DeepSeek / Qwen-Plus / Kimi）」混合精析，跨应用截屏补记同步支持云端增强。"
+            )
+        ),
+        ReleaseNoteEntry(
             version = "v2.8.0",
             buildLabel = "Build 10 · 深度自动化校准、四模式原位补记与电商退款 OCR 重构版",
             date = "2026-12",

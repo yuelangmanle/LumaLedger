@@ -273,6 +273,7 @@ class OpenAiCompatibleClient {
                         put("type", "image_url")
                         put("image_url", JSONObject().apply {
                             put("url", "data:image/jpeg;base64,$b64")
+                            put("detail", "high")
                         })
                     })
                 })
@@ -283,7 +284,7 @@ class OpenAiCompatibleClient {
         val bodyJson = JSONObject().apply {
             put("model", modelName)
             put("temperature", 0.0)
-            put("max_tokens", 1024)
+            put("max_tokens", 1536)
             put("messages", JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -313,9 +314,13 @@ class OpenAiCompatibleClient {
     }
 
     private fun encodeBitmap(bitmap: Bitmap): String {
-        val maxDim = 768
-        val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
-        val resized = if (scale < 1f) {
+        // Preserve crisp Chinese text on tall mobile screenshots (e.g. 1080x2400) while bounding huge camera photos
+        val maxW = 1280f
+        val maxH = 2560f
+        val scaleW = maxW / bitmap.width.coerceAtLeast(1)
+        val scaleH = maxH / bitmap.height.coerceAtLeast(1)
+        val scale = minOf(1f, scaleW, scaleH)
+        val resized = if (scale < 0.99f) {
             Bitmap.createScaledBitmap(
                 bitmap,
                 (bitmap.width * scale).toInt().coerceAtLeast(1),
@@ -325,7 +330,7 @@ class OpenAiCompatibleClient {
         } else bitmap
         val out = ByteArrayOutputStream()
         try {
-            resized.compress(Bitmap.CompressFormat.JPEG, 78, out)
+            resized.compress(Bitmap.CompressFormat.JPEG, 86, out)
         } finally {
             if (resized !== bitmap) runCatching { resized.recycle() }
         }

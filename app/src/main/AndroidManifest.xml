@@ -215,7 +215,9 @@
             android:name=".auto.GestureOverlayActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:launchMode="singleTop"
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:taskAffinity="com.aistudio.lumaledger.overlay"
             android:theme="@style/Theme.LumaTranslucentOverlay" />
 
         <!-- Android Quick Settings Tile ("光羽手势记账") for cross-app gesture summoning -->

@@ -35,8 +35,16 @@ class LumaQuickTileService : TileService() {
     override fun onClick() {
         super.onClick()
         val directReady = isDirectCaptureConfiguredAndReady()
+        if (directReady && PaymentAccessibilityService.collapseShadeAndCaptureInPlace()) {
+            // Stay 100% on the underlying app — NEVER start any Activity that could pull LumaLedger forward!
+            return
+        }
         val intent = Intent(this, GestureOverlayActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION
+            )
             if (directReady) {
                 putExtra(GestureOverlayActivity.EXTRA_DIRECT_CAPTURE_ONLY, true)
             }

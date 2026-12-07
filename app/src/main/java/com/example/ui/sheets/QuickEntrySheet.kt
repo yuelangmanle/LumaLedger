@@ -973,9 +973,9 @@ fun QuickEntrySheet(
                     ) {
                         Text(
                             text = if (state.prefs.receiptCloudVisionFallbackEnabled) {
-                                "低置信度自动走云端视觉：已开启（离线识图把握不足自动补救）"
+                                "智能云端识图增强：已开启（优先高清视觉/大模型，无网自动离线）"
                             } else {
-                                "低置信度自动走云端视觉：已关闭（100% 纯离线识别）"
+                                "智能云端识图增强：已关闭（100% 纯离线 2D OCR）"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (state.prefs.receiptCloudVisionFallbackEnabled) luma.incomeGreen else luma.textSecondary,
@@ -985,7 +985,7 @@ fun QuickEntrySheet(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (state.prefs.receiptCloudVisionFallbackEnabled) "切换关闭" else "开启兜底",
+                            text = if (state.prefs.receiptCloudVisionFallbackEnabled) "切换离线" else "开启增强",
                             style = MaterialTheme.typography.labelSmall,
                             color = luma.champagne,
                             fontWeight = FontWeight.SemiBold
