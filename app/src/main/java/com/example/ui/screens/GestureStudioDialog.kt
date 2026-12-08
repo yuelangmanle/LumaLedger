@@ -390,9 +390,10 @@ fun GestureStudioDialog(
     var keepAlivePrefEnabled by remember(context, resumeTick) {
         mutableStateOf(com.example.auto.LumaKeepAliveService.isPreferenceEnabled(context))
     }
-    var showAdvancedGestures by remember { mutableStateOf(false) }
+    val islandCapability = remember(context, resumeTick) {
+        NotificationHelper.detectHyperOsIslandCapability(context)
+    }
     var customBlockInput by remember { mutableStateOf("") }
-    var pickingActionForTrigger by remember { mutableStateOf<GestureTrigger?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -415,9 +416,9 @@ fun GestureStudioDialog(
             ) {
                 item {
                     LumaModalHeader(
-                        eyebrow = "SUPER ISLAND & GESTURES",
-                        title = "超级岛、保活与跨应用补记",
-                        subtitle = "统一光羽超级岛 · 3 种常用原地补记 · 无障碍防掉线保活",
+                        eyebrow = "SUPER ISLAND & CAPTURE",
+                        title = "小米超级岛、保活与跨应用补记",
+                        subtitle = "澎湃 OS 3/4 超级岛原生接入 · 3 种常用原地补记 · 无障碍防掉线",
                         onDismiss = onDismiss
                     )
                 }
@@ -733,7 +734,7 @@ fun GestureStudioDialog(
                             }
                         }
 
-                        if (config.edgeStripEnabled || config.cornerHotzoneMode != CornerHotzoneMode.OFF) {
+                        if (config.edgeStripEnabled) {
                             Spacer(Modifier.height(10.dp))
                             Box(
                                 modifier = Modifier
@@ -744,7 +745,7 @@ fun GestureStudioDialog(
                                     .clickable {
                                         val ok = com.example.auto.PaymentAccessibilityService.previewHotzonesNow(
                                             previewEdge = config.edgeStripEnabled,
-                                            previewCorner = config.cornerHotzoneMode != CornerHotzoneMode.OFF
+                                            previewCorner = false
                                         )
                                         if (!ok) {
                                             android.widget.Toast.makeText(
@@ -759,7 +760,7 @@ fun GestureStudioDialog(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "✦ 点击高亮预览热区实际位置（亮起 3 秒）",
+                                    text = "✦ 点击高亮预览侧边热区实际位置（亮起 3 秒）",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = luma.champagne,
                                     fontWeight = FontWeight.SemiBold
@@ -856,7 +857,7 @@ fun GestureStudioDialog(
                         HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
                         Spacer(Modifier.height(10.dp))
 
-                        // Unified Luma Super Island Card (No competing system focus notifications!)
+                        // Real Xiaomi HyperOS 3/4 Super Island & Android 16 System Live Updates Card
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -872,7 +873,7 @@ fun GestureStudioDialog(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "光羽统一超级岛（全场景自适应）",
+                                    text = "小米澎湃超级岛 & Android 16 实况胶囊",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = luma.textPrimary,
                                     fontWeight = FontWeight.SemiBold,
@@ -885,28 +886,31 @@ fun GestureStudioDialog(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(luma.champagne.copy(alpha = 0.16f))
+                                        .background(
+                                            if (islandCapability.canRenderSuperIsland) luma.incomeGreen.copy(alpha = 0.16f)
+                                            else luma.champagne.copy(alpha = 0.16f)
+                                        )
                                         .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
                                     Text(
-                                        text = if (accessibilityEnabled || isA11yBound) "超级岛已就绪" else "需开启无障碍",
+                                        text = islandCapability.badgeLabel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (accessibilityEnabled || isA11yBound) luma.incomeGreen else luma.champagne,
+                                        color = if (islandCapability.canRenderSuperIsland) luma.incomeGreen else luma.champagne,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1
                                     )
                                 }
                             }
                             Text(
-                                text = "已移除割裂的原生焦点/实况重复弹窗，所有记账确认（支持岛内一键换分类、换账户）、微信/支付宝通知秒记、跨端商品校准、退款原单冲抵与月度预算预警均统一由顶部光羽超级岛灵动呈现。",
+                                text = islandCapability.statusSummary + " 已彻底移除重复的悬浮假岛，仅保留系统原生超级岛 / 实况胶囊通道，杜绝弹窗重叠。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = luma.textSecondary
                             )
                             val demoScenarios = listOf(
-                                0 to "记账确认岛",
+                                0 to "自动记账成功岛",
                                 1 to "跨端校准联动",
-                                2 to "退款冲抵岛",
-                                3 to "预算预警岛"
+                                2 to "退款冲抵原单",
+                                3 to "预算 86% 预警岛"
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -925,7 +929,13 @@ fun GestureStudioDialog(
                                                     if (!ok) {
                                                         android.widget.Toast.makeText(
                                                             context,
-                                                            "请先开启「光羽无障碍服务」，即可实时预览「$label」超级岛效果",
+                                                            "请先允许光羽发送通知并开启「焦点通知 / 超级岛」权限",
+                                                            android.widget.Toast.LENGTH_SHORT
+                                                        ).show()
+                                                    } else {
+                                                        android.widget.Toast.makeText(
+                                                            context,
+                                                            "已向系统超级岛推送「$label」实况胶囊",
                                                             android.widget.Toast.LENGTH_SHORT
                                                         ).show()
                                                     }
@@ -949,154 +959,7 @@ fun GestureStudioDialog(
                     }
                 }
 
-                // 1. Collapsible Advanced Gestures (Top-Corner Hotzone + Optional 6-Letter Stroke Pad)
-                item {
-                    LumaGlassCard {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showAdvancedGestures = !showAdvancedGestures },
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = "进阶手势（按需展开：App 内双指 & 一笔画画板）",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = luma.textPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "日常跨应用补记用上方 3 种方式即可；如偏好 App 内双指下滑、顶部角落热区或 Z/V/O/C/M/S 一笔画快捷操作，可点此展开配置。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = luma.textSecondary
-                                )
-                            }
-                            Text(
-                                text = if (showAdvancedGestures) "收起 ▴" else "展开 ▾",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = luma.champagne,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-
-                        if (showAdvancedGestures) {
-                            Spacer(Modifier.height(12.dp))
-                            HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
-                            Spacer(Modifier.height(10.dp))
-
-                            // Optional Top-Corner Hotzone
-                            Text("顶部角落隐形热区（可选）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
-                            Spacer(Modifier.height(6.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                CornerHotzoneMode.entries.forEach { mode ->
-                                    val selected = config.cornerHotzoneMode == mode
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (selected) luma.fabContainer else luma.subtleFill)
-                                            .clickable {
-                                                onSetEdgeStripConfig(null, null, null, null, null, null, null, mode, null, null)
-                                            }
-                                            .padding(vertical = 8.dp, horizontal = 4.dp)
-                                            .testTag("corner_mode_${mode.name.lowercase()}"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = mode.label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (selected) luma.fabContent else luma.textSecondary,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(Modifier.height(12.dp))
-                            HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
-                            Spacer(Modifier.height(10.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text("光羽 App 内双指下滑 & 一笔画画板", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
-                                    Text("关闭后彻底不拦截 App 内双指操作", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
-                                }
-                                Switch(
-                                    checked = config.screenGesturesEnabled,
-                                    onCheckedChange = onSetScreenGesturesEnabled,
-                                    modifier = Modifier.testTag("switch_screen_gestures_enabled")
-                                )
-                            }
-                            if (config.screenGesturesEnabled) {
-                                Spacer(Modifier.height(10.dp))
-                                LumaFrostedButton(
-                                    text = "打开一笔画手势画板（Z / V / O / C / M / S）",
-                                    icon = LumaIcons.Draw,
-                                    onClick = {
-                                        onDismiss()
-                                        onOpenStrokePad()
-                                    },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("open_stroke_pad_from_studio")
-                                )
-                                Spacer(Modifier.height(12.dp))
-                                Text("手势动作自由映射", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                                Spacer(Modifier.height(8.dp))
-                                GestureTrigger.entries.forEachIndexed { idx, trigger ->
-                                    if (idx > 0) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(vertical = 6.dp),
-                                            thickness = 0.5.dp,
-                                            color = luma.hairline
-                                        )
-                                    }
-                                    val currentAction = config.actionFor(trigger)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable { pickingActionForTrigger = trigger }
-                                            .padding(vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Text(
-                                                text = trigger.glyph,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = if (trigger.isStroke) luma.champagne else luma.sapphire,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(trigger.title, style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary)
-                                        }
-                                        Text(
-                                            text = "${currentAction.shortLabel} ▾",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (currentAction == GestureAction.NONE) luma.textTertiary else luma.champagne,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 2. Global Cross-App Triggering & Smart Game/Video Shield Card
+                // 1. Global Cross-App Triggering & Smart Game/Video Shield Card
                 item {
                     LumaGlassCard {
                         Row(
@@ -1108,7 +971,7 @@ fun GestureStudioDialog(
                                 Text("手机全场景唤起 & 智能防打扰屏蔽", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
                                 Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = "下拉系统控制中心添加「光羽手势记账」快捷磁贴，或在桌面添加「光羽小组件」，即可在微信、淘宝、浏览器等任意 App 上方一键悬浮画出 Z/V/O/C/M/S。",
+                                    text = "通过侧边隐形热区、实体音量键、下拉控制中心「光羽补记当前页」磁贴或桌面小组件，在微信、淘宝、美团等任意 App 原地补记；进入游戏或全屏视频自动暂停防误触。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.textSecondary
                                 )
@@ -1221,29 +1084,6 @@ fun GestureStudioDialog(
                         }
                     }
                 }
-            }
-
-            pickingActionForTrigger?.let { trigger ->
-                val currentAction = config.actionFor(trigger)
-                LumaGlassOptionPickerDialog(
-                    title = "为「${trigger.title}」绑定动作",
-                    eyebrow = "GESTURE ACTION",
-                    subtitle = trigger.subtitle,
-                    options = GestureAction.entries.map { action ->
-                        LumaPickerOption(
-                            value = action,
-                            title = action.label,
-                            subtitle = action.shortLabel,
-                            dotColor = if (action == GestureAction.NONE) luma.textTertiary else luma.champagne
-                        )
-                    },
-                    selectedValue = currentAction,
-                    onSelect = { selectedAction ->
-                        onSetBinding(trigger, selectedAction)
-                        pickingActionForTrigger = null
-                    },
-                    onDismiss = { pickingActionForTrigger = null }
-                )
             }
         }
     }

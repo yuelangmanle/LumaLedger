@@ -2,6 +2,39 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [3.1.0] - Build 14 (2026-12)
+
+### Real Xiaomi HyperOS 3/4 Super Island & Android 16 System Live Updates
+- **Native System Super Island Restored (Zero Competing Overlays)**: Removed the duplicate floating fake overlay on auto-booked notifications and restored the genuine Xiaomi HyperOS 3/4 Super Island (`miui.focus.param` with `param_v2` + `param_island`, `miui.focus.pics`, `miui.focus.actions`, `progressInfo`, `timeout`) paired with Android 16 Live Updates (`android.requestPromotedOngoing`, `android.shortCriticalText`).
+- **4 Live Super Island Scenarios & Instant Preview**: Supports auto-booked confirmation with 1-tap Undo, real-time scanning/parsing progress capsule, cross-app e-commerce calibration, refund offset, and monthly budget progress warning (e.g., 86% amber progress island), all testable directly from「小米超级岛、保活与跨应用补记」.
+
+### Cloud Multi-Model Failover & Round-Robin Pool
+- **Multi-Model Scheduling Pool (`CloudModelPoolConfig` & `CloudModelPoolScheduler`)**: Configure an ordered pool of cloud models across providers (e.g., SenseNova, DeepSeek, Zhipu GLM, Gemini) with two scheduling modes: **故障顺延 (Failover)** — automatically falls through to the next healthy model on 429/timeout/network failure; **轮番调用 (Round-Robin)** — rotates the primary model across consecutive requests to balance rate limits while still failing over on errors.
+- **Vision-Aware Ordering**: Receipt/screenshot parsing automatically prioritizes vision-capable models in the pool before falling back to OCR + text models.
+
+### Searchable Provider-Grouped Quick Model Picker & Advisor Display Fix
+- **One-Tap Searchable Grouped Picker (`ModelRoutePickerDialog`)**: Replaced cramped horizontal chip scrolling in Quick Entry (一句话 / 一段话整理), AI Advisor, and AI Engine Hub with a compact active-engine trigger bar opening a full-screen searchable, provider-grouped model picker with `识图` vision badges and one-tap Cloud Pool selection.
+- **Private Financial Advisor Active Model Display Fix**: Fixed `FinanceDashboardState.activeProfileFor` and `AiAdvisorScreen` so switching to any cloud model (e.g. `商汤日日新 · sensenova-6.8-flash-lite`) or Multi-Model Pool accurately renders the real active engine in both the top eyebrow and hero pill instead of falling back to "内置 Gemini".
+
+### UI Hierarchy Polish, Advanced Gesture Cleanup & Spring Motion
+- **Home Screen Ledger Switcher Fix**: Removed the competing `Spacer(Modifier.weight(1f))` beside the ledger pill so ledger names like `日常账本 ▾` always display in full without collapsing to `• ... ▾`.
+- **Advanced Gestures Removed**: Completely removed the unused "进阶手势" (2-finger swipe, 6-letter stroke pad, top-corner hotzone, and top-right stroke pad button) for a cleaner, calmer interface.
+- **Elevated Level 1–4 Motion & Tactile Craft**: Added smooth iOS spring entrance & `animateContentSize` physics across all Level-2/3/4 dialogs and bottom sheets (`LumaGlassDialog`, `LumaBottomSheet`), directional spring `AnimatedContent` tab transitions inside `QuickEntrySheet`, and tactile press scales across option pickers.
+
+## [3.0.0] - Build 13 (2026-12)
+
+### Built-in PP-OCRv5 Mobile Offline Engine, Optional PP-OCRv4 & Tuning Workbench
+- **Bundled PP-OCRv5 Mobile (`PaddleOcrEngine.kt`)**: Integrated RapidOCR / PaddleOCR v5 Mobile ONNX models directly into the APK assets with full 2D bounding-box spatial parsing, alongside optional on-demand PP-OCRv4 download & engine switching.
+- **Offline OCR Tuning Panel & Benchmark**: Added live tuning controls (detection threshold, unclip ratio, max side length, enhancement pipeline) and real-time benchmark comparison right inside AI Engine Hub.
+- **SenseNova 429 Hardening & Keep-Alive Guardian**: Added SenseNova rate-limit resilience, `LumaKeepAliveService` foreground accessibility anti-kill guardian, quick local-text engine organize button, and account/tag recognition during natural-language parsing.
+- **CI/CD Stability**: Fixed GitHub Actions release build packaging and Node 24 runner compatibility.
+
+## [2.9.0] - Build 12 (2026-12)
+- Fixed hardware volume key event filtering (`canRequestFilterKeyEvents`) with zero system volume bar interference, upgraded side hotzone sensitivity, enhanced multi-platform LLM parameter tuning for SenseNova / DeepSeek / Zhipu BigModel, and added ON_RESUME live permission refresh.
+
+## [2.6.0 - 2.8.1] - Builds 8–11 (2026-12)
+- Introduced 0ms Aho-Corasick local rule engine & visual Rule Studio, 2D spatial offline OCR, cross-app e-commerce checkout calibration & bank card tail binding, refund original-order linking, Apilot runtime intent discovery, and edge-to-edge inset fixes across all screens.
+
 ## [2.2.0] - Build 4 (2026-12)
 
 ### Apple iOS 26 Liquid Glass Navigation & Interactive Polish

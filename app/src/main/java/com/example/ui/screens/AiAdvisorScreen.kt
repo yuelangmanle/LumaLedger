@@ -54,15 +54,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import com.example.ai.AiScenario
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaScreenHeader
+import com.example.ui.components.ModelRoutePickerDialog
 import com.example.ui.components.lumaFrostedGlass
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.components.lumaTactilePress
+import com.example.ui.components.resolveRouteDisplayInfo
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.AiUiState
 import com.example.viewmodel.FinanceDashboardState
@@ -74,12 +77,17 @@ fun AiAdvisorScreen(
     onSendPrompt: (String) -> Unit,
     onClearChat: () -> Unit,
     onOpenApiHub: () -> Unit,
-    onOpenBatchOrganizer: () -> Unit
+    onOpenBatchOrganizer: () -> Unit,
+    onSelectAdvisorRoute: (String) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     var inputText by remember { mutableStateOf("") }
+    var modelPickerOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
-    val activeProfile = state.activeProfileFor(AiScenario.ADVISOR)
+    val advisorRouteId = state.prefs.routing.profileIdFor(AiScenario.ADVISOR)
+    val routeDisplay = remember(advisorRouteId, state.prefs) {
+        resolveRouteDisplayInfo(advisorRouteId, state.prefs)
+    }
 
     LaunchedEffect(aiState.messages.size) {
         if (aiState.messages.isNotEmpty()) {
@@ -129,7 +137,7 @@ fun AiAdvisorScreen(
         ) {
             item {
                 LumaScreenHeader(
-                    eyebrow = "PRIVATE ADVISOR · ${activeProfile.name}",
+                    eyebrow = "PRIVATE ADVISOR · ${routeDisplay.fullLabel}",
                     title = "私人财务顾问",
                     trailing = {
                         if (aiState.messages.isNotEmpty()) {
@@ -158,22 +166,42 @@ fun AiAdvisorScreen(
                         Row(
                             modifier = Modifier
                                 .testTag("advisor_route_pill")
+                                .lumaTactilePress(pressedScale = 0.96f, onClick = { modelPickerOpen = true })
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(Color.White.copy(alpha = 0.10f))
-                                .border(0.6.dp, Color(0x44D4B98C), RoundedCornerShape(14.dp))
-                                .clickable { onOpenApiHub() }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                                .background(Color.White.copy(alpha = 0.11f))
+                                .border(0.7.dp, Color(0x55D4B98C), RoundedCornerShape(14.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(LumaIcons.Tune, contentDescription = null, tint = Color(0xFFD4B98C), modifier = Modifier.size(14.dp))
                             Text(
-                                text = "引擎：${activeProfile.name}",
+                                text = "引擎：${routeDisplay.fullLabel}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFF4F2EC),
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 220.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "快速切换顾问模型",
+                                tint = Color(0xFFD4B98C),
+                                modifier = Modifier.size(15.dp)
                             )
                         }
+                        Text(
+                            text = "配置",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFD4B98C),
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White.copy(alpha = 0.08f))
+                                .clickable { onOpenApiHub() }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
                     }
 
                     Spacer(Modifier.height(16.dp))
@@ -368,6 +396,22 @@ fun AiAdvisorScreen(
                 )
             }
         }
+    }
+
+    if (modelPickerOpen) {
+        ModelRoutePickerDialog(
+            title = "切换私人财务顾问模型",
+            eyebrow = "ADVISOR ENGINE",
+            prefs = state.prefs,
+            selectedRouteId = advisorRouteId,
+            scenario = AiScenario.ADVISOR,
+            cloudOnly = false,
+            onSelectRoute = { routeId ->
+                onSelectAdvisorRoute(routeId)
+                modelPickerOpen = false
+            },
+            onDismiss = { modelPickerOpen = false }
+        )
     }
 }
 

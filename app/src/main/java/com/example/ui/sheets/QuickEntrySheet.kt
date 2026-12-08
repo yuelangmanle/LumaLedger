@@ -4,6 +4,16 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -78,6 +88,7 @@ import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
+import com.example.ui.components.QuickModelTriggerBar
 import com.example.ui.components.epochMillisToDayKey
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.components.lumaTactilePress
@@ -284,7 +295,30 @@ fun QuickEntrySheet(
                 )
             }
 
-            when (QuickEntryTab.entries[activeTabIdx]) {
+            AnimatedContent(
+                targetState = QuickEntryTab.entries[activeTabIdx],
+                transitionSpec = {
+                    val forward = targetState.ordinal >= initialState.ordinal
+                    val dir = if (forward) 1 else -1
+                    (fadeIn(animationSpec = tween(190)) + slideInHorizontally(
+                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                        initialOffsetX = { dir * (it / 7) }
+                    )) togetherWith (fadeOut(animationSpec = tween(140)) + slideOutHorizontally(
+                        animationSpec = tween(160),
+                        targetOffsetX = { -dir * (it / 9) }
+                    ))
+                },
+                label = "quick_entry_tab_content"
+            ) { currentEntryTab ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                when (currentEntryTab) {
                 // ============ 1. MANUAL ENTRY WITH EXPANDED/CUSTOM CATEGORIES, TAGS & CALCULATOR ============
                 QuickEntryTab.MANUAL -> {
                     LumaSegmentedControl(
@@ -850,8 +884,8 @@ fun QuickEntrySheet(
                 // ============ 2. ONE-SENTENCE & MULTI-RECEIPT PHOTO PARSER ============
                 QuickEntryTab.AI_SINGLE -> {
                     val activeScenario = if (pickedPhotoUris.isNotEmpty()) AiScenario.RECEIPT_OCR else AiScenario.BATCH_PARSE
-                    QuickModelSwitcherBar(
-                        state = state,
+                    QuickModelTriggerBar(
+                        prefs = state.prefs,
                         scenario = activeScenario,
                         onSelectRoute = { routeId -> onSetScenarioRoute(activeScenario, routeId) }
                     )
@@ -1104,8 +1138,8 @@ fun QuickEntrySheet(
 
                 // ============ 3. BATCH NATURAL LANGUAGE ORGANIZER ============
                 QuickEntryTab.AI_BATCH -> {
-                    QuickModelSwitcherBar(
-                        state = state,
+                    QuickModelTriggerBar(
+                        prefs = state.prefs,
                         scenario = AiScenario.BATCH_PARSE,
                         onSelectRoute = { routeId -> onSetScenarioRoute(AiScenario.BATCH_PARSE, routeId) },
                         trailingLabel = "填入示例",
@@ -1187,6 +1221,8 @@ fun QuickEntrySheet(
                     )
                 }
             }
+                }
+            }
 
             Spacer(Modifier.height(28.dp))
         }
@@ -1247,133 +1283,7 @@ fun QuickEntrySheet(
     }
 }
 
-private data class QuickEngineChoice(
-    val routeId: String,
-    val label: String,
-    val badge: String = ""
-)
-
-@Composable
-private fun QuickModelSwitcherBar(
-    state: FinanceDashboardState,
-    scenario: AiScenario,
-    onSelectRoute: (String) -> Unit,
-    trailingLabel: String? = null,
-    onTrailingClick: (() -> Unit)? = null
-) {
-    val luma = LocalLumaColors.current
-    val currentRouteId = state.prefs.routing.profileIdFor(scenario)
-    val choices = remember(state.prefs.apiProfiles, state.prefs.localModelName, scenario) {
-        buildList {
-            if (scenario == AiScenario.RECEIPT_OCR) {
-                add(QuickEngineChoice(ApiProfile.MLKIT_OFFLINE_OCR_ID, "离线 2D OCR", "极速"))
-            }
-            state.prefs.apiProfiles
-                .filter { !it.isBuiltIn && it.engineType == AiEngineType.CUSTOM_CLOUD_API }
-                .forEach { provider ->
-                    val candidateModels = if (scenario == AiScenario.RECEIPT_OCR) {
-                        val vision = provider.effectiveModels.filter { provider.modelSupportsVision(it) }
-                        vision.ifEmpty { provider.effectiveModels.take(2) }
-                    } else {
-                        provider.effectiveModels
-                    }
-                    candidateModels.forEach { modelId ->
-                        val shortModel = modelId.removePrefix("sensenova-").take(18)
-                        add(
-                            QuickEngineChoice(
-                                routeId = ApiProfile.cloudModelRouteId(provider.id, modelId),
-                                label = shortModel,
-                                badge = provider.name.take(4)
-                            )
-                        )
-                    }
-                }
-            if (state.prefs.localModelName.isNotBlank()) {
-                add(QuickEngineChoice(ApiProfile.LOCAL_LLM_ID, "端侧模型", "离线"))
-            } else if (scenario == AiScenario.BATCH_PARSE) {
-                add(QuickEngineChoice(ApiProfile.LOCAL_LLM_ID, "本地规则", "0ms"))
-            }
-        }
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (scenario == AiScenario.RECEIPT_OCR) {
-                    "当前识图引擎：${state.activeRouteLabel(scenario)}"
-                } else {
-                    "AI 模型快切：${state.activeRouteLabel(scenario)}"
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = luma.sapphire,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            if (!trailingLabel.isNullOrBlank() && onTrailingClick != null) {
-                Text(
-                    text = trailingLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.champagne,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(luma.champagne.copy(alpha = 0.12f))
-                        .clickable { onTrailingClick() }
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
-        if (choices.isNotEmpty()) {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.testTag("quick_model_switcher_row")
-            ) {
-                items(choices, key = { it.routeId }) { item ->
-                    val isSelected = currentRouteId == item.routeId ||
-                        (item.routeId.startsWith("cloud_model::") &&
-                            currentRouteId == item.routeId.substringAfter("cloud_model::").substringBefore("::"))
-                    Row(
-                        modifier = Modifier
-                            .lumaTactilePress(onClick = { onSelectRoute(item.routeId) })
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isSelected) luma.fabContainer else luma.glassSurface)
-                            .border(
-                                0.7.dp,
-                                if (isSelected) Color.Transparent else luma.glassBorderSubtle,
-                                RoundedCornerShape(10.dp)
-                            )
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (item.badge.isNotBlank()) {
-                            Text(
-                                text = item.badge,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isSelected) luma.champagne else luma.textTertiary,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
-                        Text(
-                            text = item.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isSelected) luma.fabContent else luma.textPrimary,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
+    // QuickModelSwitcherBar replaced by reusable searchable QuickModelTriggerBar in ModelRoutePickerDialog.kt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable

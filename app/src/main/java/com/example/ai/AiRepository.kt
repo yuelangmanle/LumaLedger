@@ -300,6 +300,7 @@ class LumaAiRepository(
 
     private sealed interface ResolvedRoute {
         data object MlKitOfflineOcr : ResolvedRoute
+        data object CloudPool : ResolvedRoute
         data class CloudProfile(val profile: ApiProfile) : ResolvedRoute
         data class LocalModel(val specificModelId: String?) : ResolvedRoute
     }
@@ -308,6 +309,9 @@ class LumaAiRepository(
         val targetId = prefs.routing.profileIdFor(scenario)
         if (targetId == ApiProfile.MLKIT_OFFLINE_OCR_ID) {
             return ResolvedRoute.MlKitOfflineOcr
+        }
+        if (targetId == ApiProfile.CLOUD_POOL_ROUTE_ID) {
+            return ResolvedRoute.CloudPool
         }
         val specificLocalId = ApiProfile.extractLocalModelId(targetId)
         if (specificLocalId != null) {
@@ -335,6 +339,36 @@ class LumaAiRepository(
             ResolvedRoute.LocalModel(specificModelId = null)
         } else {
             ResolvedRoute.CloudProfile(profile)
+        }
+    }
+
+    private fun buildCloudCandidates(
+        primaryProfile: ApiProfile?,
+        prefs: UserPreferencesState,
+        requireVision: Boolean,
+        explicitPool: Boolean
+    ): List<ApiProfile> {
+        val pool = prefs.cloudModelPool
+        if (explicitPool || (pool.enabled && pool.routeIds.isNotEmpty())) {
+            val scheduled = CloudModelPoolScheduler.buildAttemptOrder(
+                pool = pool,
+                profiles = prefs.apiProfiles,
+                primaryProfile = if (explicitPool) null else primaryProfile,
+                requireVision = requireVision,
+                advanceCursor = true
+            )
+            if (scheduled.isNotEmpty()) return scheduled
+        }
+        if (primaryProfile != null && primaryProfile.engineType == AiEngineType.CUSTOM_CLOUD_API) {
+            return listOf(primaryProfile)
+        }
+        // Fallback when user explicitly routed to CloudPool before adding items: use configured custom cloud APIs
+        val allCustom = prefs.apiProfiles
+            .filter { !it.isBuiltIn && it.engineType == AiEngineType.CUSTOM_CLOUD_API && it.baseUrl.isNotBlank() }
+        return if (requireVision) {
+            allCustom.sortedByDescending { it.modelSupportsVision(it.modelName) }
+        } else {
+            allCustom
         }
     }
 
@@ -408,24 +442,85 @@ class LumaAiRepository(
                 }
             }
 
-            is ResolvedRoute.CloudProfile -> {
-                val profile = route.profile
-                when (profile.engineType) {
-                    AiEngineType.CUSTOM_CLOUD_API -> {
-                        val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
-                        val label = "云端方案 · ${profile.name} (${profile.modelName})"
-                        concurrencyController.guardCloudFlow("custom_advisor") {
+            is ResolvedRoute.CloudPool -> {
+                val candidates = buildCloudCandidates(null, prefs, requireVision = false, explicitPool = true)
+                if (candidates.isEmpty()) {
+                    throw IllegalStateException("多模型轮询池暂未配置可用云端模型，请先在「AI 引擎中心」添加云端 API 并加入模型池。")
+                }
+                var lastErr: Exception? = null
+                var succeeded = false
+                val strategyTag = if (prefs.cloudModelPool.strategy == CloudPoolStrategy.ROUND_ROBIN) "轮询" else "顺延"
+                for ((idx, candidate) in candidates.withIndex()) {
+                    val apiKey = secureStore.decryptSecret(candidate.encryptedApiKey)
+                    val failoverSuffix = if (idx > 0) " · 自动顺延#${idx + 1}" else " · $strategyTag"
+                    val label = "云端多模型池 · ${candidate.name} (${candidate.modelName})$failoverSuffix"
+                    var emittedAny = false
+                    try {
+                        concurrencyController.guardCloudFlow("pool_advisor") {
                             customCloudClient.streamChat(
-                                baseUrl = profile.baseUrl,
-                                modelName = profile.modelName,
+                                baseUrl = candidate.baseUrl,
+                                modelName = candidate.modelName,
                                 apiKey = apiKey,
                                 systemPrompt = systemPrompt,
                                 userPrompt = userPrompt
                             )
                         }.collect { delta ->
+                            emittedAny = true
                             emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
                         }
+                        if (!emittedAny) throw IllegalStateException("${candidate.modelName} 返回空内容")
                         emit(AdvisorStreamEvent.Done(label, isPlaceholderSample = false))
+                        succeeded = true
+                        break
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Pool advisor candidate ${candidate.modelName} failed (#${idx + 1}): ${e.message}")
+                        lastErr = e
+                        if (emittedAny) throw e
+                    }
+                }
+                if (!succeeded) throw (lastErr ?: IllegalStateException("云端模型池所有候选模型均调用失败。"))
+            }
+
+            is ResolvedRoute.CloudProfile -> {
+                val profile = route.profile
+                when (profile.engineType) {
+                    AiEngineType.CUSTOM_CLOUD_API -> {
+                        val candidates = buildCloudCandidates(profile, prefs, requireVision = false, explicitPool = false)
+                        var lastErr: Exception? = null
+                        var succeeded = false
+                        for ((idx, candidate) in candidates.withIndex()) {
+                            val apiKey = secureStore.decryptSecret(candidate.encryptedApiKey)
+                            val suffix = if (idx > 0) " · 故障顺延#${idx + 1}" else ""
+                            val label = "云端方案 · ${candidate.name} (${candidate.modelName})$suffix"
+                            var emittedAny = false
+                            try {
+                                concurrencyController.guardCloudFlow("custom_advisor") {
+                                    customCloudClient.streamChat(
+                                        baseUrl = candidate.baseUrl,
+                                        modelName = candidate.modelName,
+                                        apiKey = apiKey,
+                                        systemPrompt = systemPrompt,
+                                        userPrompt = userPrompt
+                                    )
+                                }.collect { delta ->
+                                    emittedAny = true
+                                    emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
+                                }
+                                if (!emittedAny) throw IllegalStateException("${candidate.modelName} 返回空内容")
+                                emit(AdvisorStreamEvent.Done(label, isPlaceholderSample = false))
+                                succeeded = true
+                                break
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Cloud advisor candidate ${candidate.modelName} failed (#${idx + 1}): ${e.message}")
+                                lastErr = e
+                                if (emittedAny || idx == candidates.lastIndex) throw e
+                            }
+                        }
+                        if (!succeeded) throw (lastErr ?: IllegalStateException("云端模型调用失败。"))
                     }
 
                     AiEngineType.BUILTIN_GEMINI -> {
@@ -633,33 +728,34 @@ class LumaAiRepository(
                 }
             }
 
+            is ResolvedRoute.CloudPool -> {
+                val candidates = buildCloudCandidates(null, prefs, requireVision = false, explicitPool = true)
+                runCloudBatchCandidates(
+                    candidates = candidates,
+                    systemPrompt = systemPrompt,
+                    text = text,
+                    learnedRules = learnedRules,
+                    customRules = customRules,
+                    knownAccountNames = knownAccountNames,
+                    knownTags = knownTags,
+                    poolLabelPrefix = "云端多模型池"
+                )
+            }
+
             is ResolvedRoute.CloudProfile -> {
                 val profile = route.profile
                 when (profile.engineType) {
                     AiEngineType.CUSTOM_CLOUD_API -> {
-                        val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
-                        val raw = concurrencyController.runCloudTask("custom_batch_parse") {
-                            customCloudClient.completeJson(
-                                baseUrl = profile.baseUrl,
-                                modelName = profile.modelName,
-                                apiKey = apiKey,
-                                systemPrompt = "$systemPrompt 只返回合法 JSON 数组。",
-                                userPrompt = text
-                            )
-                        }
-                        val parsed = parseJsonDraftArray(raw).ifEmpty {
-                            LocalNlpParser.parseBatchParagraph(
-                                rawInput = text,
-                                learnedRules = learnedRules,
-                                customRules = customRules,
-                                knownAccountNames = knownAccountNames,
-                                knownTags = knownTags
-                            )
-                        }
-                        AiParseResult(
-                            drafts = parsed,
-                            engineLabel = "云端方案 · ${profile.name} (${profile.modelName})",
-                            requiresFirebaseNotice = false
+                        val candidates = buildCloudCandidates(profile, prefs, requireVision = false, explicitPool = false)
+                        runCloudBatchCandidates(
+                            candidates = candidates,
+                            systemPrompt = systemPrompt,
+                            text = text,
+                            learnedRules = learnedRules,
+                            customRules = customRules,
+                            knownAccountNames = knownAccountNames,
+                            knownTags = knownTags,
+                            poolLabelPrefix = "云端方案"
                         )
                     }
 
@@ -918,47 +1014,33 @@ class LumaAiRepository(
                 }
             }
 
+            is ResolvedRoute.CloudPool -> {
+                val candidates = buildCloudCandidates(null, prefs, requireVision = true, explicitPool = true)
+                runCloudReceiptCandidates(
+                    candidates = candidates,
+                    bitmap = bitmap,
+                    catGuide = catGuide,
+                    captionHint = captionHint,
+                    ocrGrounding = ocrGrounding,
+                    fewShotHints = fewShotHints,
+                    ocrResult = ocrResult
+                )
+            }
+
             is ResolvedRoute.CloudProfile -> {
                 val profile = effectiveRoute.profile
                 when (profile.engineType) {
                     AiEngineType.CUSTOM_CLOUD_API -> {
-                        val apiKey = secureStore.decryptSecret(profile.encryptedApiKey)
-                        val sendBitmap = !useHybridTextOnlyLlm
-                        val scaled = if (sendBitmap) downscaleForCloudVision(bitmap, maxWidth = 1280, maxHeight = 2560) else null
-                        try {
-                            val raw = concurrencyController.runCloudTask("custom_receipt_ocr") {
-                                customCloudClient.completeJson(
-                                    baseUrl = profile.baseUrl,
-                                    modelName = profile.modelName,
-                                    apiKey = apiKey,
-                                    systemPrompt = CloudReceiptEnhancer.RECEIPT_SYSTEM_PROMPT,
-                                    userPrompt = promptText,
-                                    bitmap = scaled
-                                )
-                            }
-                            val parsed = CloudReceiptEnhancer.parseCloudDraftsJson(raw).ifEmpty { ocrResult?.drafts.orEmpty() }
-                            val modeTag = if (useHybridTextOnlyLlm) "2D OCR + 云端大模型" else "云端高清视觉"
-                            AiParseResult(
-                                drafts = parsed,
-                                engineLabel = "$modeTag · ${profile.modelName}",
-                                requiresFirebaseNotice = false
-                            )
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            if (!ocrResult?.drafts.isNullOrEmpty()) {
-                                AiParseResult(
-                                    drafts = ocrResult!!.drafts,
-                                    engineLabel = "${ocrResult.templateLabel}（云端失败回退）",
-                                    requiresFirebaseNotice = false,
-                                    infoBanner = "云端识图调用失败（${e.localizedMessage?.take(52) ?: "网络异常"}），已回退本地离线 OCR 结果。"
-                                )
-                            } else {
-                                throw e
-                            }
-                        } finally {
-                            if (scaled != null && scaled !== bitmap) runCatching { scaled.recycle() }
-                        }
+                        val candidates = buildCloudCandidates(profile, prefs, requireVision = !useHybridTextOnlyLlm, explicitPool = false)
+                        runCloudReceiptCandidates(
+                            candidates = candidates,
+                            bitmap = bitmap,
+                            catGuide = catGuide,
+                            captionHint = captionHint,
+                            ocrGrounding = ocrGrounding,
+                            fewShotHints = fewShotHints,
+                            ocrResult = ocrResult
+                        )
                     }
 
                     AiEngineType.BUILTIN_GEMINI -> {
@@ -1045,6 +1127,180 @@ class LumaAiRepository(
             elapsedMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L),
             rawSourceText = combinedSource
         )
+    }
+
+    private suspend fun runCloudBatchCandidates(
+        candidates: List<ApiProfile>,
+        systemPrompt: String,
+        text: String,
+        learnedRules: List<LearnedCorrectionRule>,
+        customRules: List<CustomLocalRule>,
+        knownAccountNames: List<String>,
+        knownTags: List<String>,
+        poolLabelPrefix: String
+    ): AiParseResult {
+        if (candidates.isEmpty()) {
+            return AiParseResult(
+                drafts = LocalNlpParser.parseBatchParagraph(
+                    rawInput = text,
+                    learnedRules = learnedRules,
+                    customRules = customRules,
+                    knownAccountNames = knownAccountNames,
+                    knownTags = knownTags
+                ),
+                engineLabel = "本机极速中文引擎（未配置云端模型）",
+                requiresFirebaseNotice = false,
+                infoBanner = "模型池暂未添加可用云端模型，已自动使用本机零延迟中文引擎解析。"
+            )
+        }
+        var lastError: Exception? = null
+        val failedNames = mutableListOf<String>()
+        for ((idx, candidate) in candidates.withIndex()) {
+            val apiKey = secureStore.decryptSecret(candidate.encryptedApiKey)
+            try {
+                val raw = concurrencyController.runCloudTask("custom_batch_parse") {
+                    customCloudClient.completeJson(
+                        baseUrl = candidate.baseUrl,
+                        modelName = candidate.modelName,
+                        apiKey = apiKey,
+                        systemPrompt = "$systemPrompt 只返回合法 JSON 数组。",
+                        userPrompt = text
+                    )
+                }
+                val parsed = parseJsonDraftArray(raw)
+                if (parsed.isNotEmpty() || idx == candidates.lastIndex) {
+                    val finalDrafts = parsed.ifEmpty {
+                        LocalNlpParser.parseBatchParagraph(
+                            rawInput = text,
+                            learnedRules = learnedRules,
+                            customRules = customRules,
+                            knownAccountNames = knownAccountNames,
+                            knownTags = knownTags
+                        )
+                    }
+                    val suffix = if (idx > 0) " · 顺延#${idx + 1}" else ""
+                    return AiParseResult(
+                        drafts = finalDrafts,
+                        engineLabel = "$poolLabelPrefix · ${candidate.name} (${candidate.modelName})$suffix",
+                        requiresFirebaseNotice = false,
+                        infoBanner = if (failedNames.isNotEmpty()) {
+                            "前序模型（${failedNames.joinToString(" / ")}）调用受限或超时，已自动顺延至 ${candidate.modelName} 完成整理。"
+                        } else null
+                    )
+                }
+                failedNames += candidate.modelName
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Cloud batch candidate ${candidate.modelName} failed (#${idx + 1}): ${e.message}")
+                lastError = e
+                failedNames += candidate.modelName
+            }
+        }
+        val fallbackDrafts = LocalNlpParser.parseBatchParagraph(
+            rawInput = text,
+            learnedRules = learnedRules,
+            customRules = customRules,
+            knownAccountNames = knownAccountNames,
+            knownTags = knownTags
+        )
+        return if (fallbackDrafts.isNotEmpty()) {
+            AiParseResult(
+                drafts = fallbackDrafts,
+                engineLabel = "本机极速中文引擎（云端顺延回退）",
+                requiresFirebaseNotice = false,
+                infoBanner = "云端候选模型均调用失败（${lastError?.localizedMessage?.take(56) ?: "网络或限流"}），已自动切回本机零延迟中文引擎。"
+            )
+        } else {
+            throw (lastError ?: IllegalStateException("云端模型池所有模型调用失败"))
+        }
+    }
+
+    private suspend fun runCloudReceiptCandidates(
+        candidates: List<ApiProfile>,
+        bitmap: Bitmap,
+        catGuide: String,
+        captionHint: String,
+        ocrGrounding: String,
+        fewShotHints: String,
+        ocrResult: ReceiptOcrExtraction?
+    ): AiParseResult {
+        if (candidates.isEmpty()) {
+            return AiParseResult(
+                drafts = ocrResult?.drafts.orEmpty(),
+                engineLabel = "${ocrResult?.templateLabel ?: "离线 2D OCR"}（模型池为空）",
+                requiresFirebaseNotice = false
+            )
+        }
+        var scaled: Bitmap? = null
+        var lastError: Exception? = null
+        val failedNames = mutableListOf<String>()
+        try {
+            for ((idx, candidate) in candidates.withIndex()) {
+                val isVision = candidate.modelSupportsVision(candidate.modelName)
+                val useHybrid = !isVision
+                if (useHybrid && ocrGrounding.length < 4 && idx < candidates.lastIndex) {
+                    continue
+                }
+                val imgForCall = if (!useHybrid) {
+                    if (scaled == null) scaled = downscaleForCloudVision(bitmap, maxWidth = 1280, maxHeight = 2560)
+                    scaled
+                } else null
+                val promptForCandidate = CloudReceiptEnhancer.buildReceiptUserPrompt(
+                    catGuide = catGuide,
+                    captionHint = captionHint,
+                    ocrGrounding = ocrGrounding,
+                    fewShotHints = fewShotHints,
+                    isTextOnlyHybrid = useHybrid
+                )
+                val apiKey = secureStore.decryptSecret(candidate.encryptedApiKey)
+                try {
+                    val raw = concurrencyController.runCloudTask("custom_receipt_ocr") {
+                        customCloudClient.completeJson(
+                            baseUrl = candidate.baseUrl,
+                            modelName = candidate.modelName,
+                            apiKey = apiKey,
+                            systemPrompt = CloudReceiptEnhancer.RECEIPT_SYSTEM_PROMPT,
+                            userPrompt = promptForCandidate,
+                            bitmap = imgForCall
+                        )
+                    }
+                    val parsed = CloudReceiptEnhancer.parseCloudDraftsJson(raw)
+                    if (parsed.isNotEmpty() || idx == candidates.lastIndex) {
+                        val finalDrafts = parsed.ifEmpty { ocrResult?.drafts.orEmpty() }
+                        val modeTag = if (useHybrid) "2D OCR + 云端大模型" else "云端高清视觉"
+                        val suffix = if (idx > 0) " · 顺延#${idx + 1}" else ""
+                        return AiParseResult(
+                            drafts = finalDrafts,
+                            engineLabel = "$modeTag · ${candidate.modelName}$suffix",
+                            requiresFirebaseNotice = false,
+                            infoBanner = if (failedNames.isNotEmpty()) {
+                                "前序模型（${failedNames.joinToString(" / ")}）调用受限，已自动顺延至 ${candidate.modelName} 完成识图。"
+                            } else null
+                        )
+                    }
+                    failedNames += candidate.modelName
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Cloud receipt candidate ${candidate.modelName} failed (#${idx + 1}): ${e.message}")
+                    lastError = e
+                    failedNames += candidate.modelName
+                }
+            }
+            if (!ocrResult?.drafts.isNullOrEmpty()) {
+                return AiParseResult(
+                    drafts = ocrResult!!.drafts,
+                    engineLabel = "${ocrResult.templateLabel}（云端顺延回退）",
+                    requiresFirebaseNotice = false,
+                    infoBanner = "云端识图候选模型均失败（${lastError?.localizedMessage?.take(52) ?: "网络异常"}），已回退本地离线 OCR 结果。"
+                )
+            }
+            throw (lastError ?: IllegalStateException("云端识图候选模型全部调用失败"))
+        } finally {
+            val s = scaled
+            if (s != null && s !== bitmap) runCatching { s.recycle() }
+        }
     }
 
     private fun downscaleForCloudVision(bitmap: Bitmap, maxWidth: Int = 1280, maxHeight: Int = 2560): Bitmap {

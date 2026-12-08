@@ -476,4 +476,121 @@ class V29UpgradeTest {
         assertEquals(2.40f, norm.detUnclipRatio, 0.001f)
         assertEquals(8, norm.cpuThreads)
     }
+
+    @Test
+    fun cloudModelPoolScheduler_supportsFailoverRoundRobinAndVisionPriority() {
+        com.example.ai.CloudModelPoolScheduler.resetCursorForTest()
+        val senseNova = ApiProfile(
+            id = "p_sense",
+            name = "商汤日日新",
+            engineType = com.example.ai.AiEngineType.CUSTOM_CLOUD_API,
+            baseUrl = "https://token.sensenova.cn/v1",
+            modelName = "sensenova-6.8-flash-lite",
+            models = listOf("sensenova-6.8-flash-lite", "sensenova-6.8-flash"),
+            visionModels = setOf("sensenova-6.8-flash-lite", "sensenova-6.8-flash"),
+            encryptedApiKey = "sk-sense-123"
+        )
+        val deepSeek = ApiProfile(
+            id = "p_ds",
+            name = "DeepSeek",
+            engineType = com.example.ai.AiEngineType.CUSTOM_CLOUD_API,
+            baseUrl = "https://api.deepseek.com/v1",
+            modelName = "deepseek-chat",
+            models = listOf("deepseek-chat", "deepseek-reasoner"),
+            visionModels = emptySet(),
+            encryptedApiKey = "sk-ds-123"
+        )
+        val profiles = listOf(senseNova, deepSeek)
+        val routeA = ApiProfile.cloudModelRouteId("p_ds", "deepseek-chat")
+        val routeB = ApiProfile.cloudModelRouteId("p_sense", "sensenova-6.8-flash-lite")
+        val routeC = ApiProfile.cloudModelRouteId("p_sense", "sensenova-6.8-flash")
+
+        // 1. FAILOVER preserves exact priority order
+        val failoverPool = com.example.ai.CloudModelPoolConfig(
+            enabled = true,
+            strategy = com.example.ai.CloudPoolStrategy.FAILOVER,
+            routeIds = listOf(routeA, routeB, routeC)
+        )
+        val failoverOrder = com.example.ai.CloudModelPoolScheduler.buildAttemptOrder(
+            pool = failoverPool,
+            profiles = profiles,
+            primaryProfile = null,
+            requireVision = false
+        )
+        assertEquals(listOf("deepseek-chat", "sensenova-6.8-flash-lite", "sensenova-6.8-flash"), failoverOrder.map { it.modelName })
+
+        // 2. ROUND_ROBIN rotates starting model across consecutive invocations while keeping full fallback tail
+        val rrPool = failoverPool.copy(strategy = com.example.ai.CloudPoolStrategy.ROUND_ROBIN)
+        val firstRun = com.example.ai.CloudModelPoolScheduler.buildAttemptOrder(rrPool, profiles)
+        val secondRun = com.example.ai.CloudModelPoolScheduler.buildAttemptOrder(rrPool, profiles)
+        val thirdRun = com.example.ai.CloudModelPoolScheduler.buildAttemptOrder(rrPool, profiles)
+        assertEquals(listOf("deepseek-chat", "sensenova-6.8-flash-lite", "sensenova-6.8-flash"), firstRun.map { it.modelName })
+        assertEquals(listOf("sensenova-6.8-flash-lite", "sensenova-6.8-flash", "deepseek-chat"), secondRun.map { it.modelName })
+        assertEquals(listOf("sensenova-6.8-flash", "deepseek-chat", "sensenova-6.8-flash-lite"), thirdRun.map { it.modelName })
+
+        // 3. requireVision = true lifts vision-capable models ahead of text-only models
+        val visionOrder = com.example.ai.CloudModelPoolScheduler.buildAttemptOrder(
+            pool = failoverPool,
+            profiles = profiles,
+            primaryProfile = null,
+            requireVision = true
+        )
+        assertEquals("sensenova-6.8-flash-lite", visionOrder.first().modelName)
+        assertEquals("deepseek-chat", visionOrder.last().modelName)
+    }
+
+    @Test
+    fun resolveRouteDisplayInfo_showsActualCloudModelAndPoolInsteadOfBuiltInGemini() {
+        val senseNova = ApiProfile(
+            id = "p_sense",
+            name = "商汤日日新",
+            engineType = com.example.ai.AiEngineType.CUSTOM_CLOUD_API,
+            baseUrl = "https://token.sensenova.cn/v1",
+            modelName = "sensenova-6.8-flash-lite",
+            models = listOf("sensenova-6.8-flash-lite"),
+            visionModels = setOf("sensenova-6.8-flash-lite"),
+            encryptedApiKey = "sk-sense-123"
+        )
+        val routeId = ApiProfile.cloudModelRouteId("p_sense", "sensenova-6.8-flash-lite")
+        val prefs = com.example.data.UserPreferencesState(
+            apiProfiles = listOf(senseNova),
+            cloudModelPool = com.example.ai.CloudModelPoolConfig(
+                enabled = true,
+                strategy = com.example.ai.CloudPoolStrategy.ROUND_ROBIN,
+                routeIds = listOf(routeId)
+            )
+        )
+
+        val directInfo = com.example.ui.components.resolveRouteDisplayInfo(routeId, prefs)
+        assertFalse(directInfo.fullLabel.contains("Gemini"))
+        assertTrue(directInfo.fullLabel.contains("商汤日日新"))
+        assertTrue(directInfo.fullLabel.contains("sensenova-6.8-flash-lite"))
+        assertFalse(directInfo.isPool)
+
+        val poolInfo = com.example.ui.components.resolveRouteDisplayInfo(ApiProfile.CLOUD_POOL_ROUTE_ID, prefs)
+        assertTrue(poolInfo.isPool)
+        assertTrue(poolInfo.fullLabel.contains("轮番调用"))
+        assertTrue(poolInfo.fullLabel.contains("1"))
+    }
+
+    @Test
+    fun hyperOsSuperIslandFocusJson_includesProgressInfoForBudgetWarningScenario() {
+        val jsonStr = NotificationHelper.buildHyperOsFocusParamJson(
+            title = "餐饮预算已用 86%",
+            subtitle = "剩余 ¥140 · 建议控制本周频次",
+            amountText = "86%",
+            isPositive = false,
+            statusBadge = "预算预警",
+            primaryActionLabel = "查看预算",
+            secondaryActionLabel = "知道了",
+            progressPercent = 86,
+            islandTimeoutSec = 10
+        )
+        assertTrue("Payload must stay under Xiaomi 3072-byte limit", jsonStr.toByteArray().size < 3072)
+        val paramV2 = JSONObject(jsonStr).getJSONObject("param_v2")
+        val paramIsland = paramV2.getJSONObject("param_island")
+        assertEquals(10, paramIsland.getInt("islandTimeout"))
+        assertEquals(86, paramV2.getJSONObject("progressInfo").getInt("progress"))
+        assertEquals("#F59E0B", paramV2.getJSONObject("progressInfo").getString("colorProgress"))
+    }
 }

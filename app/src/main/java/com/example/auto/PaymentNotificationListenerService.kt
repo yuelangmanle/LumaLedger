@@ -230,22 +230,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
                 if (prefs.autoBookImmediately) {
                     val txId = repo.bookAutoRecordDirectly(entity)
-                    val shownOnIsland = PaymentAccessibilityService.presentNotificationCaptureOnIsland(
-                        record = parsed,
-                        autoBookedTxId = txId,
-                        onUndoAutoBooked = {
-                            serviceScope.launch {
-                                runCatching { repo.undoAutoBookedTransaction(txId) }
-                            }
-                        }
-                    )
-                    if (!shownOnIsland) {
-                        NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
-                    }
+                    NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
                     NotificationCaptureDiagnostics.record(
                         pkg,
                         "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-                        if (shownOnIsland) "已极速自动入账（超级岛可撤回）" else "已极速自动入账（通知栏可撤回）",
+                        "已极速自动入账（超级岛/实况胶囊可撤回）",
                         matched = true
                     )
                 } else {

@@ -192,17 +192,22 @@ fun ProfileHubScreen(
         item {
             val gCfg = state.prefs.gestureConfig
             LumaGlassCard(contentPadding = 6.dp) {
+                val pool = state.prefs.cloudModelPool
                 HubNavigationRow(
                     icon = LumaIcons.Memory,
                     iconTint = luma.sapphire,
                     title = "智能引擎与云端配置",
-                    subtitle = if (localModelState.isReady) {
-                        "默认 0ms 轻引擎 + 2D 离线 OCR · 实验室已加载 ${localModelState.modelDisplayName}"
-                    } else {
-                        "默认 0ms 轻引擎 + 2D 离线 OCR · 共 ${state.prefs.apiProfiles.size} 套云端方案 · 高级实验室"
+                    subtitle = buildString {
+                        append("0ms 轻引擎 + PP-OCRv5 · ${state.prefs.apiProfiles.size} 套云端方案")
+                        if (pool.enabled && pool.routeIds.isNotEmpty()) {
+                            append(" · ${pool.strategy.label}池(${pool.routeIds.size})")
+                        }
+                        if (localModelState.isReady) {
+                            append(" · 端侧 ${localModelState.modelDisplayName}")
+                        }
                     },
-                    badgeText = "轻引擎",
-                    badgeColor = luma.sapphire,
+                    badgeText = if (pool.enabled && pool.routeIds.isNotEmpty()) "多模型池" else "轻引擎",
+                    badgeColor = if (pool.enabled && pool.routeIds.isNotEmpty()) luma.champagne else luma.sapphire,
                     onClick = onOpenApiHub,
                     modifier = Modifier.testTag("open_api_hub_card")
                 )
@@ -256,13 +261,14 @@ fun ProfileHubScreen(
                     color = luma.hairline
                 )
 
+                val islandCap = remember(context) { NotificationHelper.detectHyperOsIslandCapability(context) }
                 HubNavigationRow(
                     icon = LumaIcons.Gesture,
                     iconTint = luma.champagne,
-                    title = "全局手势与防打扰屏蔽",
-                    subtitle = "双指防误滑 · Z/V/O/C/M/S 画板 · 游戏视频智能屏蔽${if (gCfg.smartBlockGamesAndVideo) "已开" else "已关"}",
-                    badgeText = if (gCfg.screenGesturesEnabled) "已启用" else "已暂停",
-                    badgeColor = if (gCfg.screenGesturesEnabled) luma.champagne else luma.textTertiary,
+                    title = "小米超级岛、保活与跨应用补记",
+                    subtitle = "原生超级岛 / 实况胶囊 · 侧边热区与音量键补记 · 游戏屏蔽${if (gCfg.smartBlockGamesAndVideo) "已开" else "已关"}",
+                    badgeText = islandCap.badgeLabel,
+                    badgeColor = if (islandCap.canRenderSuperIsland) luma.incomeGreen else luma.champagne,
                     onClick = onOpenGestureStudio,
                     modifier = Modifier.testTag("open_gesture_studio_card")
                 )

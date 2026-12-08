@@ -76,6 +76,8 @@ import android.content.Intent
 import com.example.ai.ApilotAndroidBridge
 import com.example.ai.ApilotTransferProfile
 import com.example.ai.PendingApilotImport
+import com.example.ai.CloudModelPoolConfig
+import com.example.ai.CloudPoolStrategy
 import com.example.ui.components.LumaAmbientBackdrop
 import com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect
 import com.example.ui.components.LumaFrostedButton
@@ -85,6 +87,9 @@ import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
+import com.example.ui.components.ModelRoutePickerDialog
+import com.example.ui.components.lumaTactilePress
+import com.example.ui.components.resolveRouteDisplayInfo
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.AiUiState
 import com.example.viewmodel.FinanceDashboardState
@@ -150,7 +155,9 @@ fun AiEngineHubDialog(
     onDownloadPpOcrV4: () -> Unit = {},
     onDeletePpOcrV4: () -> Unit = {},
     onRunOcrBenchmark: (Uri, Boolean) -> Unit = { _, _ -> },
-    onClearOcrBenchmarks: () -> Unit = {}
+    onClearOcrBenchmarks: () -> Unit = {},
+    onUpdateCloudModelPool: (CloudModelPoolConfig) -> Unit = {},
+    onApplyCloudPoolToAllScenarios: () -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
@@ -168,6 +175,8 @@ fun AiEngineHubDialog(
     var lastApilotActionRetry by remember { mutableStateOf<((String) -> Unit)?>(null) }
     var lastApilotDiscoveredFilters by remember { mutableStateOf<List<ApilotAndroidBridge.DiscoveredInteropFilter>>(emptyList()) }
     var lastApilotDirectFilterLauncher by remember { mutableStateOf<((ApilotAndroidBridge.DiscoveredInteropFilter) -> Unit)?>(null) }
+    var showPoolAddPicker by remember { mutableStateOf(false) }
+    var pickingRouteForScenario by remember { mutableStateOf<AiScenario?>(null) }
 
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -912,9 +921,183 @@ fun AiEngineHubDialog(
                                 }
                             }
 
+                            // Cloud Multi-Model Failover & Round-Robin Pool Card
+                            item(key = "cloud_model_pool_card") {
+                                val pool = state.prefs.cloudModelPool
+                                LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = "云端多模型轮询 / 故障顺延池",
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = luma.textPrimary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "选择多个云端模型协同工作：支持按顺序轮番调用分摊限额，或在单个模型出现 429 限流/超时/报错时自动切到下一个模型。",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = luma.textSecondary
+                                            )
+                                        }
+                                        Switch(
+                                            checked = pool.enabled,
+                                            onCheckedChange = { enabled ->
+                                                onUpdateCloudModelPool(pool.copy(enabled = enabled))
+                                            },
+                                            modifier = Modifier.testTag("switch_cloud_model_pool_enabled")
+                                        )
+                                    }
+
+                                    Spacer(Modifier.height(10.dp))
+                                    LumaSegmentedControl(
+                                        items = CloudPoolStrategy.entries.map { it.label },
+                                        selectedIndex = CloudPoolStrategy.entries.indexOf(pool.strategy).coerceAtLeast(0),
+                                        onSelect = { idx ->
+                                            val next = CloudPoolStrategy.entries.getOrElse(idx) { CloudPoolStrategy.FAILOVER }
+                                            onUpdateCloudModelPool(pool.copy(strategy = next))
+                                        }
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = pool.strategy.subtitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.champagne
+                                    )
+
+                                    Spacer(Modifier.height(10.dp))
+                                    if (pool.routeIds.isEmpty()) {
+                                        Text(
+                                            text = "池内暂无候选模型。点击下方按钮，可从不同服务商自由挑选多个模型组成高可用队列。",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = luma.textTertiary
+                                        )
+                                    } else {
+                                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                            pool.routeIds.forEachIndexed { idx, rId ->
+                                                val info = resolveRouteDisplayInfo(rId, state.prefs)
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(13.dp))
+                                                        .background(luma.subtleFill)
+                                                        .border(0.65.dp, luma.glassBorderSubtle, RoundedCornerShape(13.dp))
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clip(CircleShape)
+                                                            .background(luma.champagne.copy(alpha = 0.18f)),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = "${idx + 1}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = luma.champagne,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = info.modelLabel,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            color = luma.textPrimary,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = info.providerTag,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = luma.textTertiary,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                    if (idx > 0) {
+                                                        Text(
+                                                            text = "↑",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = luma.textSecondary,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(7.dp))
+                                                                .background(luma.glassSurface)
+                                                                .clickable {
+                                                                    val mutable = pool.routeIds.toMutableList()
+                                                                    val item = mutable.removeAt(idx)
+                                                                    mutable.add(idx - 1, item)
+                                                                    onUpdateCloudModelPool(pool.copy(routeIds = mutable))
+                                                                }
+                                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                    if (idx < pool.routeIds.lastIndex) {
+                                                        Text(
+                                                            text = "↓",
+                                                            style = MaterialTheme.typography.labelLarge,
+                                                            color = luma.textSecondary,
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(7.dp))
+                                                                .background(luma.glassSurface)
+                                                                .clickable {
+                                                                    val mutable = pool.routeIds.toMutableList()
+                                                                    val item = mutable.removeAt(idx)
+                                                                    mutable.add(idx + 1, item)
+                                                                    onUpdateCloudModelPool(pool.copy(routeIds = mutable))
+                                                                }
+                                                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                                        )
+                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "移出模型池",
+                                                        tint = luma.expenseCoral,
+                                                        modifier = Modifier
+                                                            .size(20.dp)
+                                                            .clickable {
+                                                                onUpdateCloudModelPool(pool.copy(routeIds = pool.routeIds - rId))
+                                                            }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        LumaFrostedButton(
+                                            text = "添加模型到池",
+                                            icon = Icons.Rounded.Add,
+                                            horizontalPadding = 8.dp,
+                                            onClick = { showPoolAddPicker = true },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("btn_add_model_to_cloud_pool")
+                                        )
+                                        if (pool.routeIds.isNotEmpty()) {
+                                            LumaPrimaryButton(
+                                                text = "全场景启用池",
+                                                onClick = onApplyCloudPoolToAllScenarios,
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("btn_apply_pool_all_scenarios")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             item {
                                 Text(
-                                    text = "精细场景路由：可为每个场景精确指定某个云端 API 模型、内置极速离线 OCR，或实验性端侧模型。若已指定云端识图模型，将优先直连云端不被本地截胡。",
+                                    text = "精细场景路由：点击任意场景右侧「搜索切换」即可按服务商分组与关键词 1 秒指定模型，也可直接路由至上方多模型池。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = luma.textSecondary,
                                     modifier = Modifier
@@ -923,170 +1106,121 @@ fun AiEngineHubDialog(
                                 )
                             }
 
-                            val downloadedModels = modelStoreState.downloadedRecords.values.toList()
-                            val cloudOptions = visibleProfiles.filter { it.engineType != AiEngineType.LOCAL_LITERT_LM }
-
                             items(AiScenario.entries.toList(), key = { it.name }) { scenario ->
                                 val activeId = state.prefs.routing.profileIdFor(scenario)
+                                val displayInfo = resolveRouteDisplayInfo(activeId, state.prefs)
                                 LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = scenario.displayName,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = luma.textPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(
-                                        text = scenario.subtitle,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = luma.textSecondary,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-
-                                    // 1. Built-in 100ms ML Kit Offline OCR (Receipt OCR scenario)
-                                    if (scenario == AiScenario.RECEIPT_OCR) {
-                                        Spacer(Modifier.height(10.dp))
-                                        Text("内置极速离线识图（推荐 · 0.1秒 + 可选云端视觉兜底）", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen)
-                                        Spacer(Modifier.height(6.dp))
-                                        FlowRow(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                            Text(
+                                                text = scenario.displayName,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = luma.textPrimary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = scenario.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = luma.textSecondary
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .testTag("btn_pick_route_${scenario.name.lowercase()}")
+                                                .lumaTactilePress(pressedScale = 0.95f, onClick = { pickingRouteForScenario = scenario })
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(luma.champagne.copy(alpha = 0.14f))
+                                                .border(0.7.dp, luma.champagne.copy(alpha = 0.40f), RoundedCornerShape(12.dp))
+                                                .padding(horizontal = 11.dp, vertical = 7.dp)
                                         ) {
+                                            Text(
+                                                text = "搜索切换 ▾",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = luma.champagne,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(luma.subtleFill)
+                                            .border(0.65.dp, luma.glassBorderSubtle, RoundedCornerShape(13.dp))
+                                            .clickable { pickingRouteForScenario = scenario }
+                                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(7.dp))
+                                                    .background(
+                                                        if (displayInfo.isPool) luma.aiViolet.copy(alpha = 0.16f)
+                                                        else luma.champagne.copy(alpha = 0.16f)
+                                                    )
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = displayInfo.providerTag.take(8),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (displayInfo.isPool) luma.aiViolet else luma.champagne,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            }
+                                            Text(
+                                                text = displayInfo.modelLabel,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = luma.textPrimary,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+
+                                    // Quick 1-tap shortcuts (Pool / Offline OCR / Local)
+                                    Spacer(Modifier.height(8.dp))
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        if (state.prefs.cloudModelPool.routeIds.isNotEmpty()) {
                                             LumaGlassChip(
-                                                text = "2D 增强离线 OCR (0.1s)",
+                                                text = "多模型池 (${state.prefs.cloudModelPool.routeIds.size})",
+                                                selected = activeId == ApiProfile.CLOUD_POOL_ROUTE_ID,
+                                                accentColor = luma.aiViolet,
+                                                onClick = { onSetScenarioRoute(scenario, ApiProfile.CLOUD_POOL_ROUTE_ID) },
+                                                modifier = Modifier.testTag("route_${scenario.name}_${ApiProfile.CLOUD_POOL_ROUTE_ID}")
+                                            )
+                                        }
+                                        if (scenario == AiScenario.RECEIPT_OCR) {
+                                            LumaGlassChip(
+                                                text = "离线 2D OCR",
                                                 selected = activeId == ApiProfile.MLKIT_OFFLINE_OCR_ID,
                                                 accentColor = luma.incomeGreen,
                                                 onClick = { onSetScenarioRoute(scenario, ApiProfile.MLKIT_OFFLINE_OCR_ID) },
                                                 modifier = Modifier.testTag("route_${scenario.name}_${ApiProfile.MLKIT_OFFLINE_OCR_ID}")
                                             )
                                         }
-                                    }
-
-                                    // 2. Cloud API Specific Models (ALWAYS visible — shows add shortcut when empty!)
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        text = "云端 API 模型（同一服务商可按具体模型细分指定）",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = luma.textTertiary
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    if (cloudOptions.isEmpty()) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(luma.champagne.copy(alpha = 0.10f))
-                                                .border(0.7.dp, luma.champagne.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
-                                                .clickable { activeSectionTab = 0 }
-                                                .padding(horizontal = 12.dp, vertical = 9.dp)
-                                                .testTag("route_empty_add_cloud_${scenario.name}"),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "尚未添加自定义云端 API，点此前往配置或从 Apilot 导入 →",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = luma.champagne,
-                                                fontWeight = FontWeight.Medium,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    } else {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            val builtInCloud = cloudOptions.filter { it.isBuiltIn }
-                                            if (builtInCloud.isNotEmpty()) {
-                                                FlowRow(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    builtInCloud.forEach { profile ->
-                                                        LumaGlassChip(
-                                                            text = "内置 Gemini",
-                                                            selected = activeId == profile.id,
-                                                            onClick = { onSetScenarioRoute(scenario, profile.id) },
-                                                            modifier = Modifier.testTag("route_${scenario.name}_${profile.id}")
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                            cloudOptions.filter { !it.isBuiltIn }.forEach { provider ->
-                                                val models = provider.effectiveModels.ifEmpty {
-                                                    listOf(provider.modelName.ifBlank { "default-model" })
-                                                }
-                                                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                    Text(
-                                                        text = "${provider.name}（${models.size} 个模型）",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = luma.textSecondary,
-                                                        fontWeight = FontWeight.Medium
-                                                    )
-                                                    FlowRow(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        models.forEach { mid ->
-                                                            val routeId = ApiProfile.cloudModelRouteId(provider.id, mid)
-                                                            val selected = activeId == routeId ||
-                                                                (activeId == provider.id && mid == provider.modelName)
-                                                            val isVision = provider.modelSupportsVision(mid)
-                                                            val displayText = if (isVision) "$mid · 识图" else mid
-                                                            LumaGlassChip(
-                                                                text = displayText.take(28),
-                                                                selected = selected,
-                                                                accentColor = if (isVision && scenario == AiScenario.RECEIPT_OCR) luma.incomeGreen else luma.champagne,
-                                                                onClick = { onSetScenarioRoute(scenario, routeId) },
-                                                                modifier = Modifier.testTag("route_${scenario.name}_$routeId")
-                                                            )
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    // 3. On-Device Downloaded Local Models (Individual granular selection!)
-                                    Spacer(Modifier.height(10.dp))
-                                    Text(
-                                        text = if (downloadedModels.isEmpty()) "端侧本地模型（可在「离线商店」下载更多细分模型）" else "端侧本地模型（支持指定单个模型自动切换）",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = luma.textTertiary
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    FlowRow(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
                                         LumaGlassChip(
-                                            text = "当前激活端侧模型",
+                                            text = "本地离线引擎",
                                             selected = activeId == ApiProfile.LOCAL_LLM_ID,
                                             onClick = { onSetScenarioRoute(scenario, ApiProfile.LOCAL_LLM_ID) },
                                             modifier = Modifier.testTag("route_${scenario.name}_${ApiProfile.LOCAL_LLM_ID}")
                                         )
-                                        downloadedModels.forEach { rec ->
-                                            val catalogItem = modelStoreCatalog.firstOrNull { it.id == rec.modelId }
-                                            if (scenario == AiScenario.RECEIPT_OCR && catalogItem?.supportsVision == false) {
-                                                // Still allow showing non-vision? No, skip pure text models for receipt OCR to avoid confusion!
-                                            } else {
-                                                val routeId = ApiProfile.localModelProfileId(rec.modelId)
-                                                val label = if (catalogItem?.supportsVision == true) {
-                                                    "${rec.displayName} (识图)"
-                                                } else {
-                                                    rec.displayName
-                                                }
-                                                LumaGlassChip(
-                                                    text = label.take(26),
-                                                    selected = activeId == routeId,
-                                                    accentColor = luma.champagne,
-                                                    onClick = { onSetScenarioRoute(scenario, routeId) },
-                                                    modifier = Modifier.testTag("route_${scenario.name}_$routeId")
-                                                )
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -1095,6 +1229,40 @@ fun AiEngineHubDialog(
                 }
             }
         }
+    }
+
+    if (showPoolAddPicker) {
+        ModelRoutePickerDialog(
+            title = "添加云端模型至轮询/顺延池",
+            eyebrow = "CLOUD MODEL POOL",
+            prefs = state.prefs,
+            selectedRouteId = null,
+            cloudOnly = true,
+            excludeRouteIds = state.prefs.cloudModelPool.routeIds.toSet(),
+            onSelectRoute = { routeId ->
+                val cur = state.prefs.cloudModelPool
+                val nextRoutes = (cur.routeIds + routeId).distinct().take(16)
+                onUpdateCloudModelPool(cur.copy(enabled = true, routeIds = nextRoutes))
+                showPoolAddPicker = false
+            },
+            onDismiss = { showPoolAddPicker = false }
+        )
+    }
+
+    pickingRouteForScenario?.let { targetScenario ->
+        ModelRoutePickerDialog(
+            title = "为「${targetScenario.displayName}」选择模型",
+            eyebrow = "SCENARIO ROUTING",
+            prefs = state.prefs,
+            selectedRouteId = state.prefs.routing.profileIdFor(targetScenario),
+            scenario = targetScenario,
+            cloudOnly = false,
+            onSelectRoute = { routeId ->
+                onSetScenarioRoute(targetScenario, routeId)
+                pickingRouteForScenario = null
+            },
+            onDismiss = { pickingRouteForScenario = null }
+        )
     }
 
     if (showProfileEditor) {

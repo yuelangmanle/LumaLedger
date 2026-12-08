@@ -77,7 +77,6 @@ import com.example.ui.screens.AiAdvisorScreen
 import com.example.ui.screens.AiEngineHubDialog
 import com.example.ui.screens.AutoAccountingHubDialog
 import com.example.ui.screens.ChangelogDialog
-import com.example.ui.screens.GestureStrokePadDialog
 import com.example.ui.screens.GestureStudioDialog
 import com.example.ui.screens.LedgerPreferencesDialog
 import com.example.ui.screens.LedgerScreen
@@ -85,7 +84,6 @@ import com.example.ui.screens.ProfileHubScreen
 import com.example.ui.screens.SavingsAssetsScreen
 import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.UpdateCheckDialog
-import com.example.ui.screens.lumaTwoFingerSwipeGesture
 import com.example.ui.sheets.QuickEntrySheet
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaLedgerTheme
@@ -142,7 +140,6 @@ class MainActivity : FragmentActivity() {
             var autoAccountingHubOpen by remember { mutableStateOf(false) }
             var ledgerPreferencesOpen by remember { mutableStateOf(false) }
             var gestureStudioOpen by remember { mutableStateOf(false) }
-            var strokePadOpen by remember { mutableStateOf(false) }
             var changelogOpen by remember { mutableStateOf(false) }
             var updateDialogOpen by remember { mutableStateOf(false) }
             var biometricUnlocked by remember { mutableStateOf(false) }
@@ -231,7 +228,7 @@ class MainActivity : FragmentActivity() {
                     )
                 } else {
                     val anyModalOpen = quickEntryVisible || apiHubOpen || ruleStudioOpen || autoAccountingHubOpen ||
-                        ledgerPreferencesOpen || gestureStudioOpen || strokePadOpen || changelogOpen ||
+                        ledgerPreferencesOpen || gestureStudioOpen || changelogOpen ||
                         updateDialogOpen || pendingApilotImport != null
                     Box(
                         modifier = Modifier
@@ -242,17 +239,7 @@ class MainActivity : FragmentActivity() {
                             modifier = Modifier.lumaDepthLayer(isModalActive = anyModalOpen)
                         ) {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .lumaTwoFingerSwipeGesture(
-                                        enabled = gestureConfig.screenGesturesEnabled,
-                                        onSwipeDown = {
-                                            viewModel.handleGestureTriggered(GestureTrigger.TWO_FINGER_SWIPE_DOWN, readClipboardText())
-                                        },
-                                        onSwipeUp = {
-                                            viewModel.handleGestureTriggered(GestureTrigger.TWO_FINGER_SWIPE_UP, readClipboardText())
-                                        }
-                                    )
+                                modifier = Modifier.fillMaxSize()
                             ) {
                                 HorizontalPager(
                                     state = pagerState,
@@ -301,7 +288,6 @@ class MainActivity : FragmentActivity() {
                                                 onSimulateAutoNotify = {
                                                     viewModel.simulatePaymentNotification("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE")
                                                 },
-                                                onOpenStrokePad = { strokePadOpen = true },
                                                 onBatchModeChanged = { ledgerBatchMode = it },
                                                 onPreviewLocalRules = viewModel::previewLocalRules,
                                                 onInstantBookDrafts = { drafts ->
@@ -323,7 +309,10 @@ class MainActivity : FragmentActivity() {
                                                 onSendPrompt = viewModel::sendAdvisorPrompt,
                                                 onClearChat = viewModel::clearAdvisorChat,
                                                 onOpenApiHub = { apiHubOpen = true },
-                                                onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) }
+                                                onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) },
+                                                onSelectAdvisorRoute = { routeId ->
+                                                    viewModel.setScenarioRouting(com.example.ai.AiScenario.ADVISOR, routeId)
+                                                }
                                             )
 
                                             MainTab.SAVINGS -> SavingsAssetsScreen(
@@ -542,7 +531,9 @@ class MainActivity : FragmentActivity() {
                             onDownloadPpOcrV4 = viewModel::downloadPpOcrV4Models,
                             onDeletePpOcrV4 = viewModel::deletePpOcrV4Models,
                             onRunOcrBenchmark = viewModel::runOcrTuningBenchmark,
-                            onClearOcrBenchmarks = viewModel::clearOcrBenchmarkRuns
+                            onClearOcrBenchmarks = viewModel::clearOcrBenchmarkRuns,
+                            onUpdateCloudModelPool = viewModel::updateCloudModelPool,
+                            onApplyCloudPoolToAllScenarios = viewModel::applyCloudPoolToAllScenarios
                         )
                     } else if (pendingApilotImport != null) {
                         com.example.ui.screens.ApilotImportReviewDialog(
@@ -615,17 +606,7 @@ class MainActivity : FragmentActivity() {
                             onToggleBlockedApp = viewModel::toggleBlockedAppPackage,
                             onAddCustomBlockedApp = viewModel::addCustomBlockedApp,
                             onSetEdgeStripConfig = viewModel::setEdgeStripConfig,
-                            onOpenStrokePad = { strokePadOpen = true }
-                        )
-                    }
-
-                    if (strokePadOpen) {
-                        GestureStrokePadDialog(
-                            config = gestureConfig,
-                            onStrokeRecognized = { trigger ->
-                                viewModel.handleGestureTriggered(trigger, readClipboardText())
-                            },
-                            onDismiss = { strokePadOpen = false }
+                            onOpenStrokePad = {}
                         )
                     }
 

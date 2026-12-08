@@ -844,7 +844,7 @@ class PaymentAccessibilityService : AccessibilityService() {
         serviceScope.launch {
             if (delayMs > 0L) delay(delayMs)
             try {
-                edgeOverlayManager?.showScanningIsland("光羽正在识别当前页…")
+                NotificationHelper.showParsingProgressIsland(applicationContext, "光羽正在识别当前页", "快速解析控件树与金额…")
                 val store = LocalSecureStore(applicationContext)
                 val prefs = store.getPreferencesOnce()
                 val fgPkg = resolveLiveForegroundPackage()
@@ -875,14 +875,13 @@ class PaymentAccessibilityService : AccessibilityService() {
 
                 // Stage 2: Android 11+ in-memory silent screenshot OCR (+ Stage 3 Cloud Vision / Hybrid LLM escalation)
                 if (needStage2Screenshot) {
-                    edgeOverlayManager?.dismissIsland()
                     edgeOverlayManager?.setTemporarilyHidden(true)
                     delay(75L)
                     val bmp = captureScreenBitmapApi30()
                     updateEdgeVisibilityForPackage(fgPkg)
 
                     if (bmp != null) {
-                        edgeOverlayManager?.showScanningIsland("正在精准识别商户与金额…")
+                        NotificationHelper.showParsingProgressIsland(applicationContext, "正在精准识别商户与金额", "本地 OCR + 智能校准中…")
                         try {
                             val ocr = com.example.ai.OnDeviceReceiptOcrEngine.recognizeAndExtract(
                                 bitmap = bmp,
@@ -970,6 +969,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                     }
                 }
 
+                NotificationHelper.dismissParsingProgressIsland(applicationContext)
                 val matchedRaw = bestRecord
                 if (matchedRaw == null) {
                     edgeOverlayManager?.dismissIsland()
@@ -1023,6 +1023,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Manual fallback capture failed", e)
+                NotificationHelper.dismissParsingProgressIsland(applicationContext)
                 edgeOverlayManager?.dismissIsland()
                 showBriefToast("补记识别失败，请重试或手动记一笔")
             }
@@ -1182,24 +1183,14 @@ class PaymentAccessibilityService : AccessibilityService() {
         val bookedRecord = parsed.copy(categoryId = categoryId)
         val (budgetHint, budgetRatio) = computeMonthlyBudgetAlertForIsland(db, bookedRecord.type)
 
-        val overlay = edgeOverlayManager
-        if (overlay != null) {
-            // Unified Super Island experience: NO redundant competing system Focus/Live notification!
-            overlay.showAutoBookedIsland(
-                record = bookedRecord,
-                budgetHint = budgetHint,
-                budgetRatio = budgetRatio
-            ) {
-                serviceScope.launch {
-                    runCatching {
-                        repo.undoAutoBookedTransaction(txId)
-                        showBriefToast("已撤回该笔自动记账")
-                    }
-                }
-            }
-        } else if (silentWithUndo) {
-            NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
-        }
+        // Genuine Xiaomi HyperOS Super Island / Android 16 Live Update (single unified system island, no stacked custom overlay!)
+        NotificationHelper.showAutoBookedWithUndoNotification(
+            context = applicationContext,
+            record = entity,
+            txId = txId,
+            budgetHint = budgetHint,
+            budgetRatio = budgetRatio
+        )
 
         NotificationCaptureDiagnostics.record(
             pkg = "超级岛($stageLabel)",
@@ -1397,23 +1388,13 @@ class PaymentAccessibilityService : AccessibilityService() {
             if (prefs.autoBookImmediately) {
                 val txId = repo.bookAutoRecordDirectly(entity)
                 val (budgetHint, budgetRatio) = computeMonthlyBudgetAlertForIsland(db, parsed.type)
-                val overlay = edgeOverlayManager
-                if (overlay != null) {
-                    overlay.showAutoBookedIsland(
-                        record = parsed,
-                        budgetHint = budgetHint,
-                        budgetRatio = budgetRatio
-                    ) {
-                        serviceScope.launch {
-                            runCatching {
-                                repo.undoAutoBookedTransaction(txId)
-                                showBriefToast("已撤回该笔自动记账")
-                            }
-                        }
-                    }
-                } else {
-                    NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
-                }
+                NotificationHelper.showAutoBookedWithUndoNotification(
+                    context = applicationContext,
+                    record = entity,
+                    txId = txId,
+                    budgetHint = budgetHint,
+                    budgetRatio = budgetRatio
+                )
                 NotificationCaptureDiagnostics.record(
                     pkg = "$pkg(支付页)",
                     snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
@@ -1483,27 +1464,17 @@ class PaymentAccessibilityService : AccessibilityService() {
             onUndoAutoBooked: (() -> Unit)? = null
         ): Boolean {
             val svc = activeInstanceRef?.get() ?: return false
-            val overlay = svc.edgeOverlayManager ?: return false
             if (autoBookedTxId != null) {
-                svc.serviceScope.launch {
-                    val db = AppDatabase.getInstance(svc.applicationContext)
-                    val (budgetHint, budgetRatio) = svc.computeMonthlyBudgetAlertForIsland(db, record.type)
-                    overlay.showAutoBookedIsland(
-                        record = record,
-                        budgetHint = budgetHint,
-                        budgetRatio = budgetRatio
-                    ) {
-                        onUndoAutoBooked?.invoke()
-                    }
-                }
-            } else {
-                svc.showDynamicIslandConfirmWithFallback(
-                    record = record,
-                    stageLabel = "通知捕获",
-                    darkTheme = true,
-                    extraHint = extraHint
-                )
+                // Auto-booked bills are delivered exclusively via genuine Xiaomi HyperOS Super Island / Android 16 Live Update!
+                return false
             }
+            val overlay = svc.edgeOverlayManager ?: return false
+            svc.showDynamicIslandConfirmWithFallback(
+                record = record,
+                stageLabel = "通知捕获",
+                darkTheme = true,
+                extraHint = extraHint
+            )
             return true
         }
 
@@ -1548,103 +1519,28 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Shows a pure, unified Luma Super Island multi-scenario preview (NO competing system focus popup!):
-         * - scenario 0: 记账确认岛（含一键切分类 + 一键切账户 + 智能标签）
-         * - scenario 1: 识别进度岛 → 自动展开为入账确认岛
-         * - scenario 2: 退款冲抵原单岛
-         * - scenario 3: 月度预算预警岛
+         * Triggers a genuine Xiaomi HyperOS 3/4 Super Island & Android 16 Live Update multi-scenario preview.
+         * - scenario 0: 自动记账成功超级岛
+         * - scenario 1: 识别进度岛 → 1.05 秒无缝升级为跨端校准结果岛
+         * - scenario 2: 退款冲抵原单超级岛
+         * - scenario 3: 月度预算 86% 进度预警超级岛
          */
         fun previewSuperIslandDemo(context: Context, scenario: Int = 0): Boolean {
-            val svc = activeInstanceRef?.get() ?: return false
-            val overlay = svc.edgeOverlayManager ?: return false
-            val demoAccounts = listOf("微信", "支付宝", "招商储蓄卡", "信用卡")
-
-            when (scenario) {
-                1 -> {
-                    overlay.showScanningIsland("光羽正在识别当前付款页…")
-                    svc.mainHandler.postDelayed({
-                        val demoRecord = ParsedNotificationRecord(
-                            sourceApp = "拼多多→微信",
-                            accountHint = "招商储蓄卡",
-                            merchant = "索尼 WH-1000XM5 耳机",
-                            amount = 1899.00,
-                            type = "EXPENSE",
-                            categoryId = "digital",
-                            rawText = "演示账单",
-                            tags = listOf("数码", "网购")
-                        )
-                        overlay.showFloatingConfirmCard(
-                            record = demoRecord,
-                            stageLabel = "跨端校准",
-                            darkTheme = true,
-                            extraHint = "已自动校准拼多多商品与招行卡扣款",
-                            accountOptions = demoAccounts,
-                            onConfirm = { catId, acc ->
-                                overlay.showAutoBookedIsland(demoRecord.copy(categoryId = catId, accountHint = acc)) {}
-                            },
-                            onDismiss = {}
-                        )
-                    }, 1250L)
-                }
-                2 -> {
-                    val refundDemo = ParsedNotificationRecord(
-                        sourceApp = "拼多多退款",
-                        accountHint = "微信",
-                        merchant = "运动跑鞋 · 退货退款",
-                        amount = 168.00,
-                        type = "REFUND",
-                        categoryId = "reimburse_in",
-                        rawText = "演示退款",
-                        tags = listOf("退款")
-                    )
-                    overlay.showFloatingConfirmCard(
-                        record = refundDemo,
-                        stageLabel = "退款关联",
-                        darkTheme = true,
-                        extraHint = "已自动关联原单：跑步运动鞋（冲抵后净支出 ¥0）",
-                        accountOptions = demoAccounts,
-                        onConfirm = { catId, acc ->
-                            overlay.showAutoBookedIsland(refundDemo.copy(categoryId = catId, accountHint = acc)) {}
-                        },
-                        onDismiss = {}
-                    )
-                }
-                3 -> {
-                    overlay.showBudgetAlertIsland(
-                        title = "月度预算提醒 · 本月已消费 ¥2,580",
-                        detail = "剩余可用额度 ¥420 · 建议控制非必要网购",
-                        ratio = 0.86f
-                    )
-                }
-                else -> {
-                    val demoRecord = ParsedNotificationRecord(
-                        sourceApp = "超级岛演示",
-                        accountHint = "微信",
-                        merchant = "瑞幸咖啡 · 生椰拿铁",
-                        amount = 16.80,
-                        type = "EXPENSE",
-                        categoryId = "drink",
-                        rawText = "演示账单（不写入真实账本）",
-                        tags = listOf("咖啡", "下午茶")
-                    )
-                    overlay.showFloatingConfirmCard(
-                        record = demoRecord,
-                        stageLabel = "超级岛",
-                        darkTheme = true,
-                        extraHint = "",
-                        accountOptions = demoAccounts,
-                        onConfirm = { catId, acc ->
-                            overlay.showAutoBookedIsland(
-                                record = demoRecord.copy(categoryId = catId, accountHint = acc),
-                                budgetHint = "本月预算已用 82% · 剩余 ¥540",
-                                budgetRatio = 0.82f
-                            ) {}
-                        },
-                        onDismiss = {}
-                    )
-                }
+            val appCtx = context.applicationContext
+            return if (scenario == 1) {
+                NotificationHelper.showParsingProgressIsland(
+                    context = appCtx,
+                    title = "正在跨端校准账单",
+                    subtitle = "关联拼多多商品与银行卡扣款…"
+                )
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    NotificationHelper.dismissParsingProgressIsland(appCtx)
+                    NotificationHelper.showRealSuperIslandScenarioDemo(appCtx, scenario = 1)
+                }, 1050L)
+                true
+            } else {
+                NotificationHelper.showRealSuperIslandScenarioDemo(appCtx, scenario = scenario)
             }
-            return true
         }
     }
 }

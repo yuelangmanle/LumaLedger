@@ -169,6 +169,24 @@ data class FinanceDashboardState(
 
     fun activeProfileFor(scenario: AiScenario): ApiProfile {
         val id = prefs.routing.profileIdFor(scenario)
+        if (id == ApiProfile.CLOUD_POOL_ROUTE_ID) {
+            val firstPoolId = prefs.cloudModelPool.routeIds.firstOrNull()
+            if (firstPoolId != null) {
+                com.example.ai.CloudModelPoolScheduler.resolveRouteToProfile(firstPoolId, prefs.apiProfiles)
+                    ?.let { return it }
+            }
+        }
+        val cloudPair = ApiProfile.extractCloudModelRoute(id)
+        if (cloudPair != null) {
+            val (providerId, modelId) = cloudPair
+            val provider = prefs.apiProfiles.firstOrNull { it.id == providerId }
+            if (provider != null) {
+                return provider.copy(
+                    modelName = modelId,
+                    supportsVision = provider.modelSupportsVision(modelId)
+                )
+            }
+        }
         return prefs.apiProfiles.firstOrNull { it.id == id }
             ?: prefs.apiProfiles.firstOrNull()
             ?: defaultApiProfiles().first()
@@ -176,29 +194,7 @@ data class FinanceDashboardState(
 
     fun activeRouteLabel(scenario: AiScenario): String {
         val id = prefs.routing.profileIdFor(scenario)
-        if (id == ApiProfile.MLKIT_OFFLINE_OCR_ID) {
-            return "ML Kit 极速离线 OCR"
-        }
-        val specificLocalId = ApiProfile.extractLocalModelId(id)
-        if (specificLocalId != null) {
-            val catalogName = LocalModelStoreManager.CATALOG.firstOrNull { it.id == specificLocalId }?.name
-            return "端侧 · ${catalogName ?: specificLocalId}"
-        }
-        val cloudModelRoute = ApiProfile.extractCloudModelRoute(id)
-        if (cloudModelRoute != null) {
-            val (providerId, modelId) = cloudModelRoute
-            val provider = prefs.apiProfiles.firstOrNull { it.id == providerId }
-            return if (provider != null) "${provider.name} · $modelId" else modelId
-        }
-        if (id == ApiProfile.LOCAL_LLM_ID) {
-            return if (prefs.localModelName.isNotBlank()) "端侧 · ${prefs.localModelName}" else "端侧本地模型"
-        }
-        val profile = activeProfileFor(scenario)
-        return if (!profile.isBuiltIn && profile.modelName.isNotBlank()) {
-            "${profile.name} · ${profile.modelName}"
-        } else {
-            profile.name
-        }
+        return com.example.ui.components.resolveRouteDisplayInfo(id, prefs).fullLabel
     }
 
     companion object {
@@ -1566,6 +1562,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 val name = LocalModelStoreManager.CATALOG.firstOrNull { it.id == modelId }?.name ?: modelId
                 "端侧 · $name"
             }
+            profileId == ApiProfile.CLOUD_POOL_ROUTE_ID -> "云端多模型轮询/顺延池"
             cloudModelRoute != null -> {
                 val (providerId, modelId) = cloudModelRoute
                 val providerName = dashboard.value.prefs.apiProfiles.firstOrNull { it.id == providerId }?.name ?: "云端服务商"
@@ -1574,6 +1571,25 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             else -> dashboard.value.prefs.apiProfiles.firstOrNull { it.id == profileId }?.name ?: "已更新"
         }
         showToast("已将「${scenario.displayName}」路由至 $displayLabel")
+    }
+
+    fun updateCloudModelPool(config: com.example.ai.CloudModelPoolConfig) = viewModelScope.launch {
+        secureStore.saveCloudModelPool(config)
+    }
+
+    fun applyCloudPoolToAllScenarios() = viewModelScope.launch {
+        val pool = dashboard.value.prefs.cloudModelPool
+        if (pool.routeIds.isEmpty()) {
+            showToast("请先向多模型池添加至少 1 个云端模型", isWarning = true)
+            return@launch
+        }
+        if (!pool.enabled) {
+            secureStore.saveCloudModelPool(pool.copy(enabled = true))
+        }
+        AiScenario.entries.forEach { scenario ->
+            secureStore.setScenarioRouting(scenario, ApiProfile.CLOUD_POOL_ROUTE_ID)
+        }
+        showToast("已为全部 AI 场景启用云端多模型${pool.strategy.label}（${pool.routeIds.size} 个模型）")
     }
 
     fun updateLocalOcrTuning(config: com.example.ai.LocalOcrTuningConfig) = viewModelScope.launch {

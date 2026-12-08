@@ -149,7 +149,6 @@ fun LedgerScreen(
     onDismissAutoRecord: (Long) -> Unit,
     backgroundParseRunningCount: Int = 0,
     onSimulateAutoNotify: () -> Unit,
-    onOpenStrokePad: () -> Unit,
     onBatchModeChanged: (Boolean) -> Unit = {},
     onPreviewLocalRules: (String) -> RuleTraceReport = { LocalRuleEngine.evaluateWithTrace(it) },
     onInstantBookDrafts: (List<ParsedTransactionDraft>) -> Unit = {}
@@ -283,27 +282,6 @@ fun LedgerScreen(
                         eyebrow = "LUMALEDGER · ${state.activeCycle.shortRangeLabel}",
                         title = "账本明细",
                         trailing = {
-                            val strokeInteraction = remember { MutableInteractionSource() }
-                            Box(
-                                modifier = Modifier
-                                    .testTag("ledger_stroke_pad_button")
-                                    .lumaTactilePress(strokeInteraction, pressedScale = 0.93f)
-                                    .size(42.dp)
-                                    .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
-                                    .clickable(interactionSource = strokeInteraction, indication = null) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenStrokePad()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = LumaIcons.Gesture,
-                                    contentDescription = "打开屏幕手势画板",
-                                    tint = luma.champagne,
-                                    modifier = Modifier.size(19.dp)
-                                )
-                            }
-
                             val privacyInteraction = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
@@ -411,9 +389,13 @@ fun LedgerScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(modifier = Modifier.weight(1f, fill = false)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .padding(end = 10.dp)
+                        ) {
                             val ledger = state.selectedLedger
                             val ledgerColor = Color(ledger?.accentHex ?: 0xFF9A7B4F)
                             val ledgerInteraction = remember { MutableInteractionSource() }
@@ -443,8 +425,10 @@ fun LedgerScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
+                                    softWrap = false,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
+                                Spacer(Modifier.width(2.dp))
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = "切换账本",
@@ -453,7 +437,6 @@ fun LedgerScreen(
                                 )
                             }
                         }
-                        Spacer(Modifier.weight(1f))
 
                         Row(
                             modifier = Modifier

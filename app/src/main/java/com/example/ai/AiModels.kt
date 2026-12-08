@@ -60,6 +60,7 @@ data class ApiProfile(
         const val BUILTIN_GEMINI_ID = "builtin_gemini_firebase"
         const val LOCAL_LLM_ID = "local_litert_lm"
         const val MLKIT_OFFLINE_OCR_ID = "mlkit_offline_ocr"
+        const val CLOUD_POOL_ROUTE_ID = "cloud_model_pool"
         const val LOCAL_MODEL_PREFIX = "local_model::"
         const val CLOUD_MODEL_PREFIX = "cloud_model::"
 
@@ -122,6 +123,108 @@ data class ScenarioRouting(
         AiScenario.BATCH_PARSE -> batchParseProfileId
         AiScenario.RECEIPT_OCR -> receiptOcrProfileId
         AiScenario.AUTO_NOTIFY -> autoNotifyProfileId
+    }
+}
+
+enum class CloudPoolStrategy(val label: String, val subtitle: String) {
+    FAILOVER("故障自动顺延", "优先调用首位模型，遇到 429 限流、超时或报错时自动切到下一个"),
+    ROUND_ROBIN("多模型轮番调用", "每次调用自动轮换池内下一个模型均摊配额，若报错仍自动顺延");
+
+    companion object {
+        fun fromKey(raw: String?): CloudPoolStrategy =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: FAILOVER
+    }
+}
+
+@Immutable
+data class CloudModelPoolConfig(
+    val enabled: Boolean = false,
+    val strategy: CloudPoolStrategy = CloudPoolStrategy.FAILOVER,
+    val routeIds: List<String> = emptyList()
+)
+
+/**
+ * Pure-Kotlin deterministic scheduler for Cloud Multi-Model Failover & Round-Robin pools.
+ */
+object CloudModelPoolScheduler {
+    private val roundRobinCursor = java.util.concurrent.atomic.AtomicInteger(0)
+
+    fun resetCursorForTest() {
+        roundRobinCursor.set(0)
+    }
+
+    fun resolveRouteToProfile(routeId: String, profiles: List<ApiProfile>): ApiProfile? {
+        val cloudPair = ApiProfile.extractCloudModelRoute(routeId)
+        if (cloudPair != null) {
+            val (providerId, modelId) = cloudPair
+            val provider = profiles.firstOrNull { it.id == providerId && it.engineType == AiEngineType.CUSTOM_CLOUD_API }
+                ?: return null
+            return provider.copy(
+                modelName = modelId,
+                supportsVision = provider.modelSupportsVision(modelId)
+            )
+        }
+        val direct = profiles.firstOrNull { it.id == routeId && it.engineType == AiEngineType.CUSTOM_CLOUD_API }
+            ?: return null
+        return direct
+    }
+
+    /**
+     * Builds the ordered list of cloud models to attempt for a single AI request:
+     * - Resolves valid `cloud_model::<providerId>::<modelId>` entries from [pool].
+     * - In `ROUND_ROBIN` mode, rotates the starting index on each call while retaining the full tail for automatic failover.
+     * - In `FAILOVER` mode, preserves user priority order (putting [primaryProfile] first when supplied).
+     * - When [requireVision] is true, vision-capable candidates are ordered ahead of text-only candidates.
+     */
+    fun buildAttemptOrder(
+        pool: CloudModelPoolConfig,
+        profiles: List<ApiProfile>,
+        primaryProfile: ApiProfile? = null,
+        requireVision: Boolean = false,
+        advanceCursor: Boolean = true
+    ): List<ApiProfile> {
+        val resolvedPool = pool.routeIds.mapNotNull { resolveRouteToProfile(it, profiles) }
+        val deduped = LinkedHashMap<String, ApiProfile>()
+
+        fun putIfAbsent(p: ApiProfile) {
+            val key = "${p.id}::${p.modelName.trim()}"
+            if (key !in deduped && p.baseUrl.isNotBlank() && p.modelName.isNotBlank()) {
+                deduped[key] = p
+            }
+        }
+
+        if (pool.strategy == CloudPoolStrategy.ROUND_ROBIN && resolvedPool.isNotEmpty()) {
+            resolvedPool.forEach(::putIfAbsent)
+            if (primaryProfile != null && primaryProfile.engineType == AiEngineType.CUSTOM_CLOUD_API) {
+                putIfAbsent(primaryProfile)
+            }
+        } else {
+            if (primaryProfile != null && primaryProfile.engineType == AiEngineType.CUSTOM_CLOUD_API) {
+                putIfAbsent(primaryProfile)
+            }
+            resolvedPool.forEach(::putIfAbsent)
+        }
+
+        val ordered = deduped.values.toList()
+        if (ordered.isEmpty()) return emptyList()
+
+        val visionSorted = if (requireVision) {
+            val visionOnly = ordered.filter { it.modelSupportsVision(it.modelName) }
+            val textOnly = ordered.filterNot { it.modelSupportsVision(it.modelName) }
+            if (visionOnly.isNotEmpty()) visionOnly + textOnly else ordered
+        } else {
+            ordered
+        }
+
+        if (pool.strategy == CloudPoolStrategy.ROUND_ROBIN && visionSorted.size > 1) {
+            val idx = if (advanceCursor) {
+                (roundRobinCursor.getAndIncrement() and 0x7FFFFFFF) % visionSorted.size
+            } else {
+                (roundRobinCursor.get() and 0x7FFFFFFF) % visionSorted.size
+            }
+            return visionSorted.drop(idx) + visionSorted.take(idx)
+        }
+        return visionSorted
     }
 }
 

@@ -1,5 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,12 +41,14 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import android.view.WindowManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -102,10 +108,22 @@ fun LumaGlassDialog(
         )
     ) {
         LumaEdgeToEdgeDialogWindowEffect()
+        val enterProgress = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.78f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+        val p = enterProgress.value.coerceIn(0f, 1.05f)
+        val scrimAlpha = (if (luma.isDark) 0.54f else 0.32f) * p.coerceIn(0f, 1f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (luma.isDark) 0.54f else 0.32f))
+                .background(Color.Black.copy(alpha = scrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -121,6 +139,13 @@ fun LumaGlassDialog(
                 modifier = modifier
                     .fillMaxWidth(0.92f)
                     .widthIn(max = 440.dp)
+                    .graphicsLayer {
+                        val s = 0.93f + 0.07f * p
+                        scaleX = s
+                        scaleY = s
+                        alpha = p.coerceIn(0f, 1f)
+                        translationY = (1f - p.coerceIn(0f, 1f)) * 28f
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -131,6 +156,12 @@ fun LumaGlassDialog(
                         elevation = 20.dp,
                         tintAlpha = if (luma.isDark) 0.92f else 0.95f,
                         borderWidth = 0.9.dp
+                    )
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = 0.84f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
                     )
                     .padding(22.dp)
             ) {
@@ -505,10 +536,22 @@ fun LumaBottomSheet(
     ) {
         LumaEdgeToEdgeDialogWindowEffect()
         androidx.activity.compose.BackHandler(onBack = onDismiss)
+        val sheetProgress = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            sheetProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.82f,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        }
+        val sp = sheetProgress.value.coerceIn(0f, 1.04f)
+        val sheetScrimAlpha = (if (luma.isDark) 0.56f else 0.34f) * sp.coerceIn(0f, 1f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (luma.isDark) 0.56f else 0.34f))
+                .background(Color.Black.copy(alpha = sheetScrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -521,6 +564,10 @@ fun LumaBottomSheet(
                 modifier = modifier
                     .fillMaxWidth()
                     .widthIn(max = 620.dp)
+                    .graphicsLayer {
+                        translationY = (1f - sp) * 180f
+                        alpha = (0.35f + 0.65f * sp).coerceIn(0f, 1f)
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -531,6 +578,12 @@ fun LumaBottomSheet(
                         elevation = 24.dp,
                         tintAlpha = if (luma.isDark) 0.95f else 0.98f,
                         borderWidth = 0.9.dp
+                    )
+                    .animateContentSize(
+                        animationSpec = spring(
+                            dampingRatio = 0.86f,
+                            stiffness = Spring.StiffnessMediumLow
+                        )
                     )
                     .navigationBarsPadding()
                     .imePadding()
@@ -606,9 +659,11 @@ fun <T> LumaGlassOptionPickerDialog(
             options.forEach { option ->
                 val isSelected = option.value == selectedValue
                 val accent = option.dotColor ?: luma.champagne
+                val optionInteraction = remember { MutableInteractionSource() }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .lumaTactilePress(optionInteraction, pressedScale = 0.982f)
                         .clip(RoundedCornerShape(16.dp))
                         .background(
                             if (isSelected) accent.copy(alpha = if (luma.isDark) 0.22f else 0.13f)
@@ -619,7 +674,7 @@ fun <T> LumaGlassOptionPickerDialog(
                             color = if (isSelected) accent.copy(alpha = 0.52f) else luma.glassBorderSubtle,
                             shape = RoundedCornerShape(16.dp)
                         )
-                        .clickable {
+                        .clickable(interactionSource = optionInteraction, indication = null) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onSelect(option.value)
                             onDismiss()

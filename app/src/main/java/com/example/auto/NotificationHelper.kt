@@ -37,6 +37,9 @@ data class HyperOsIslandCapability(
     val isHyperOs4OrLater: Boolean
         get() = protocolVersion >= 4 || (isXiaomiDevice && hasSuperIslandFeature && supportsAndroid16LiveUpdates)
 
+    val canRenderSuperIsland: Boolean
+        get() = canShowSystemFocus || canPostPromotedUpdates
+
     val badgeLabel: String
         get() = when {
             canShowSystemFocus && isHyperOs4OrLater -> "澎湃 OS 4 超级岛已放行"
@@ -170,10 +173,17 @@ object NotificationHelper {
         )
     }
 
+    private const val PARSING_ISLAND_NOTIF_ID = 9970
+    private const val BUDGET_ALERT_ISLAND_NOTIF_ID = 9972
+    private const val DEMO_ISLAND_NOTIF_ID = 9981
+
     /**
-     * Clean, non-competing standard notification used ONLY as a quiet fallback when Luma Super Island
-     * overlay is unavailable (never fires competing system Focus / Android 16 Promoted Ongoing pills).
+     * Builds a genuine Xiaomi HyperOS 2/3/4 Super Island (`miui.focus.param`) AND Android 16 (API 36)
+     * Promoted Live Update (`android.requestPromotedOngoing` + `android.shortCriticalText`) notification.
+     *
+     * Never stacks a duplicate fake overlay on top — this IS the native system Super Island capsule.
      */
+    @SuppressLint("PrivateApi")
     private fun buildLiveUpdateNotification(
         context: Context,
         title: String,
@@ -182,16 +192,101 @@ object NotificationHelper {
         openPending: PendingIntent,
         timeoutMs: Long,
         hyperExtras: Bundle,
-        actions: List<Pair<String, PendingIntent>>
+        actions: List<Pair<String, PendingIntent>>,
+        ongoingForIsland: Boolean = true,
+        progressPercent: Int? = null,
+        indeterminateProgress: Boolean = false
     ): Notification {
+        val mergedExtras = Bundle().apply {
+            if (!hyperExtras.isEmpty) {
+                putAll(hyperExtras)
+            }
+            if (ongoingForIsland) {
+                putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
+            }
+            val cleanChip = shortCriticalChipText.trim().take(12)
+            if (cleanChip.isNotEmpty()) {
+                putString(EXTRA_SHORT_CRITICAL_TEXT, cleanChip)
+            }
+        }
+
+        // Native Notification.Builder path on Android 8+ so API 36 promoted live-update setters
+        // and Xiaomi HyperOS Bundle Parcelables (`miui.focus.pics`, `miui.focus.actions`) pass through cleanly.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return runCatching {
+                val nb = Notification.Builder(context, CHANNEL_AUTO_RECORD)
+                    .setSmallIcon(R.mipmap.ic_launcher)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(Notification.BigTextStyle().bigText(body))
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setOngoing(ongoingForIsland)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .setContentIntent(openPending)
+                    .addExtras(mergedExtras)
+
+                if (timeoutMs > 0L) {
+                    nb.setTimeoutAfter(timeoutMs)
+                }
+                if (indeterminateProgress) {
+                    nb.setProgress(100, 0, true)
+                } else if (progressPercent != null) {
+                    nb.setProgress(100, progressPercent.coerceIn(0, 100), false)
+                }
+
+                // Android 16 (API 36) official Promoted Ongoing Live Update setters via safe reflection
+                if (Build.VERSION.SDK_INT >= 36) {
+                    if (ongoingForIsland) {
+                        runCatching {
+                            Notification.Builder::class.java
+                                .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                                .invoke(nb, true)
+                        }
+                    }
+                    val cleanChip = shortCriticalChipText.trim().take(12)
+                    if (cleanChip.isNotEmpty()) {
+                        runCatching {
+                            Notification.Builder::class.java
+                                .getMethod("setShortCriticalText", CharSequence::class.java)
+                                .invoke(nb, cleanChip)
+                        }
+                    }
+                }
+
+                actions.forEach { (label, pi) ->
+                    val icon = Icon.createWithResource(context, R.mipmap.ic_launcher)
+                    nb.addAction(Notification.Action.Builder(icon, label, pi).build())
+                }
+                nb.build()
+            }.getOrElse {
+                buildCompatNotification(
+                    context = context,
+                    title = title,
+                    body = body,
+                    openPending = openPending,
+                    timeoutMs = timeoutMs,
+                    extras = mergedExtras,
+                    actions = actions,
+                    ongoingForIsland = ongoingForIsland,
+                    progressPercent = progressPercent,
+                    indeterminateProgress = indeterminateProgress
+                )
+            }
+        }
+
         return buildCompatNotification(
             context = context,
             title = title,
             body = body,
             openPending = openPending,
             timeoutMs = timeoutMs,
-            extras = Bundle.EMPTY,
-            actions = actions
+            extras = mergedExtras,
+            actions = actions,
+            ongoingForIsland = ongoingForIsland,
+            progressPercent = progressPercent,
+            indeterminateProgress = indeterminateProgress
         )
     }
 
@@ -202,15 +297,28 @@ object NotificationHelper {
         openPending: PendingIntent,
         timeoutMs: Long,
         extras: Bundle,
-        actions: List<Pair<String, PendingIntent>>
+        actions: List<Pair<String, PendingIntent>>,
+        ongoingForIsland: Boolean = false,
+        progressPercent: Int? = null,
+        indeterminateProgress: Boolean = false
     ): Notification {
         val builder = NotificationCompat.Builder(context, CHANNEL_AUTO_RECORD)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
             .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setOngoing(ongoingForIsland)
             .setContentIntent(openPending)
+        if (indeterminateProgress) {
+            builder.setProgress(100, 0, true)
+        } else if (progressPercent != null) {
+            builder.setProgress(100, progressPercent.coerceIn(0, 100), false)
+        }
         if (!extras.isEmpty) {
             builder.addExtras(extras)
         }
@@ -223,12 +331,62 @@ object NotificationHelper {
         return builder.build()
     }
 
+    /**
+     * Shows a live Xiaomi HyperOS Super Island / Android 16 Live Update while OCR / AI parses a payment screen.
+     */
+    fun showParsingProgressIsland(
+        context: Context,
+        title: String = "正在识别当前账单",
+        subtitle: String = "光羽离线引擎分析商户与实付金额…"
+    ) {
+        ensureChannel(context)
+        if (!canPostNotifications(context)) return
+        val openPending = buildOpenAppPendingIntent(context, PARSING_ISLAND_NOTIF_ID)
+        val hyperExtras = buildHyperOsFocusExtras(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            amountText = "识别中…",
+            isPositive = false,
+            statusBadge = "解析中",
+            primaryActionLabel = null,
+            primaryActionIntent = null,
+            secondaryActionLabel = null,
+            secondaryActionIntent = null,
+            progressPercent = 45,
+            islandTimeoutSec = 10
+        )
+        val notification = buildLiveUpdateNotification(
+            context = context,
+            title = title,
+            body = subtitle,
+            shortCriticalChipText = "识别中",
+            openPending = openPending,
+            timeoutMs = 10_000L,
+            hyperExtras = hyperExtras,
+            actions = emptyList(),
+            ongoingForIsland = true,
+            indeterminateProgress = true
+        )
+        try {
+            NotificationManagerCompat.from(context).notify(PARSING_ISLAND_NOTIF_ID, notification)
+        } catch (_: SecurityException) {
+        }
+    }
+
+    fun dismissParsingProgressIsland(context: Context) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(PARSING_ISLAND_NOTIF_ID)
+        }
+    }
+
     fun showConfirmationNotification(context: Context, record: PendingAutoRecordEntity) {
         ensureChannel(context)
         if (!canPostNotifications(context)) return
 
         val notifId = (record.id.toInt() and 0x7FFF) + 4000
-        val sign = if (record.type == "INCOME" || record.type == "REFUND") "+" else "-"
+        val isPos = record.type == "INCOME" || record.type == "REFUND"
+        val sign = if (isPos) "+" else "-"
         val amountText = "$sign¥${String.format(Locale.US, "%.2f", record.amount)}"
         val catName = FinanceCatalog.findCategory(record.categoryId).name
         val typeTitle = if (record.type == "REFUND") "监测到退款" else "监测到${record.sourceApp}"
@@ -260,6 +418,20 @@ object NotificationHelper {
         )
 
         val primaryLabel = if (record.type == "REFUND") "退款冲抵" else "一键入账"
+        val subLine = "$catName · ${record.accountHint.ifBlank { record.sourceApp }}"
+        val hyperExtras = buildHyperOsFocusExtras(
+            context = context,
+            title = record.merchant.ifBlank { typeTitle },
+            subtitle = subLine,
+            amountText = amountText,
+            isPositive = isPos,
+            statusBadge = if (record.type == "REFUND") "待冲抵" else "待入账",
+            primaryActionLabel = primaryLabel,
+            primaryActionIntent = confirmPending,
+            secondaryActionLabel = "忽略",
+            secondaryActionIntent = dismissPending,
+            islandTimeoutSec = 15
+        )
         val notification = buildLiveUpdateNotification(
             context = context,
             title = "$typeTitle · $amountText",
@@ -267,8 +439,9 @@ object NotificationHelper {
             shortCriticalChipText = amountText,
             openPending = openPending,
             timeoutMs = 45_000L,
-            hyperExtras = Bundle.EMPTY,
-            actions = listOf(primaryLabel to confirmPending, "忽略" to dismissPending)
+            hyperExtras = hyperExtras,
+            actions = listOf(primaryLabel to confirmPending, "忽略" to dismissPending),
+            ongoingForIsland = true
         )
 
         try {
@@ -278,20 +451,25 @@ object NotificationHelper {
     }
 
     /**
-     * Clean fallback notification shown only when Luma Super Island overlay is not active.
+     * Genuine Xiaomi HyperOS 3/4 Super Island & Android 16 Live Update for instant auto-booked bills
+     * with 1-tap Undo directly inside the system Super Island card.
      */
     fun showAutoBookedWithUndoNotification(
         context: Context,
         record: PendingAutoRecordEntity,
-        txId: Long
+        txId: Long,
+        budgetHint: String = "",
+        budgetRatio: Float = 0f
     ) {
         ensureChannel(context)
         if (!canPostNotifications(context)) return
 
         val notifId = (txId.toInt() and 0x7FFF) + 9000
-        val sign = if (record.type == "INCOME" || record.type == "REFUND") "+" else "-"
+        val isPos = record.type == "INCOME" || record.type == "REFUND"
+        val sign = if (isPos) "+" else "-"
         val amountText = "$sign¥${String.format(Locale.US, "%.2f", record.amount)}"
         val catName = FinanceCatalog.findCategory(record.categoryId).name
+        val accountLabel = record.accountHint.ifBlank { record.sourceApp }
 
         val openPending = buildOpenAppPendingIntent(context, notifId)
         val undoIntent = Intent(context, AutoRecordActionReceiver::class.java).apply {
@@ -306,15 +484,43 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val islandSub = if (budgetHint.isNotBlank()) {
+            "$catName · $budgetHint"
+        } else {
+            "$catName · $accountLabel"
+        }
+        val progressPct = if (budgetRatio >= 0.80f) (budgetRatio * 100f).toInt().coerceIn(80, 100) else null
+        val hyperExtras = buildHyperOsFocusExtras(
+            context = context,
+            title = record.merchant.ifBlank { record.sourceApp },
+            subtitle = islandSub,
+            amountText = amountText,
+            isPositive = isPos,
+            statusBadge = if (record.type == "REFUND") "已冲抵" else "已自动记账",
+            primaryActionLabel = "误记撤回",
+            primaryActionIntent = undoPending,
+            secondaryActionLabel = null,
+            secondaryActionIntent = null,
+            progressPercent = progressPct,
+            islandTimeoutSec = 10
+        )
+
+        val bodyText = buildString {
+            append("${record.merchant} · 分类「$catName」· $accountLabel")
+            if (budgetHint.isNotBlank()) append(" · $budgetHint")
+        }
+
         val notification = buildLiveUpdateNotification(
             context = context,
-            title = "已自动记账 · ${record.sourceApp} $amountText",
-            body = "${record.merchant} · 分类「$catName」· 如有误判点下方一键撤回",
-            shortCriticalChipText = "已记 $amountText",
+            title = "已自动记账 · $amountText",
+            body = bodyText,
+            shortCriticalChipText = amountText,
             openPending = openPending,
-            timeoutMs = 30_000L,
-            hyperExtras = Bundle.EMPTY,
-            actions = listOf("误记撤回" to undoPending)
+            timeoutMs = 15_000L,
+            hyperExtras = hyperExtras,
+            actions = listOf("误记撤回" to undoPending),
+            ongoingForIsland = true,
+            progressPercent = progressPct
         )
 
         try {
@@ -324,27 +530,147 @@ object NotificationHelper {
     }
 
     /**
-     * Clean non-destructive fallback test notification when Super Island overlay is not running.
+     * Genuine Xiaomi HyperOS 3/4 Super Island & Android 16 Live Update for Monthly Budget Warning (>=80% / >=100%).
      */
-    fun showHyperOsIslandTestNotification(context: Context) {
+    fun showBudgetAlertSuperIsland(
+        context: Context,
+        title: String,
+        detail: String,
+        ratio: Float
+    ) {
         ensureChannel(context)
         if (!canPostNotifications(context)) return
-        val notifId = 9981
-        val openPending = buildOpenAppPendingIntent(context, notifId)
+        val pct = (ratio * 100f).toInt().coerceIn(0, 100)
+        val openPending = buildOpenAppPendingIntent(context, BUDGET_ALERT_ISLAND_NOTIF_ID)
+        val hyperExtras = buildHyperOsFocusExtras(
+            context = context,
+            title = title.take(14),
+            subtitle = detail.take(22),
+            amountText = "${(ratio * 100f).toInt()}%",
+            isPositive = false,
+            statusBadge = if (ratio >= 1f) "预算超支" else "预算预警",
+            primaryActionLabel = null,
+            primaryActionIntent = null,
+            secondaryActionLabel = null,
+            secondaryActionIntent = null,
+            progressPercent = pct,
+            islandTimeoutSec = 10
+        )
         val notification = buildLiveUpdateNotification(
             context = context,
-            title = "光羽记账通知测试 · -¥16.80",
-            body = "瑞幸咖啡 · 生椰拿铁 · 饮品（开启无障碍后即可使用专属挖孔超级岛）",
-            shortCriticalChipText = "-¥16.80",
+            title = title,
+            body = detail,
+            shortCriticalChipText = "预算${(ratio * 100f).toInt()}%",
             openPending = openPending,
-            timeoutMs = 8_000L,
-            hyperExtras = Bundle.EMPTY,
-            actions = emptyList()
+            timeoutMs = 12_000L,
+            hyperExtras = hyperExtras,
+            actions = emptyList(),
+            ongoingForIsland = true,
+            progressPercent = pct
         )
         try {
-            NotificationManagerCompat.from(context).notify(notifId, notification)
+            NotificationManagerCompat.from(context).notify(BUDGET_ALERT_ISLAND_NOTIF_ID, notification)
         } catch (_: SecurityException) {
         }
+    }
+
+    /**
+     * Multi-scenario REAL Xiaomi HyperOS 3/4 Super Island + Android 16 Live Update preview.
+     * Works with Notification permission alone (no Accessibility overlay stacking!).
+     * - 0: 自动记账成功超级岛（含一键撤回）
+     * - 1: 跨端电商+银行卡校准超级岛（先展示识别进度，1.1 秒无缝更新为结果岛）
+     * - 2: 退款冲抵原单超级岛
+     * - 3: 月度预算 86% 进度条预警超级岛
+     */
+    fun showRealSuperIslandScenarioDemo(context: Context, scenario: Int = 0): Boolean {
+        ensureChannel(context)
+        if (!canPostNotifications(context)) return false
+        val openPending = buildOpenAppPendingIntent(context, DEMO_ISLAND_NOTIF_ID)
+
+        val (title, subtitle, amountText, isPos, badge, progressPct, chipText) = when (scenario) {
+            1 -> DemoIslandPayload(
+                title = "索尼 WH-1000XM5",
+                subtitle = "拼多多→招商储蓄卡 · 数码",
+                amountText = "-¥1899.00",
+                isPos = false,
+                badge = "跨端校准",
+                progressPct = null,
+                chipText = "-¥1899"
+            )
+            2 -> DemoIslandPayload(
+                title = "运动跑鞋退货退款",
+                subtitle = "已冲抵原单 · 微信收款",
+                amountText = "+¥168.00",
+                isPos = true,
+                badge = "退款冲抵",
+                progressPct = null,
+                chipText = "+¥168"
+            )
+            3 -> DemoIslandPayload(
+                title = "月度预算已用 86%",
+                subtitle = "本月已花 ¥2,580 · 剩余 ¥420",
+                amountText = "86%",
+                isPos = false,
+                badge = "预算预警",
+                progressPct = 86,
+                chipText = "预算86%"
+            )
+            else -> DemoIslandPayload(
+                title = "瑞幸咖啡 · 生椰拿铁",
+                subtitle = "咖啡奶茶 · 微信支付",
+                amountText = "-¥16.80",
+                isPos = false,
+                badge = "已自动记账",
+                progressPct = null,
+                chipText = "-¥16.80"
+            )
+        }
+
+        val hyperExtras = buildHyperOsFocusExtras(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            amountText = amountText,
+            isPositive = isPos,
+            statusBadge = badge,
+            primaryActionLabel = null,
+            primaryActionIntent = null,
+            secondaryActionLabel = null,
+            secondaryActionIntent = null,
+            progressPercent = progressPct,
+            islandTimeoutSec = 10
+        )
+
+        val notification = buildLiveUpdateNotification(
+            context = context,
+            title = "$title · $amountText",
+            body = "$subtitle（演示体验，不会写入真实账本）",
+            shortCriticalChipText = chipText,
+            openPending = openPending,
+            timeoutMs = 10_000L,
+            hyperExtras = hyperExtras,
+            actions = emptyList(),
+            ongoingForIsland = true,
+            progressPercent = progressPct
+        )
+        return runCatching {
+            NotificationManagerCompat.from(context).notify(DEMO_ISLAND_NOTIF_ID, notification)
+            true
+        }.getOrDefault(false)
+    }
+
+    private data class DemoIslandPayload(
+        val title: String,
+        val subtitle: String,
+        val amountText: String,
+        val isPos: Boolean,
+        val badge: String,
+        val progressPct: Int?,
+        val chipText: String
+    )
+
+    fun showHyperOsIslandTestNotification(context: Context) {
+        showRealSuperIslandScenarioDemo(context, scenario = 0)
     }
 
     /**
@@ -355,6 +681,7 @@ object NotificationHelper {
      * - `tickerPic` & `picInfo.pic` bound to `miui.focus.pics` Bundle Icon (`miui.focus.pic_app`)
      * - `bigIslandArea` (left icon+text, right highlight amount+status)
      * - `smallIslandArea` (`combinePicInfo` with app icon + amount)
+     * - Optional `progressInfo` for budget threshold & live parsing progress
      * - `actions` bound to `miui.focus.actions` Bundle (`Notification.Action`)
      * - Strictly bounded < 3072 bytes per Xiaomi HyperOS Focus Notification specification.
      */
@@ -365,9 +692,16 @@ object NotificationHelper {
         isPositive: Boolean,
         statusBadge: String,
         primaryActionLabel: String? = null,
-        secondaryActionLabel: String? = null
+        secondaryActionLabel: String? = null,
+        progressPercent: Int? = null,
+        islandTimeoutSec: Int = 8
     ): String {
-        val highlight = if (isPositive) "#22C55E" else "#E5C898"
+        val highlight = when {
+            progressPercent != null && progressPercent >= 95 -> "#EF4444"
+            progressPercent != null && progressPercent >= 80 -> "#F59E0B"
+            isPositive -> "#22C55E"
+            else -> "#E5C898"
+        }
         val cleanTitle = title.trim().take(14).ifBlank { "光羽记账" }
         val cleanSub = subtitle.trim().take(22)
         val cleanAmt = amountText.trim().take(14)
@@ -377,7 +711,7 @@ object NotificationHelper {
             put("islandProperty", 1)
             put("islandOrder", true)
             put("dismissIsland", false)
-            put("islandTimeout", 8)
+            put("islandTimeout", islandTimeoutSec.coerceIn(4, 30))
             put("highlightColor", highlight)
             put("bigIslandArea", JSONObject().apply {
                 put("imageTextInfoLeft", JSONObject().apply {
@@ -447,6 +781,13 @@ object NotificationHelper {
                 put("colorTitle", highlight)
                 put("showDivider", false)
             })
+            if (progressPercent != null) {
+                put("progressInfo", JSONObject().apply {
+                    put("progress", progressPercent.coerceIn(0, 100))
+                    put("colorProgress", highlight)
+                    put("isCCW", false)
+                })
+            }
             if (actionsArray.length() > 0) {
                 put("actions", actionsArray)
             }
@@ -468,7 +809,9 @@ object NotificationHelper {
         primaryActionLabel: String?,
         primaryActionIntent: PendingIntent?,
         secondaryActionLabel: String?,
-        secondaryActionIntent: PendingIntent?
+        secondaryActionIntent: PendingIntent?,
+        progressPercent: Int? = null,
+        islandTimeoutSec: Int = 8
     ): Bundle = Bundle().apply {
         val focusJson = buildHyperOsFocusParamJson(
             title = title,
@@ -477,19 +820,21 @@ object NotificationHelper {
             isPositive = isPositive,
             statusBadge = statusBadge,
             primaryActionLabel = if (primaryActionIntent != null) primaryActionLabel else null,
-            secondaryActionLabel = if (secondaryActionIntent != null) secondaryActionLabel else null
+            secondaryActionLabel = if (secondaryActionIntent != null) secondaryActionLabel else null,
+            progressPercent = progressPercent,
+            islandTimeoutSec = islandTimeoutSec
         )
         if (focusJson.toByteArray(Charsets.UTF_8).size < 3072) {
             putString("miui.focus.param", focusJson)
             putString("miui.focus.ticker", "光羽 $amountText · ${title.take(10)}")
-            // Official Xiaomi HyperOS 2/3 Icon resource bundle (`miui.focus.pics`)
+            // Official Xiaomi HyperOS 2/3/4 Icon resource bundle (`miui.focus.pics`)
             runCatching {
                 val picsBundle = Bundle().apply {
                     putParcelable(PIC_KEY_APP_ICON, Icon.createWithResource(context, R.mipmap.ic_launcher))
                 }
                 putBundle("miui.focus.pics", picsBundle)
             }
-            // Official Xiaomi HyperOS 2/3 Action bundle (`miui.focus.actions`)
+            // Official Xiaomi HyperOS 2/3/4 Action bundle (`miui.focus.actions`)
             if (primaryActionIntent != null || secondaryActionIntent != null) {
                 runCatching {
                     val actionsBundle = Bundle()

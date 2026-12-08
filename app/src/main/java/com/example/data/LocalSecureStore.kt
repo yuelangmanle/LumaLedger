@@ -17,6 +17,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.ai.AiEngineType
 import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
+import com.example.ai.CloudModelPoolConfig
+import com.example.ai.CloudPoolStrategy
 import com.example.ai.CustomLocalRule
 import com.example.ai.LearnedCorrectionRule
 import com.example.ai.LocalOcrEngineMode
@@ -81,7 +83,8 @@ data class UserPreferencesState(
     val apilotCustomPackageName: String = "",
     val receiptCloudVisionFallbackEnabled: Boolean = true,
     val accountBankAliases: Map<Long, List<String>> = emptyMap(),
-    val localOcrTuning: LocalOcrTuningConfig = LocalOcrTuningConfig()
+    val localOcrTuning: LocalOcrTuningConfig = LocalOcrTuningConfig(),
+    val cloudModelPool: CloudModelPoolConfig = CloudModelPoolConfig()
 )
 
 fun defaultApiProfiles(): List<ApiProfile> = listOf(
@@ -171,6 +174,7 @@ class LocalSecureStore(private val context: Context) {
         val CAPTURE_RESULT_MODE = stringPreferencesKey("capture_result_mode")
         val ACCOUNT_BANK_ALIASES_JSON = stringPreferencesKey("account_bank_aliases_json")
         val LOCAL_OCR_TUNING_JSON = stringPreferencesKey("local_ocr_tuning_json")
+        val CLOUD_MODEL_POOL_JSON = stringPreferencesKey("cloud_model_pool_json")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -268,7 +272,8 @@ class LocalSecureStore(private val context: Context) {
                 apilotCustomPackageName = prefs[Keys.APILOT_CUSTOM_PACKAGE] ?: "",
                 receiptCloudVisionFallbackEnabled = prefs[Keys.RECEIPT_CLOUD_VISION_FALLBACK] ?: true,
                 accountBankAliases = parseAccountBankAliases(prefs[Keys.ACCOUNT_BANK_ALIASES_JSON]),
-                localOcrTuning = parseLocalOcrTuning(prefs[Keys.LOCAL_OCR_TUNING_JSON])
+                localOcrTuning = parseLocalOcrTuning(prefs[Keys.LOCAL_OCR_TUNING_JSON]),
+                cloudModelPool = parseCloudModelPool(prefs[Keys.CLOUD_MODEL_POOL_JSON])
             )
         }
 
@@ -296,6 +301,37 @@ class LocalSecureStore(private val context: Context) {
             put("cpuThreads", norm.cpuThreads)
         }.toString()
         context.lumaDataStore.edit { it[Keys.LOCAL_OCR_TUNING_JSON] = json }
+    }
+
+    suspend fun saveCloudModelPool(config: CloudModelPoolConfig) {
+        val cleanRoutes = config.routeIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(16)
+        val json = JSONObject().apply {
+            put("enabled", config.enabled)
+            put("strategy", config.strategy.name)
+            put("routeIds", JSONArray(cleanRoutes))
+        }.toString()
+        context.lumaDataStore.edit { it[Keys.CLOUD_MODEL_POOL_JSON] = json }
+    }
+
+    private fun parseCloudModelPool(raw: String?): CloudModelPoolConfig {
+        if (raw.isNullOrBlank()) return CloudModelPoolConfig()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val arr = obj.optJSONArray("routeIds")
+            val routes = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val s = arr.optString(i, "").trim()
+                        if (s.isNotBlank()) add(s)
+                    }
+                }
+            }.distinct()
+            CloudModelPoolConfig(
+                enabled = obj.optBoolean("enabled", false),
+                strategy = CloudPoolStrategy.fromKey(obj.optString("strategy", CloudPoolStrategy.FAILOVER.name)),
+                routeIds = routes
+            )
+        }.getOrDefault(CloudModelPoolConfig())
     }
 
     private fun parseLocalOcrTuning(raw: String?): LocalOcrTuningConfig {
