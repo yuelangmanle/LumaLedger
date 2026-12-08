@@ -3,9 +3,12 @@ package com.example.ai
 import android.graphics.Bitmap
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -16,6 +19,8 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.random.Random
 
 enum class CloudProviderFamily {
     SENSENOVA,
@@ -31,23 +36,89 @@ enum class CloudTaskKind {
 }
 
 /**
+ * Pure-Kotlin rate-limit & quota classifier for SenseNova (商汤日日新), DeepSeek, Zhipu, and OpenAI gateways.
+ * Distinguishes transient concurrency / RPM HTTP 429 (retryable!) from hard quota exhaustion (stop retrying immediately).
+ */
+object CloudRateLimitClassifier {
+
+    private val HARD_QUOTA_MARKERS = listOf(
+        "free_quota_exhausted",
+        "insufficient_quota",
+        "quota_exceeded",
+        "exceeded your current quota",
+        "insufficient_balance",
+        "account_balance_not_enough",
+        "balance is insufficient",
+        "余额不足",
+        "额度已用完",
+        "免费额度"
+    )
+
+    fun isHardQuotaExhausted(body: String): Boolean {
+        val lower = body.lowercase(Locale.US)
+        return HARD_QUOTA_MARKERS.any { lower.contains(it) }
+    }
+
+    fun isTransientRetryable(code: Int, body: String): Boolean {
+        if (code == 429) return !isHardQuotaExhausted(body)
+        return code == 503 || code == 504 || code == 529
+    }
+
+    fun parseRetryAfterMs(headerValue: String?): Long? {
+        val raw = headerValue?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        raw.toDoubleOrNull()?.let { seconds ->
+            return (seconds * 1000.0).toLong().coerceIn(400L, 12_000L)
+        }
+        return null
+    }
+
+    fun computeBackoffMs(attemptIndex: Int, retryAfterHeader: String?): Long {
+        parseRetryAfterMs(retryAfterHeader)?.let { return it }
+        val base = when (attemptIndex) {
+            0 -> 1200L
+            1 -> 2800L
+            else -> 4500L
+        }
+        val jitter = Random.nextLong(150L, 520L)
+        return base + jitter
+    }
+
+    fun resolveSenseNovaFallbackModel(family: CloudProviderFamily, modelName: String): String? {
+        if (family != CloudProviderFamily.SENSENOVA) return null
+        val lower = modelName.trim().lowercase(Locale.US)
+        return if (lower == "sensenova-6.8-flash") "sensenova-6.8-flash-lite" else null
+    }
+
+    fun formatFriendlyHttpError(family: CloudProviderFamily, code: Int, body: String): String {
+        val compact = body.replace("\n", " ").trim().take(160)
+        return when {
+            code == 429 && isHardQuotaExhausted(body) -> {
+                if (family == CloudProviderFamily.SENSENOVA) {
+                    "商汤 Token Plan 周期额度已达上限 (HTTP 429)：请等待 5 小时滚动额度重置，或一键切换到 DeepSeek / 智谱 / 本地文字引擎"
+                } else {
+                    "云端账户额度不足或已耗尽 (HTTP 429)：请检查余额或切换其他模型（$compact）"
+                }
+            }
+            code == 429 -> {
+                if (family == CloudProviderFamily.SENSENOVA) {
+                    "商汤日日新并发/频率限流 (HTTP 429)：已自动串行退避重试，请稍候 2 秒再试，或切换至 sensenova-6.8-flash-lite / 其他服务商"
+                } else {
+                    "云端 API 触发限流 (HTTP 429)：请稍候再试或切换模型（$compact）"
+                }
+            }
+            code == 401 || code == 403 -> "API Key 鉴权失败 (HTTP $code)：请检查密钥是否有效或是否具备该模型权限"
+            code == 404 -> "模型 ID 或接口地址不存在 (HTTP 404)：请核对 Base URL 与模型名称"
+            code >= 500 -> "云端服务暂时繁忙 (HTTP $code)：已自动重试，请稍后再试或切回本地引擎"
+            else -> "云端 API 请求失败 (HTTP $code): $compact"
+        }
+    }
+}
+
+/**
  * Pure-Kotlin official-doc-aligned request parameter tuner for SenseNova (商汤日日新),
  * DeepSeek Official (`api.deepseek.com`), Zhipu AI / BigModel (`open.bigmodel.cn`),
  * and all OpenAI-compatible gateways.
- *
- * Key official constraints handled automatically:
- * 1. Mandatory-thinking models (`sensenova-6.8-flash`, `glm-5.4`, `glm-5.3*`, `deepseek-reasoner`):
- *    - NEVER send `thinking.type = "disabled"` (throws HTTP 400 on SenseNova/Zhipu!).
- *    - Allocate generous `max_tokens` (>= 4096) because thinking + final answer share the budget.
- *    - Use `reasoning_effort = "low"` on JSON extraction for fast turnaround without truncating JSON.
- * 2. Optional-thinking fast models (`sensenova-6.8-flash-lite`, `deepseek-flash`, `kimi-k3`, `glm-4.7/4.6/4.5v/4.6v/5v-turbo`):
- *    - Disable thinking (`thinking.type = "disabled"` / `reasoning_effort = "none"`) on JSON/OCR tasks for 1-2s speed!
- * 3. `kimi-k3` (hosted on SenseNova):
- *    - Uses `max_completion_tokens`, fixed `temperature = 1.0`, `top_p = 0.95`, NO `detail` in `image_url`, NO penalties.
- * 4. Zhipu GLM temperature constraint:
- *    - Strictly `(0.0, 1.0]` on GLM endpoints -> NEVER send `0.0`; use `do_sample = false` (or `temperature = 0.15`) for deterministic JSON!
- * 5. Vision `image_url` compatibility:
- *    - SenseNova / Kimi / Zhipu reject or ignore extra `"detail"` keys on some models -> send clean `{"url": "data:image/jpeg;base64,..."}`.
  */
 object ProviderModelProfileTuner {
 
@@ -134,11 +205,9 @@ object ProviderModelProfileTuner {
                 put("max_tokens", tokenBudget)
             }
 
-            // Temperature & deterministic sampling per provider official rules
             if (!isKimiK3 && !isDeepSeekReasoner && taskKind != CloudTaskKind.PING) {
                 when {
                     isGlm -> {
-                        // Zhipu/GLM strictly requires temperature in (0.0, 1.0] — NEVER 0.0!
                         if (taskKind == CloudTaskKind.STRUCTURED_JSON) {
                             put("do_sample", false)
                             put("temperature", 0.15)
@@ -147,11 +216,9 @@ object ProviderModelProfileTuner {
                         }
                     }
                     family == CloudProviderFamily.SENSENOVA -> {
-                        // SenseNova 6.8 Flash / GLM-5.3 accept temperature in [0, 1]
                         put("temperature", if (taskKind == CloudTaskKind.STRUCTURED_JSON) 0.15 else 0.7)
                     }
                     family == CloudProviderFamily.DEEPSEEK -> {
-                        // DeepSeek official recommends temperature = 0.0 for data extraction
                         put("temperature", if (taskKind == CloudTaskKind.STRUCTURED_JSON) 0.0 else 0.7)
                     }
                     else -> {
@@ -162,10 +229,8 @@ object ProviderModelProfileTuner {
                 }
             }
 
-            // Thinking / reasoning_effort tuning
             when {
                 mandatoryThinking && !isDeepSeekReasoner -> {
-                    // Mandatory thinking models on SenseNova (sensenova-6.8-flash, glm-5.3) & Zhipu (glm-5.4, glm-5.3*)
                     put("thinking", JSONObject().put("type", "enabled"))
                     if (family == CloudProviderFamily.SENSENOVA || isGlm) {
                         put(
@@ -179,7 +244,6 @@ object ProviderModelProfileTuner {
                     }
                 }
                 optionalDisable && taskKind != CloudTaskKind.STREAM_CHAT -> {
-                    // Fast structured extraction / receipt OCR / ping -> skip redundant thinking for 1-2s latency!
                     put("thinking", JSONObject().put("type", "disabled"))
                     if (family == CloudProviderFamily.SENSENOVA) {
                         put("reasoning_effort", "none")
@@ -189,10 +253,6 @@ object ProviderModelProfileTuner {
         }
     }
 
-    /**
-     * Minimal pure OpenAI fallback payload used if a custom third-party proxy rejects
-     * provider-specific fields (`thinking`, `reasoning_effort`, `do_sample`, `max_completion_tokens`).
-     */
     fun buildMinimalFallbackBody(
         modelName: String,
         messages: JSONArray,
@@ -209,6 +269,10 @@ object ProviderModelProfileTuner {
 /**
  * Real OpenAI-compatible HTTP client tuned for SenseNova (商汤日日新), DeepSeek,
  * Zhipu AI / BigModel (智谱), Qwen/DashScope, Kimi, SiliconFlow, OpenRouter, and custom proxies.
+ *
+ * Includes per-provider concurrency throttling (strict 1-in-flight serialization + 350ms pacing for SenseNova),
+ * automatic Retry-After + jittered backoff on transient HTTP 429/503/504, and automatic fallback from
+ * `sensenova-6.8-flash` to `sensenova-6.8-flash-lite` on transient overload.
  */
 class OpenAiCompatibleClient {
 
@@ -221,6 +285,24 @@ class OpenAiCompatibleClient {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private fun semaphoreFor(family: CloudProviderFamily): Semaphore = when (family) {
+        CloudProviderFamily.SENSENOVA -> senseNovaSemaphore
+        CloudProviderFamily.ZHIPU -> zhipuSemaphore
+        CloudProviderFamily.DEEPSEEK -> deepSeekSemaphore
+        CloudProviderFamily.GENERIC_OPENAI -> genericSemaphore
+    }
+
+    private suspend fun paceSenseNovaIfNeeded(family: CloudProviderFamily) {
+        if (family != CloudProviderFamily.SENSENOVA) return
+        val now = System.currentTimeMillis()
+        val prev = lastSenseNovaRequestAt.get()
+        val elapsed = now - prev
+        if (prev > 0L && elapsed in 0 until SENSENOVA_MIN_GAP_MS) {
+            delay(SENSENOVA_MIN_GAP_MS - elapsed)
+        }
+        lastSenseNovaRequestAt.set(System.currentTimeMillis())
+    }
 
     internal fun resolveChatEndpoint(baseUrl: String): String {
         val trimmed = baseUrl.trim().trimEnd('/')
@@ -245,6 +327,15 @@ class OpenAiCompatibleClient {
 
     companion object {
         private val VERSIONED_BASE_REGEX = Regex(".*/v\\d+(?:beta)?(?:/openai)?$", RegexOption.IGNORE_CASE)
+        private const val SENSENOVA_MIN_GAP_MS = 380L
+        private const val MAX_TRANSIENT_RETRIES = 2
+
+        // Shared process-wide per-provider concurrency guards to prevent SenseNova Token Plan burst 429s
+        private val senseNovaSemaphore = Semaphore(1)
+        private val zhipuSemaphore = Semaphore(2)
+        private val deepSeekSemaphore = Semaphore(3)
+        private val genericSemaphore = Semaphore(3)
+        private val lastSenseNovaRequestAt = AtomicLong(0L)
 
         fun isSafeHttpBaseUrl(rawUrl: String): Boolean {
             val trimmed = rawUrl.trim()
@@ -266,10 +357,6 @@ class OpenAiCompatibleClient {
             }
         }
 
-        /**
-         * Parses OpenAI `{ "data": [ { "id": "...", "input_modalities": ["text", "image"] } ] }` responses
-         * and returns BOTH ordered model IDs and any vision-capable model IDs detected via metadata.
-         */
         fun parseModelsWithVisionJson(rawBody: String): Pair<List<String>, Set<String>> {
             val trimmed = rawBody.trim()
             if (trimmed.isEmpty()) return emptyList<String>() to emptySet()
@@ -335,7 +422,6 @@ class OpenAiCompatibleClient {
                 }
             }
 
-            // Prioritize chat/vision LLMs over image-gen/embedding/tts/moderation utility models
             val lowPriorityTokens = listOf(
                 "embedding", "embed", "rerank", "tts", "whisper", "dall-e",
                 "moderation", "bge-", "speech", "sensenova-u1", "cogview", "cogvideo"
@@ -352,10 +438,6 @@ class OpenAiCompatibleClient {
         fun parseModelsListJson(rawBody: String): List<String> =
             parseModelsWithVisionJson(rawBody).first
 
-        /**
-         * Safely extracts answer content from OpenAI / SenseNova / DeepSeek / Zhipu Chat Completions JSON,
-         * handling string content, array content parts, and gracefully surfacing error details when empty.
-         */
         fun extractMessageContent(rawResponseJson: String): String {
             val root = JSONObject(rawResponseJson)
             val choices = root.optJSONArray("choices") ?: return ""
@@ -376,8 +458,6 @@ class OpenAiCompatibleClient {
             }
             if (directText.isNotBlank()) return directText
 
-            // Fallback: if a reasoning model exhausted max_tokens before emitting `content`,
-            // check `reasoning` (SenseNova) or `reasoning_content` (DeepSeek/Zhipu) for embedded JSON.
             val reasoning = message.optString("reasoning", "")
                 .ifBlank { message.optString("reasoning_content", "") }
                 .trim()
@@ -388,9 +468,6 @@ class OpenAiCompatibleClient {
         }
     }
 
-    /**
-     * Queries `GET {baseUrl}/models` to dynamically discover all models available under a single URL + API Key.
-     */
     suspend fun fetchAvailableModels(baseUrl: String, apiKey: String): Result<List<String>> =
         withContext(Dispatchers.IO) {
             try {
@@ -408,8 +485,9 @@ class OpenAiCompatibleClient {
                 client.newCall(reqBuilder.build()).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
+                        val family = ProviderModelProfileTuner.detectProviderFamily(baseUrl, "")
                         return@withContext Result.failure(
-                            RuntimeException("拉取模型列表失败 (HTTP ${resp.code})：${body.take(160)}")
+                            RuntimeException(CloudRateLimitClassifier.formatFriendlyHttpError(family, resp.code, body))
                         )
                     }
                     val models = parseModelsListJson(body)
@@ -430,6 +508,7 @@ class OpenAiCompatibleClient {
                 if (!isSafeHttpBaseUrl(baseUrl) || modelName.isBlank()) {
                     return@withContext Result.failure(IllegalArgumentException("请填写合法的 Base URL（http/https）和模型名称"))
                 }
+                val family = ProviderModelProfileTuner.detectProviderFamily(baseUrl, modelName)
                 val start = System.currentTimeMillis()
                 val messages = JSONArray().apply {
                     put(JSONObject().apply {
@@ -444,25 +523,24 @@ class OpenAiCompatibleClient {
                     taskKind = CloudTaskKind.PING,
                     stream = false
                 )
-                val firstAttempt = executePost(baseUrl, apiKey, primaryBody)
-                if (firstAttempt.isSuccess) {
-                    return@withContext Result.success((System.currentTimeMillis() - start).coerceAtLeast(1L))
-                }
-                // Automatic minimal OpenAI fallback on HTTP 400 (for custom relays rejecting thinking/effort fields)
-                if (firstAttempt.code == 400) {
+                var outcome = executePostWithRetry(baseUrl, apiKey, primaryBody, family)
+                if (!outcome.isSuccess && outcome.code == 400) {
                     val fallbackBody = ProviderModelProfileTuner.buildMinimalFallbackBody(
                         modelName = modelName,
                         messages = messages,
                         taskKind = CloudTaskKind.PING,
                         stream = false
                     )
-                    val retry = executePost(baseUrl, apiKey, fallbackBody)
-                    if (retry.isSuccess) {
-                        return@withContext Result.success((System.currentTimeMillis() - start).coerceAtLeast(1L))
-                    }
-                    return@withContext Result.failure(RuntimeException("HTTP ${retry.code}: ${retry.body.take(180)}"))
+                    outcome = executePostWithRetry(baseUrl, apiKey, fallbackBody, family)
                 }
-                Result.failure(RuntimeException("HTTP ${firstAttempt.code}: ${firstAttempt.body.take(180)}"))
+                if (outcome.isSuccess) {
+                    return@withContext Result.success((System.currentTimeMillis() - start).coerceAtLeast(1L))
+                }
+                Result.failure(
+                    RuntimeException(
+                        CloudRateLimitClassifier.formatFriendlyHttpError(family, outcome.code, outcome.body)
+                    )
+                )
             } catch (e: Exception) {
                 Result.failure(e)
             }
@@ -475,6 +553,7 @@ class OpenAiCompatibleClient {
         systemPrompt: String,
         userPrompt: String
     ): Flow<String> = flow {
+        val family = ProviderModelProfileTuner.detectProviderFamily(baseUrl, modelName)
         val messages = JSONArray().apply {
             put(JSONObject().apply {
                 put("role", "system")
@@ -503,38 +582,57 @@ class OpenAiCompatibleClient {
             return reqBuilder.build()
         }
 
-        var response = client.newCall(buildRequest(bodyJson)).execute()
-        if (response.code == 400) {
-            response.close()
-            val fallbackPayload = ProviderModelProfileTuner.buildMinimalFallbackBody(
-                modelName = modelName,
-                messages = messages,
-                taskKind = CloudTaskKind.STREAM_CHAT,
-                stream = true
-            )
-            response = client.newCall(buildRequest(fallbackPayload)).execute()
-        }
+        semaphoreFor(family).withPermit {
+            var activePayload = bodyJson
+            var attempt = 0
+            var response: okhttp3.Response? = null
 
-        response.use { resp ->
-            if (!resp.isSuccessful) {
-                val err = resp.body?.string()?.take(200).orEmpty()
-                throw RuntimeException("云端 API 请求失败 (HTTP ${resp.code}): $err")
+            while (true) {
+                paceSenseNovaIfNeeded(family)
+                val resp = client.newCall(buildRequest(activePayload)).execute()
+                if (resp.isSuccessful) {
+                    response = resp
+                    break
+                }
+                val errBody = resp.body?.string().orEmpty()
+                val retryAfter = resp.header("Retry-After")
+                val code = resp.code
+                resp.close()
+
+                if (code == 400 && activePayload === bodyJson) {
+                    activePayload = ProviderModelProfileTuner.buildMinimalFallbackBody(
+                        modelName = modelName,
+                        messages = messages,
+                        taskKind = CloudTaskKind.STREAM_CHAT,
+                        stream = true
+                    )
+                    continue
+                }
+                if (CloudRateLimitClassifier.isTransientRetryable(code, errBody) && attempt < MAX_TRANSIENT_RETRIES) {
+                    delay(CloudRateLimitClassifier.computeBackoffMs(attempt, retryAfter))
+                    attempt++
+                    continue
+                }
+                throw RuntimeException(CloudRateLimitClassifier.formatFriendlyHttpError(family, code, errBody))
             }
-            val source = resp.body?.source() ?: throw RuntimeException("云端 API 返回空响应")
-            while (!source.exhausted()) {
-                val line = source.readUtf8Line() ?: break
-                if (line.startsWith("data:")) {
-                    val data = line.removePrefix("data:").trim()
-                    if (data == "[DONE]") break
-                    if (data.isBlank()) continue
-                    try {
-                        val chunk = JSONObject(data)
-                        val choices = chunk.optJSONArray("choices") ?: continue
-                        if (choices.length() == 0) continue
-                        val delta = choices.getJSONObject(0).optJSONObject("delta") ?: continue
-                        val content = delta.optString("content", "")
-                        if (content.isNotEmpty()) emit(content)
-                    } catch (_: Exception) {
+
+            response!!.use { resp ->
+                val source = resp.body?.source() ?: throw RuntimeException("云端 API 返回空响应")
+                while (!source.exhausted()) {
+                    val line = source.readUtf8Line() ?: break
+                    if (line.startsWith("data:")) {
+                        val data = line.removePrefix("data:").trim()
+                        if (data == "[DONE]") break
+                        if (data.isBlank()) continue
+                        try {
+                            val chunk = JSONObject(data)
+                            val choices = chunk.optJSONArray("choices") ?: continue
+                            if (choices.length() == 0) continue
+                            val delta = choices.getJSONObject(0).optJSONObject("delta") ?: continue
+                            val content = delta.optString("content", "")
+                            if (content.isNotEmpty()) emit(content)
+                        } catch (_: Exception) {
+                        }
                     }
                 }
             }
@@ -549,6 +647,7 @@ class OpenAiCompatibleClient {
         userPrompt: String,
         bitmap: Bitmap? = null
     ): String = withContext(Dispatchers.IO) {
+        val family = ProviderModelProfileTuner.detectProviderFamily(baseUrl, modelName)
         val omitDetail = ProviderModelProfileTuner.shouldOmitImageDetailField(baseUrl, modelName)
         val userMessage = JSONObject().apply {
             put("role", "user")
@@ -588,7 +687,7 @@ class OpenAiCompatibleClient {
             stream = false
         )
 
-        var res = executePost(baseUrl, apiKey, tunedBody)
+        var res = executePostWithRetry(baseUrl, apiKey, tunedBody, family)
         if (!res.isSuccess && res.code == 400) {
             val minimalBody = ProviderModelProfileTuner.buildMinimalFallbackBody(
                 modelName = modelName,
@@ -596,17 +695,64 @@ class OpenAiCompatibleClient {
                 taskKind = CloudTaskKind.STRUCTURED_JSON,
                 stream = false
             )
-            res = executePost(baseUrl, apiKey, minimalBody)
+            res = executePostWithRetry(baseUrl, apiKey, minimalBody, family)
+        }
+        // SenseNova transient 429 auto-degrade: sensenova-6.8-flash -> sensenova-6.8-flash-lite
+        if (!res.isSuccess && res.code == 429 && !CloudRateLimitClassifier.isHardQuotaExhausted(res.body)) {
+            val liteModel = CloudRateLimitClassifier.resolveSenseNovaFallbackModel(family, modelName)
+            if (liteModel != null) {
+                val liteBody = ProviderModelProfileTuner.buildRequestBody(
+                    baseUrl = baseUrl,
+                    modelName = liteModel,
+                    messages = messages,
+                    taskKind = CloudTaskKind.STRUCTURED_JSON,
+                    stream = false
+                )
+                val liteRes = executePostWithRetry(baseUrl, apiKey, liteBody, family, maxRetries = 1)
+                if (liteRes.isSuccess) {
+                    return@withContext extractMessageContent(liteRes.body)
+                }
+            }
         }
         if (!res.isSuccess) {
-            throw RuntimeException("云端 API 请求失败 (HTTP ${res.code}): ${res.body.take(220)}")
+            throw RuntimeException(CloudRateLimitClassifier.formatFriendlyHttpError(family, res.code, res.body))
         }
         extractMessageContent(res.body)
     }
 
-    private data class HttpPostOutcome(val isSuccess: Boolean, val code: Int, val body: String)
+    private data class HttpPostOutcome(
+        val isSuccess: Boolean,
+        val code: Int,
+        val body: String,
+        val retryAfterHeader: String? = null
+    )
 
-    private fun executePost(baseUrl: String, apiKey: String, payload: JSONObject): HttpPostOutcome {
+    private suspend fun executePostWithRetry(
+        baseUrl: String,
+        apiKey: String,
+        payload: JSONObject,
+        family: CloudProviderFamily,
+        maxRetries: Int = MAX_TRANSIENT_RETRIES
+    ): HttpPostOutcome {
+        return semaphoreFor(family).withPermit {
+            var attempt = 0
+            while (true) {
+                paceSenseNovaIfNeeded(family)
+                val outcome = executePostRaw(baseUrl, apiKey, payload)
+                if (outcome.isSuccess) return@withPermit outcome
+                if (CloudRateLimitClassifier.isTransientRetryable(outcome.code, outcome.body) && attempt < maxRetries) {
+                    delay(CloudRateLimitClassifier.computeBackoffMs(attempt, outcome.retryAfterHeader))
+                    attempt++
+                    continue
+                }
+                return@withPermit outcome
+            }
+            @Suppress("UNREACHABLE_CODE")
+            HttpPostOutcome(false, 500, "unexpected retry exit")
+        }
+    }
+
+    private fun executePostRaw(baseUrl: String, apiKey: String, payload: JSONObject): HttpPostOutcome {
         val reqBuilder = Request.Builder()
             .url(resolveChatEndpoint(baseUrl))
             .post(payload.toString().toRequestBody(jsonMediaType))
@@ -614,12 +760,16 @@ class OpenAiCompatibleClient {
             reqBuilder.header("Authorization", "Bearer ${apiKey.trim()}")
         }
         return client.newCall(reqBuilder.build()).execute().use { resp ->
-            HttpPostOutcome(resp.isSuccessful, resp.code, resp.body?.string().orEmpty())
+            HttpPostOutcome(
+                isSuccess = resp.isSuccessful,
+                code = resp.code,
+                body = resp.body?.string().orEmpty(),
+                retryAfterHeader = resp.header("Retry-After")
+            )
         }
     }
 
     private fun encodeBitmap(bitmap: Bitmap): String {
-        // Preserve crisp Chinese text on tall mobile screenshots (e.g. 1080x2400) while bounding huge camera photos
         val maxW = 1280f
         val maxH = 2560f
         val scaleW = maxW / bitmap.width.coerceAtLeast(1)
@@ -642,3 +792,4 @@ class OpenAiCompatibleClient {
         return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 }
+

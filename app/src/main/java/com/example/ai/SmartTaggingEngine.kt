@@ -118,19 +118,54 @@ object SmartTaggingEngine {
         "爸爸", "妈妈", "老爸", "老妈", "爸转", "妈转", "父母", "家里", "家长", "生活费", "零花钱"
     )
 
+    private val EXPLICIT_HASHTAG_REGEX = Regex("""#([\u4e00-\u9fa5A-Za-z0-9_-]{1,14})""")
+    private val EXPLICIT_LABEL_TAG_REGEX = Regex("""(?:标签|tag)[：:]\s*([\u4e00-\u9fa5A-Za-z0-9_、,/| ]{1,36})""", RegexOption.IGNORE_CASE)
+    private val LABEL_TAG_SPLIT_REGEX = Regex("""[、,/|\s]+""")
+
+    /**
+     * Extracts explicit user-typed tags such as `#下午茶`, `#报销`, `标签：出差、聚餐`.
+     */
+    fun extractExplicitHashtags(rawText: String): List<String> {
+        if (rawText.isBlank()) return emptyList()
+        val found = LinkedHashSet<String>()
+        EXPLICIT_HASHTAG_REGEX.findAll(rawText).forEach { m ->
+            val tag = m.groupValues[1].trim().take(14)
+            if (tag.isNotBlank()) found.add(tag)
+        }
+        EXPLICIT_LABEL_TAG_REGEX.findAll(rawText).forEach { m ->
+            m.groupValues[1].split(LABEL_TAG_SPLIT_REGEX).forEach { part ->
+                val tag = part.trim().removePrefix("#").take(14)
+                if (tag.isNotBlank()) found.add(tag)
+            }
+        }
+        return found.toList()
+    }
+
+    /**
+     * Strips explicit `#标签` / `标签：xxx` tokens so the transaction note stays crisp and clean.
+     */
+    fun stripExplicitTagTokens(rawText: String): String {
+        return rawText
+            .replace(EXPLICIT_LABEL_TAG_REGEX, " ")
+            .replace(EXPLICIT_HASHTAG_REGEX, " ")
+    }
+
     /**
      * Computes clean, deduplicated Chinese tags for a transaction draft or notification.
      * Merges:
-     * 1. Learned user preference tags (highest priority)
-     * 2. Existing explicit / AI-returned tags
-     * 3. Deterministic domain-tuned semantic tags (meal, time-of-day, platform, lifestyle)
+     * 1. Explicit `#标签` / `标签：xxx` typed by the user (highest priority)
+     * 2. Learned user preference tags
+     * 3. Existing / AI-returned tags
+     * 4. Matched user custom tags (`knownUserTags`) mentioned in the sentence
+     * 5. Deterministic domain-tuned semantic tags (meal, time-of-day, platform, lifestyle)
      */
     fun inferTags(
         rawText: String,
         categoryId: String,
         type: String,
         existingTags: List<String> = emptyList(),
-        learnedTags: List<String> = emptyList()
+        learnedTags: List<String> = emptyList(),
+        knownUserTags: List<String> = emptyList()
     ): List<String> {
         val result = LinkedHashSet<String>()
         fun addTag(tag: String) {
@@ -140,18 +175,35 @@ object SmartTaggingEngine {
             }
         }
 
-        // 1. User-learned tags always come first
+        // 0. User-typed explicit `#标签` / `标签：xxx` ALWAYS come first
+        extractExplicitHashtags(rawText).forEach { addTag(it) }
+        // 1. User-learned tags
         learnedTags.forEach { addTag(it) }
         // 2. Preserve existing/AI-supplied valid tags
         existingTags.forEach { addTag(it) }
 
         val text = rawText.trim()
         if (text.isBlank()) {
-            // Minimal fallback tag only for unambiguous categories when no raw text exists
             if (type == "EXPENSE" && categoryId == "food") addTag("吃饭")
             return result.toList()
         }
         val lower = text.lowercase()
+
+        // 3. Auto-attach any existing known user tag explicitly mentioned in the sentence (length >= 2)
+        knownUserTags
+            .asSequence()
+            .map { it.trim().removePrefix("#") }
+            .filter { it.length >= 2 }
+            .sortedByDescending { it.length }
+            .forEach { userTag ->
+                if (lower.contains(userTag.lowercase())) addTag(userTag)
+            }
+
+        if (type == "REFUND") {
+            addTag("退款")
+            if (ONLINE_SHOPPING_TRIGGERS.any { text.contains(it) }) addTag("网购")
+            return result.toList()
+        }
 
         if (type == "INCOME") {
             if (FAMILY_INCOME_TRIGGERS.any { text.contains(it) } || categoryId == "allowance") {
@@ -166,7 +218,7 @@ object SmartTaggingEngine {
             if (text.contains("报销")) addTag("报销")
             if (text.contains("退款") || text.contains("退货") || text.contains("返现")) addTag("退款")
             if (text.contains("红包")) addTag("红包")
-            if (text.contains("兼职") || text.contains("稿费") || text.contains("外包") || categoryId == "part_time") {
+            if (text.contains("兼职") || text.contains("副业") || text.contains("稿费") || text.contains("外包") || categoryId == "part_time") {
                 addTag("兼职")
             }
             if (text.contains("闲鱼") || text.contains("二手") || text.contains("转转") || categoryId == "secondhand") {

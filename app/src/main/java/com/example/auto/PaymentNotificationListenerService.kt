@@ -230,20 +230,51 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
                 if (prefs.autoBookImmediately) {
                     val txId = repo.bookAutoRecordDirectly(entity)
-                    NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
+                    val shownOnIsland = PaymentAccessibilityService.presentNotificationCaptureOnIsland(
+                        record = parsed,
+                        autoBookedTxId = txId,
+                        onUndoAutoBooked = {
+                            serviceScope.launch {
+                                runCatching { repo.undoAutoBookedTransaction(txId) }
+                            }
+                        }
+                    )
+                    if (!shownOnIsland) {
+                        NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
+                    }
                     NotificationCaptureDiagnostics.record(
                         pkg,
                         "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-                        "已极速自动入账（支持撤回）",
+                        if (shownOnIsland) "已极速自动入账（超级岛可撤回）" else "已极速自动入账（通知栏可撤回）",
                         matched = true
                     )
                 } else {
-                    val id = repo.enqueuePendingAutoRecord(entity)
-                    NotificationHelper.showConfirmationNotification(applicationContext, entity.copy(id = id))
+                    var refundHint = ""
+                    if (parsed.type == "REFUND") {
+                        val recent = db.financeDao().getAllTransactionsOnce()
+                        val best = RefundAutoMatcher.findCandidates(
+                            refundAmount = parsed.amount,
+                            merchantOrNote = parsed.merchant,
+                            refundTimestampMs = now,
+                            recentExpenses = recent
+                        ).firstOrNull()
+                        if (best != null) {
+                            refundHint = "已自动关联原单：${best.expenseTx.note.take(14)}（${best.reason}）"
+                        }
+                    }
+                    val shownOnIsland = PaymentAccessibilityService.presentNotificationCaptureOnIsland(
+                        record = parsed,
+                        autoBookedTxId = null,
+                        extraHint = refundHint
+                    )
+                    if (!shownOnIsland) {
+                        val id = repo.enqueuePendingAutoRecord(entity)
+                        NotificationHelper.showConfirmationNotification(applicationContext, entity.copy(id = id))
+                    }
                     NotificationCaptureDiagnostics.record(
                         pkg,
                         "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-                        "已入待审核队列（通知栏可一键入账）",
+                        if (shownOnIsland) "已弹出光羽超级岛确认" else "已入待审核队列（通知栏可一键入账）",
                         matched = true
                     )
                 }

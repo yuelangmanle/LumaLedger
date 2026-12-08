@@ -19,6 +19,8 @@ import com.example.ai.AiScenario
 import com.example.ai.ApiProfile
 import com.example.ai.CustomLocalRule
 import com.example.ai.LearnedCorrectionRule
+import com.example.ai.LocalOcrEngineMode
+import com.example.ai.LocalOcrTuningConfig
 import com.example.ai.LocalRuleEngine
 import com.example.ai.ScenarioRouting
 import com.example.ai.UserLearningEngine
@@ -78,7 +80,8 @@ data class UserPreferencesState(
     val lastUsedAccountId: Long = 0L,
     val apilotCustomPackageName: String = "",
     val receiptCloudVisionFallbackEnabled: Boolean = true,
-    val accountBankAliases: Map<Long, List<String>> = emptyMap()
+    val accountBankAliases: Map<Long, List<String>> = emptyMap(),
+    val localOcrTuning: LocalOcrTuningConfig = LocalOcrTuningConfig()
 )
 
 fun defaultApiProfiles(): List<ApiProfile> = listOf(
@@ -167,6 +170,7 @@ class LocalSecureStore(private val context: Context) {
         val QS_TILE_DIRECT_CAPTURE = booleanPreferencesKey("qs_tile_direct_capture")
         val CAPTURE_RESULT_MODE = stringPreferencesKey("capture_result_mode")
         val ACCOUNT_BANK_ALIASES_JSON = stringPreferencesKey("account_bank_aliases_json")
+        val LOCAL_OCR_TUNING_JSON = stringPreferencesKey("local_ocr_tuning_json")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -263,7 +267,8 @@ class LocalSecureStore(private val context: Context) {
                 lastUsedAccountId = lastUsedAccountId,
                 apilotCustomPackageName = prefs[Keys.APILOT_CUSTOM_PACKAGE] ?: "",
                 receiptCloudVisionFallbackEnabled = prefs[Keys.RECEIPT_CLOUD_VISION_FALLBACK] ?: true,
-                accountBankAliases = parseAccountBankAliases(prefs[Keys.ACCOUNT_BANK_ALIASES_JSON])
+                accountBankAliases = parseAccountBankAliases(prefs[Keys.ACCOUNT_BANK_ALIASES_JSON]),
+                localOcrTuning = parseLocalOcrTuning(prefs[Keys.LOCAL_OCR_TUNING_JSON])
             )
         }
 
@@ -275,6 +280,40 @@ class LocalSecureStore(private val context: Context) {
 
     suspend fun setReceiptCloudVisionFallbackEnabled(enabled: Boolean) {
         context.lumaDataStore.edit { it[Keys.RECEIPT_CLOUD_VISION_FALLBACK] = enabled }
+    }
+
+    suspend fun saveLocalOcrTuning(config: LocalOcrTuningConfig) {
+        val norm = config.normalized()
+        val json = JSONObject().apply {
+            put("engineMode", norm.engineMode.id)
+            put("detLimitSideLen", norm.detLimitSideLen)
+            put("detDbThresh", norm.detDbThresh.toDouble())
+            put("detBoxThresh", norm.detBoxThresh.toDouble())
+            put("detUnclipRatio", norm.detUnclipRatio.toDouble())
+            put("recScoreThresh", norm.recScoreThresh.toDouble())
+            put("boxPaddingPx", norm.boxPaddingPx)
+            put("enableDualPassPriceBoost", norm.enableDualPassPriceBoost)
+            put("cpuThreads", norm.cpuThreads)
+        }.toString()
+        context.lumaDataStore.edit { it[Keys.LOCAL_OCR_TUNING_JSON] = json }
+    }
+
+    private fun parseLocalOcrTuning(raw: String?): LocalOcrTuningConfig {
+        if (raw.isNullOrBlank()) return LocalOcrTuningConfig()
+        return runCatching {
+            val obj = JSONObject(raw)
+            LocalOcrTuningConfig(
+                engineMode = LocalOcrEngineMode.fromId(obj.optString("engineMode", LocalOcrEngineMode.PP_OCR_V5.id)),
+                detLimitSideLen = obj.optInt("detLimitSideLen", 960),
+                detDbThresh = obj.optDouble("detDbThresh", 0.30).toFloat(),
+                detBoxThresh = obj.optDouble("detBoxThresh", 0.52).toFloat(),
+                detUnclipRatio = obj.optDouble("detUnclipRatio", 1.65).toFloat(),
+                recScoreThresh = obj.optDouble("recScoreThresh", 0.45).toFloat(),
+                boxPaddingPx = obj.optInt("boxPaddingPx", 4),
+                enableDualPassPriceBoost = obj.optBoolean("enableDualPassPriceBoost", true),
+                cpuThreads = obj.optInt("cpuThreads", 4)
+            ).normalized()
+        }.getOrDefault(LocalOcrTuningConfig())
     }
 
     suspend fun setApilotCustomPackageName(packageName: String) {

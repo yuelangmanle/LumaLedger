@@ -211,11 +211,13 @@ class CrossAppEdgeOverlayManager(
     }
 
     /**
-     * Sleek 4.8-second HyperOS 3 Super Island capsule shown after auto-booking with app icon,
-     * tabular amount, 1-tap Undo, and swipe-up dismissal.
+     * Sleek 5.2-second Luma Super Island capsule shown after auto-booking with app icon,
+     * tabular amount, optional live budget alert bar, 1-tap Undo, and swipe dismissal.
      */
     fun showAutoBookedIsland(
         record: ParsedNotificationRecord,
+        budgetHint: String = "",
+        budgetRatio: Float = 0f,
         onUndo: () -> Unit
     ) {
         mainHandler.post {
@@ -225,18 +227,27 @@ class CrossAppEdgeOverlayManager(
             val sign = if (isPositive) "+" else "-"
             val amountStr = String.format(Locale.US, "%s¥%.2f", sign, record.amount)
             val accent = if (isPositive) Color.parseColor("#4ADE80") else Color.parseColor("#E5C898")
+            val isOverBudget = budgetRatio >= 1f
+            val budgetAccent = if (isOverBudget) Color.parseColor("#F87171") else Color.parseColor("#FBBF24")
 
-            val pill = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+            val container = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(10), dp(10), dp(10))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(26).toFloat()
                     setColor(Color.parseColor("#FA08090C"))
-                    setStroke(dp(1), Color.parseColor("#45E5C898"))
+                    setStroke(
+                        dp(1),
+                        if (isOverBudget) Color.parseColor("#66F87171") else Color.parseColor("#45E5C898")
+                    )
                 }
                 elevation = dp(18).toFloat()
+            }
+
+            val topRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
 
             val badge = TextView(context).apply {
@@ -268,7 +279,9 @@ class CrossAppEdgeOverlayManager(
                 ellipsize = TextUtils.TruncateAt.END
             }
             val subLine = TextView(context).apply {
-                text = "超级岛已入账 · ${record.accountHint.ifBlank { record.sourceApp }}"
+                val tagSuffix = record.tags.take(2).joinToString(" ") { "#$it" }
+                val baseSub = "光羽超级岛已入账 · ${record.accountHint.ifBlank { record.sourceApp }}"
+                text = if (tagSuffix.isNotBlank()) "$baseSub · $tagSuffix" else baseSub
                 setTextColor(Color.parseColor("#8E95A4"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 maxLines = 1
@@ -299,30 +312,56 @@ class CrossAppEdgeOverlayManager(
                 }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    animateIslandExit(pill) {
+                    animateIslandExit(container) {
                         dismissIslandInternal()
                         onUndo()
                     }
                 }
             }
 
-            pill.addView(badge)
-            pill.addView(textCol)
-            pill.addView(amountView)
-            pill.addView(undoBtn)
-            attachSwipeUpToDismiss(pill) {}
+            topRow.addView(badge)
+            topRow.addView(textCol)
+            topRow.addView(amountView)
+            topRow.addView(undoBtn)
+            container.addView(topRow)
+
+            // Optional integrated Budget Alert Banner inside the same Super Island
+            if (budgetHint.isNotBlank()) {
+                val budgetBar = TextView(context).apply {
+                    text = "⚠ $budgetHint"
+                    setTextColor(budgetAccent)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(12).toFloat()
+                        setColor(if (isOverBudget) Color.parseColor("#24F87171") else Color.parseColor("#20FBBF24"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = dp(8)
+                    }
+                }
+                container.addView(budgetBar)
+            }
+
+            attachSwipeUpToDismiss(container) {}
 
             val widthPx = (dm.widthPixels - dp(24)).coerceAtMost(dp(392))
             val params = buildIslandWindowParams(widthPx, resolveExpandedIslandTopY())
             runCatching {
-                windowManager.addView(pill, params)
-                islandView = pill
-                animateIslandEnter(pill, isCompact = false)
+                windowManager.addView(container, params)
+                islandView = container
+                animateIslandEnter(container, isCompact = false)
                 val dismissTask = Runnable {
-                    animateIslandExit(pill) { dismissIslandInternal() }
+                    animateIslandExit(container) { dismissIslandInternal() }
                 }
                 autoDismissIslandRunnable = dismissTask
-                mainHandler.postDelayed(dismissTask, 4_800L)
+                mainHandler.postDelayed(dismissTask, if (budgetHint.isNotBlank()) 5_800L else 4_800L)
             }.onFailure {
                 Log.w(TAG, "showAutoBookedIsland failed: ${it.message}")
             }
@@ -330,16 +369,103 @@ class CrossAppEdgeOverlayManager(
     }
 
     /**
-     * Refined HyperOS 3 Super Island Confirmation Capsule anchored cleanly below/around the camera cutout.
-     * Features real app icon badge, balanced typography, hairline divider, 1-tap category cycling,
-     * tactile pill actions, and silky swipe-up collapse.
+     * Standalone Budget / Milestone Alert Super Island scenario.
+     */
+    fun showBudgetAlertIsland(
+        title: String,
+        detail: String,
+        ratio: Float
+    ) {
+        mainHandler.post {
+            dismissIslandInternal()
+            val dm = context.resources.displayMetrics
+            val isOver = ratio >= 1f
+            val accent = if (isOver) Color.parseColor("#F87171") else Color.parseColor("#FBBF24")
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(14), dp(11), dp(14), dp(11))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(26).toFloat()
+                    setColor(Color.parseColor("#FA08090C"))
+                    setStroke(dp(1), if (isOver) Color.parseColor("#66F87171") else Color.parseColor("#55FBBF24"))
+                }
+                elevation = dp(18).toFloat()
+            }
+            val dot = TextView(context).apply {
+                text = "!"
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#0A0B0E"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.DEFAULT_BOLD
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(accent)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(10) }
+            }
+            val col = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tView = TextView(context).apply {
+                text = title
+                setTextColor(Color.parseColor("#F8F6F2"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val dView = TextView(context).apply {
+                text = detail
+                setTextColor(accent)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            col.addView(tView)
+            col.addView(dView)
+            val pctBadge = TextView(context).apply {
+                text = "${(ratio * 100f).toInt().coerceIn(0, 999)}%"
+                setTextColor(accent)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                fontFeatureSettings = "tnum"
+                setPadding(dp(8), 0, 0, 0)
+            }
+            card.addView(dot)
+            card.addView(col)
+            card.addView(pctBadge)
+            attachSwipeUpToDismiss(card) {}
+
+            val widthPx = (dm.widthPixels - dp(24)).coerceAtMost(dp(392))
+            val params = buildIslandWindowParams(widthPx, resolveExpandedIslandTopY())
+            runCatching {
+                windowManager.addView(card, params)
+                islandView = card
+                animateIslandEnter(card, isCompact = false)
+                val dismissTask = Runnable { animateIslandExit(card) { dismissIslandInternal() } }
+                autoDismissIslandRunnable = dismissTask
+                mainHandler.postDelayed(dismissTask, 4_600L)
+            }.onFailure {
+                Log.w(TAG, "showBudgetAlertIsland failed: ${it.message}")
+            }
+        }
+    }
+
+    /**
+     * Unified Luma Super Island Confirmation Capsule anchored cleanly around the camera cutout.
+     * Features real app icon badge, balanced typography, 1-tap category cycling, 1-tap account cycling,
+     * smart tag pills, refund/calibration status strip, tactile actions, and silky swipe-up/side collapse.
      */
     fun showFloatingConfirmCard(
         record: ParsedNotificationRecord,
         stageLabel: String,
         darkTheme: Boolean,
         extraHint: String = "",
-        onConfirm: (finalCategoryId: String) -> Unit,
+        accountOptions: List<String> = emptyList(),
+        onConfirm: (finalCategoryId: String, finalAccountHint: String) -> Unit,
         onDismiss: () -> Unit,
         onAddFailed: (() -> Unit)? = null
     ) {
@@ -349,6 +475,15 @@ class CrossAppEdgeOverlayManager(
             var chosenCategoryId = record.categoryId
             val candidateCategories = (if (record.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories).take(12)
             var catIndex = candidateCategories.indexOfFirst { it.id == chosenCategoryId }.coerceAtLeast(0)
+
+            val normalizedAccounts = buildList {
+                val initial = record.accountHint.trim().ifBlank { record.sourceApp.trim() }
+                if (initial.isNotBlank()) add(initial)
+                accountOptions.map { it.trim() }.filter { it.isNotBlank() }.forEach { if (it !in this) add(it) }
+                listOf("微信", "支付宝", "储蓄卡", "信用卡", "现金").forEach { if (it !in this) add(it) }
+            }.take(8)
+            var acctIndex = 0
+            var chosenAccountHint = normalizedAccounts.firstOrNull().orEmpty()
 
             val islandBg = Color.parseColor("#FA08090C")
             val islandBorder = Color.parseColor("#44E5C898")
@@ -402,9 +537,9 @@ class CrossAppEdgeOverlayManager(
                 ellipsize = TextUtils.TruncateAt.END
             }
             val eyebrow = TextView(context).apply {
-                val acct = record.accountHint.ifBlank { record.sourceApp }
                 val badge = if (record.type == "REFUND") "退款冲抵" else stageLabel
-                text = "$acct · $badge"
+                val tagsPart = record.tags.take(2).joinToString(" ") { "#$it" }
+                text = if (tagsPart.isNotBlank()) "$badge · $tagsPart" else "${chosenAccountHint.ifBlank { record.sourceApp }} · $badge"
                 setTextColor(textSecondary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 maxLines = 1
@@ -429,7 +564,7 @@ class CrossAppEdgeOverlayManager(
             topRow.addView(amountText)
             card.addView(topRow)
 
-            // Optional refund-link hint pill
+            // Optional refund-link or cross-app calibration hint pill
             if (extraHint.isNotBlank()) {
                 val hintView = TextView(context).apply {
                     text = "✦ $extraHint"
@@ -465,7 +600,7 @@ class CrossAppEdgeOverlayManager(
             }
             card.addView(hairline)
 
-            // Row 2: Tappable Category Pill + Tactile Ignore & Confirm Pills
+            // Row 2: Tappable Category Pill + Tappable Account Pill + Tactile Ignore & Confirm Pills
             val bottomRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -476,11 +611,13 @@ class CrossAppEdgeOverlayManager(
                 text = "$catName ↻"
                 gravity = Gravity.CENTER_VERTICAL
                 setTextColor(Color.parseColor("#E5C898"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(12), dp(8), dp(12), dp(8))
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(10), dp(7), dp(10), dp(7))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(16).toFloat()
+                    cornerRadius = dp(15).toFloat()
                     setColor(Color.parseColor("#1CE5C898"))
                     setStroke(dp(1), Color.parseColor("#32E5C898"))
                 }
@@ -488,7 +625,7 @@ class CrossAppEdgeOverlayManager(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    marginEnd = dp(8)
+                    marginEnd = dp(6)
                 }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -496,6 +633,36 @@ class CrossAppEdgeOverlayManager(
                         catIndex = (catIndex + 1) % candidateCategories.size
                         chosenCategoryId = candidateCategories[catIndex].id
                         text = "${candidateCategories[catIndex].name} ↻"
+                    }
+                }
+            }
+
+            val accountChip = TextView(context).apply {
+                text = "${chosenAccountHint.take(5).ifBlank { "账户" }} ↻"
+                gravity = Gravity.CENTER_VERTICAL
+                setTextColor(Color.parseColor("#93C5FD"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(15).toFloat()
+                    setColor(Color.parseColor("#1A60A5FA"))
+                    setStroke(dp(1), Color.parseColor("#3360A5FA"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    if (normalizedAccounts.isNotEmpty()) {
+                        acctIndex = (acctIndex + 1) % normalizedAccounts.size
+                        chosenAccountHint = normalizedAccounts[acctIndex]
+                        text = "${chosenAccountHint.take(5)} ↻"
                     }
                 }
             }
@@ -508,17 +675,17 @@ class CrossAppEdgeOverlayManager(
                 text = "忽略"
                 gravity = Gravity.CENTER
                 setTextColor(textSecondary)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setPadding(dp(15), dp(8), dp(15), dp(8))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(12), dp(7), dp(12), dp(7))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
+                    cornerRadius = dp(16).toFloat()
                     setColor(Color.parseColor("#18FFFFFF"))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    marginEnd = dp(8)
+                    marginEnd = dp(6)
                 }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
@@ -530,26 +697,27 @@ class CrossAppEdgeOverlayManager(
             }
 
             val confirmBtn = TextView(context).apply {
-                text = if (record.type == "REFUND") "退款冲抵" else "确认入账"
+                text = if (record.type == "REFUND") "冲抵" else "入账"
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#0A0B0E"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(18), dp(8), dp(18), dp(8))
+                setPadding(dp(15), dp(7), dp(15), dp(7))
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(18).toFloat()
+                    cornerRadius = dp(16).toFloat()
                     setColor(accentColor)
                 }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.CONFIRM)
                     animateIslandExit(card) {
                         dismissIslandInternal()
-                        onConfirm(chosenCategoryId)
+                        onConfirm(chosenCategoryId, chosenAccountHint)
                     }
                 }
             }
 
             bottomRow.addView(categoryChip)
+            bottomRow.addView(accountChip)
             bottomRow.addView(spacer)
             bottomRow.addView(cancelBtn)
             bottomRow.addView(confirmBtn)
@@ -557,7 +725,7 @@ class CrossAppEdgeOverlayManager(
 
             attachSwipeUpToDismiss(card) { onDismiss() }
 
-            val cardWidth = (dm.widthPixels - dp(24)).coerceAtMost(dp(396))
+            val cardWidth = (dm.widthPixels - dp(20)).coerceAtMost(dp(404))
             val params = buildIslandWindowParams(cardWidth, resolveExpandedIslandTopY())
 
             runCatching {
@@ -571,7 +739,7 @@ class CrossAppEdgeOverlayManager(
                     }
                 }
                 autoDismissIslandRunnable = dismissTask
-                mainHandler.postDelayed(dismissTask, 14_000L)
+                mainHandler.postDelayed(dismissTask, 15_000L)
             }.onFailure { err ->
                 Log.e(TAG, "showFloatingConfirmCard addView failed: ${err.message}", err)
                 onAddFailed?.invoke()

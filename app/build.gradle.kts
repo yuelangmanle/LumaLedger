@@ -125,6 +125,7 @@ dependencies {
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.litertlm.android)
   implementation(libs.mlkit.text.recognition.chinese)
+  implementation(libs.onnxruntime.android)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)

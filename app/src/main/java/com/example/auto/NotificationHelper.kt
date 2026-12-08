@@ -171,9 +171,8 @@ object NotificationHelper {
     }
 
     /**
-     * Attaches standard Android 16 (API 36) Live Updates / Promoted Ongoing Notification metadata
-     * (`android.requestPromotedOngoing` + `shortCriticalText`) without using `setColorized` or
-     * `RemoteViews`, so HyperOS 4 and stock Android 16 can surface a live status-bar pill chip.
+     * Clean, non-competing standard notification used ONLY as a quiet fallback when Luma Super Island
+     * overlay is unavailable (never fires competing system Focus / Android 16 Promoted Ongoing pills).
      */
     private fun buildLiveUpdateNotification(
         context: Context,
@@ -185,34 +184,15 @@ object NotificationHelper {
         hyperExtras: Bundle,
         actions: List<Pair<String, PendingIntent>>
     ): Notification {
-        val mergedExtras = Bundle(hyperExtras)
-        if (Build.VERSION.SDK_INT >= 36) {
-            mergedExtras.putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
-            mergedExtras.putString(EXTRA_SHORT_CRITICAL_TEXT, shortCriticalChipText.take(12))
-            return runCatching {
-                val nb = Notification.Builder(context, CHANNEL_AUTO_RECORD)
-                    .setSmallIcon(R.mipmap.ic_launcher)
-                    .setContentTitle(title)
-                    .setContentText(body)
-                    .setAutoCancel(true)
-                    .setOngoing(true)
-                    .setTimeoutAfter(timeoutMs)
-                    .setContentIntent(openPending)
-                    .addExtras(mergedExtras)
-                runCatching {
-                    val m = Notification.Builder::class.java.getMethod("setShortCriticalText", String::class.java)
-                    m.invoke(nb, shortCriticalChipText.take(12))
-                }
-                actions.forEach { (label, pi) ->
-                    val icon = Icon.createWithResource(context, R.mipmap.ic_launcher)
-                    nb.addAction(Notification.Action.Builder(icon, label, pi).build())
-                }
-                nb.build()
-            }.getOrElse {
-                buildCompatNotification(context, title, body, openPending, timeoutMs, mergedExtras, actions)
-            }
-        }
-        return buildCompatNotification(context, title, body, openPending, timeoutMs, mergedExtras, actions)
+        return buildCompatNotification(
+            context = context,
+            title = title,
+            body = body,
+            openPending = openPending,
+            timeoutMs = timeoutMs,
+            extras = Bundle.EMPTY,
+            actions = actions
+        )
     }
 
     private fun buildCompatNotification(
@@ -231,7 +211,9 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(openPending)
-            .addExtras(extras)
+        if (!extras.isEmpty) {
+            builder.addExtras(extras)
+        }
         if (timeoutMs > 0L) {
             builder.setTimeoutAfter(timeoutMs)
         }
@@ -278,19 +260,6 @@ object NotificationHelper {
         )
 
         val primaryLabel = if (record.type == "REFUND") "退款冲抵" else "一键入账"
-        val hyperExtras = buildHyperOsFocusExtras(
-            context = context,
-            title = record.merchant.take(14).ifBlank { record.sourceApp },
-            subtitle = "$catName · ${record.accountHint.ifBlank { record.sourceApp }}",
-            amountText = amountText,
-            isPositive = record.type == "INCOME" || record.type == "REFUND",
-            statusBadge = if (record.type == "REFUND") "待确认退款" else "待确认",
-            primaryActionLabel = primaryLabel,
-            primaryActionIntent = confirmPending,
-            secondaryActionLabel = "忽略",
-            secondaryActionIntent = dismissPending
-        )
-
         val notification = buildLiveUpdateNotification(
             context = context,
             title = "$typeTitle · $amountText",
@@ -298,7 +267,7 @@ object NotificationHelper {
             shortCriticalChipText = amountText,
             openPending = openPending,
             timeoutMs = 45_000L,
-            hyperExtras = hyperExtras,
+            hyperExtras = Bundle.EMPTY,
             actions = listOf(primaryLabel to confirmPending, "忽略" to dismissPending)
         )
 
@@ -309,8 +278,7 @@ object NotificationHelper {
     }
 
     /**
-     * Shown immediately after zero-touch background auto-booking (or after tapping "一键入账").
-     * Sends official Xiaomi HyperOS 2/3/4 Super Island Focus Notification extras + Android 16 Live Update chip.
+     * Clean fallback notification shown only when Luma Super Island overlay is not active.
      */
     fun showAutoBookedWithUndoNotification(
         context: Context,
@@ -338,19 +306,6 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val hyperExtras = buildHyperOsFocusExtras(
-            context = context,
-            title = record.merchant.take(14).ifBlank { record.sourceApp },
-            subtitle = "已入账 · $catName · ${record.accountHint.ifBlank { record.sourceApp }}",
-            amountText = amountText,
-            isPositive = record.type == "INCOME" || record.type == "REFUND",
-            statusBadge = "已记账",
-            primaryActionLabel = "误记撤回",
-            primaryActionIntent = undoPending,
-            secondaryActionLabel = null,
-            secondaryActionIntent = null
-        )
-
         val notification = buildLiveUpdateNotification(
             context = context,
             title = "已自动记账 · ${record.sourceApp} $amountText",
@@ -358,7 +313,7 @@ object NotificationHelper {
             shortCriticalChipText = "已记 $amountText",
             openPending = openPending,
             timeoutMs = 30_000L,
-            hyperExtras = hyperExtras,
+            hyperExtras = Bundle.EMPTY,
             actions = listOf("误记撤回" to undoPending)
         )
 
@@ -369,34 +324,21 @@ object NotificationHelper {
     }
 
     /**
-     * Sends a safe, non-destructive demo notification with full HyperOS 2/3/4 Super Island extras
-     * + Android 16 Live Updates promoted chip so users can immediately verify native rendering.
+     * Clean non-destructive fallback test notification when Super Island overlay is not running.
      */
     fun showHyperOsIslandTestNotification(context: Context) {
         ensureChannel(context)
         if (!canPostNotifications(context)) return
         val notifId = 9981
         val openPending = buildOpenAppPendingIntent(context, notifId)
-        val hyperExtras = buildHyperOsFocusExtras(
-            context = context,
-            title = "瑞幸咖啡 · 生椰拿铁",
-            subtitle = "饮品 · 微信支付 · 演示",
-            amountText = "-¥16.80",
-            isPositive = false,
-            statusBadge = "超级岛演示",
-            primaryActionLabel = "打开光羽",
-            primaryActionIntent = openPending,
-            secondaryActionLabel = null,
-            secondaryActionIntent = null
-        )
         val notification = buildLiveUpdateNotification(
             context = context,
-            title = "光羽超级岛测试 · -¥16.80",
-            body = "瑞幸咖啡 · 生椰拿铁 · 饮品（仅界面演示，不写入账本）",
+            title = "光羽记账通知测试 · -¥16.80",
+            body = "瑞幸咖啡 · 生椰拿铁 · 饮品（开启无障碍后即可使用专属挖孔超级岛）",
             shortCriticalChipText = "-¥16.80",
             openPending = openPending,
-            timeoutMs = 10_000L,
-            hyperExtras = hyperExtras,
+            timeoutMs = 8_000L,
+            hyperExtras = Bundle.EMPTY,
             actions = emptyList()
         )
         try {

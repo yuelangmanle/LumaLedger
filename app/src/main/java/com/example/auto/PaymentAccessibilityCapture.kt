@@ -517,6 +517,11 @@ class PaymentAccessibilityService : AccessibilityService() {
         prefsObserverJob = serviceScope.launch {
             var isFirst = true
             store.preferencesFlow.collect { prefs ->
+                if (isFirst) {
+                    com.example.ai.PpOcrOnnxEngine.initialize(applicationContext, prefs.localOcrTuning)
+                } else {
+                    com.example.ai.PpOcrOnnxEngine.updateConfig(prefs.localOcrTuning)
+                }
                 val prev = latestGestureConfig
                 latestGestureConfig = prefs.gestureConfig
                 val edgeTurnedOn = !isFirst && !prev.edgeStripEnabled && prefs.gestureConfig.edgeStripEnabled
@@ -1035,21 +1040,30 @@ class PaymentAccessibilityService : AccessibilityService() {
             serviceScope.launch { enqueueAndNotifyFallback(record) }
             return
         }
-        overlay.showFloatingConfirmCard(
-            record = record,
-            stageLabel = stageLabel,
-            darkTheme = darkTheme,
-            extraHint = extraHint,
-            onConfirm = { chosenCatId ->
-                serviceScope.launch {
-                    bookCapturedRecord(record, chosenCatId, stageLabel, silentWithUndo = false)
+        serviceScope.launch {
+            val accountNames = runCatching {
+                AppDatabase.getInstance(applicationContext).financeDao().getAccountsOnce().map { it.name }
+            }.getOrDefault(emptyList())
+            overlay.showFloatingConfirmCard(
+                record = record,
+                stageLabel = stageLabel,
+                darkTheme = darkTheme,
+                extraHint = extraHint,
+                accountOptions = accountNames,
+                onConfirm = { chosenCatId, chosenAccountHint ->
+                    serviceScope.launch {
+                        val updated = if (chosenAccountHint.isNotBlank()) {
+                            record.copy(accountHint = chosenAccountHint)
+                        } else record
+                        bookCapturedRecord(updated, chosenCatId, stageLabel, silentWithUndo = false)
+                    }
+                },
+                onDismiss = {},
+                onAddFailed = {
+                    serviceScope.launch { enqueueAndNotifyFallback(record) }
                 }
-            },
-            onDismiss = {},
-            onAddFailed = {
-                serviceScope.launch { enqueueAndNotifyFallback(record) }
-            }
-        )
+            )
+        }
     }
 
     private suspend fun enqueueAndNotifyFallback(record: ParsedNotificationRecord) {
@@ -1100,6 +1114,50 @@ class PaymentAccessibilityService : AccessibilityService() {
         return result
     }
 
+    private suspend fun computeMonthlyBudgetAlertForIsland(
+        db: AppDatabase,
+        recordType: String
+    ): Pair<String, Float> {
+        if (recordType != "EXPENSE") return "" to 0f
+        return runCatching {
+            val ledger = db.financeDao().getLedgersOnce().firstOrNull() ?: return "" to 0f
+            val cal = java.util.Calendar.getInstance()
+            val monthKey = String.format(
+                Locale.US,
+                "%04d-%02d",
+                cal.get(java.util.Calendar.YEAR),
+                cal.get(java.util.Calendar.MONTH) + 1
+            )
+            val budget = db.financeDao().findBudget(ledger.id, monthKey, "ALL")?.limitAmount
+                ?: db.financeDao().getBudgetsOnce()
+                    .firstOrNull { it.ledgerId == ledger.id && it.categoryId == "ALL" }
+                    ?.limitAmount
+                ?: 0.0
+            if (budget <= 0.0) return "" to 0f
+            cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
+            cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+            cal.set(java.util.Calendar.MINUTE, 0)
+            cal.set(java.util.Calendar.SECOND, 0)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            val monthStart = cal.timeInMillis
+            val monthSpent = db.financeDao().getAllTransactionsOnce()
+                .filter { it.ledgerId == ledger.id && it.type == "EXPENSE" && it.timestamp >= monthStart }
+                .sumOf { (it.amountCny - it.refundedAmountCny).coerceAtLeast(0.0) }
+            val ratio = (monthSpent / budget).toFloat()
+            when {
+                ratio >= 1.0f -> {
+                    val over = monthSpent - budget
+                    "本月预算已超支 ¥${String.format(Locale.US, "%.0f", over)}（${(ratio * 100).toInt()}%）" to ratio
+                }
+                ratio >= 0.80f -> {
+                    val remain = (budget - monthSpent).coerceAtLeast(0.0)
+                    "本月预算已用 ${(ratio * 100).toInt()}% · 剩余 ¥${String.format(Locale.US, "%.0f", remain)}" to ratio
+                }
+                else -> "" to ratio
+            }
+        }.getOrDefault("" to 0f)
+    }
+
     private suspend fun bookCapturedRecord(
         parsed: ParsedNotificationRecord,
         categoryId: String,
@@ -1122,22 +1180,31 @@ class PaymentAccessibilityService : AccessibilityService() {
         )
         val txId = repo.bookAutoRecordDirectly(entity)
         val bookedRecord = parsed.copy(categoryId = categoryId)
-        if (silentWithUndo) {
-            NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
-        }
-        // Always pop our refined 4.8s Dynamic Island Undo Capsule on successful booking!
-        edgeOverlayManager?.showAutoBookedIsland(bookedRecord) {
-            serviceScope.launch {
-                runCatching {
-                    repo.undoAutoBookedTransaction(txId)
-                    showBriefToast("已撤回该笔自动记账")
+        val (budgetHint, budgetRatio) = computeMonthlyBudgetAlertForIsland(db, bookedRecord.type)
+
+        val overlay = edgeOverlayManager
+        if (overlay != null) {
+            // Unified Super Island experience: NO redundant competing system Focus/Live notification!
+            overlay.showAutoBookedIsland(
+                record = bookedRecord,
+                budgetHint = budgetHint,
+                budgetRatio = budgetRatio
+            ) {
+                serviceScope.launch {
+                    runCatching {
+                        repo.undoAutoBookedTransaction(txId)
+                        showBriefToast("已撤回该笔自动记账")
+                    }
                 }
             }
+        } else if (silentWithUndo) {
+            NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
         }
+
         NotificationCaptureDiagnostics.record(
-            pkg = "手势补记($stageLabel)",
+            pkg = "超级岛($stageLabel)",
             snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-            outcome = if (silentWithUndo) "灵动岛静默入账(可撤回)" else "灵动确认岛入账",
+            outcome = if (silentWithUndo) "超级岛静默入账(可撤回)" else "超级岛确认入账",
             matched = true
         )
     }
@@ -1329,24 +1396,31 @@ class PaymentAccessibilityService : AccessibilityService() {
 
             if (prefs.autoBookImmediately) {
                 val txId = repo.bookAutoRecordDirectly(entity)
-                NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
-                edgeOverlayManager?.showAutoBookedIsland(parsed) {
-                    serviceScope.launch {
-                        runCatching {
-                            repo.undoAutoBookedTransaction(txId)
-                            showBriefToast("已撤回该笔自动记账")
+                val (budgetHint, budgetRatio) = computeMonthlyBudgetAlertForIsland(db, parsed.type)
+                val overlay = edgeOverlayManager
+                if (overlay != null) {
+                    overlay.showAutoBookedIsland(
+                        record = parsed,
+                        budgetHint = budgetHint,
+                        budgetRatio = budgetRatio
+                    ) {
+                        serviceScope.launch {
+                            runCatching {
+                                repo.undoAutoBookedTransaction(txId)
+                                showBriefToast("已撤回该笔自动记账")
+                            }
                         }
                     }
+                } else {
+                    NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
                 }
                 NotificationCaptureDiagnostics.record(
                     pkg = "$pkg(支付页)",
                     snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-                    outcome = "支付页直读·灵动岛已入账",
+                    outcome = "支付页直读·超级岛已入账",
                     matched = true
                 )
-            } else if (prefs.gestureConfig.captureResultMode == GestureCaptureResultMode.CONFIRM_CARD &&
-                edgeOverlayManager != null
-            ) {
+            } else if (edgeOverlayManager != null) {
                 var extraHint = ""
                 if (parsed.type == "REFUND") {
                     val recent = db.financeDao().getAllTransactionsOnce()
@@ -1369,7 +1443,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                 NotificationCaptureDiagnostics.record(
                     pkg = "$pkg(支付页)",
                     snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-                    outcome = "支付页直读·弹出灵动确认岛",
+                    outcome = "支付页直读·弹出光羽超级岛",
                     matched = true
                 )
             } else {
@@ -1397,6 +1471,41 @@ class PaymentAccessibilityService : AccessibilityService() {
         private var activeInstanceRef: java.lang.ref.WeakReference<PaymentAccessibilityService>? = null
 
         fun isRunning(): Boolean = activeInstanceRef?.get() != null
+
+        /**
+         * Routes a payment captured by [PaymentNotificationListenerService] directly into the unified
+         * Luma Super Island when active, eliminating duplicate system notifications!
+         */
+        fun presentNotificationCaptureOnIsland(
+            record: ParsedNotificationRecord,
+            autoBookedTxId: Long? = null,
+            extraHint: String = "",
+            onUndoAutoBooked: (() -> Unit)? = null
+        ): Boolean {
+            val svc = activeInstanceRef?.get() ?: return false
+            val overlay = svc.edgeOverlayManager ?: return false
+            if (autoBookedTxId != null) {
+                svc.serviceScope.launch {
+                    val db = AppDatabase.getInstance(svc.applicationContext)
+                    val (budgetHint, budgetRatio) = svc.computeMonthlyBudgetAlertForIsland(db, record.type)
+                    overlay.showAutoBookedIsland(
+                        record = record,
+                        budgetHint = budgetHint,
+                        budgetRatio = budgetRatio
+                    ) {
+                        onUndoAutoBooked?.invoke()
+                    }
+                }
+            } else {
+                svc.showDynamicIslandConfirmWithFallback(
+                    record = record,
+                    stageLabel = "通知捕获",
+                    darkTheme = true,
+                    extraHint = extraHint
+                )
+            }
+            return true
+        }
 
         fun requestFallbackCaptureFromExternal(delayMs: Long = 260L): Boolean {
             val svc = activeInstanceRef?.get() ?: return false
@@ -1439,31 +1548,102 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
 
         /**
-         * Shows a non-destructive Super Island demo capsule + sends an official HyperOS Focus test notification
-         * so users can immediately inspect the island look & feel without modifying ledger records.
+         * Shows a pure, unified Luma Super Island multi-scenario preview (NO competing system focus popup!):
+         * - scenario 0: 记账确认岛（含一键切分类 + 一键切账户 + 智能标签）
+         * - scenario 1: 识别进度岛 → 自动展开为入账确认岛
+         * - scenario 2: 退款冲抵原单岛
+         * - scenario 3: 月度预算预警岛
          */
-        fun previewSuperIslandDemo(context: Context): Boolean {
-            NotificationHelper.showHyperOsIslandTestNotification(context)
+        fun previewSuperIslandDemo(context: Context, scenario: Int = 0): Boolean {
             val svc = activeInstanceRef?.get() ?: return false
-            val demoRecord = ParsedNotificationRecord(
-                sourceApp = "超级岛演示",
-                accountHint = "微信支付",
-                merchant = "瑞幸咖啡 · 生椰拿铁",
-                amount = 16.80,
-                type = "EXPENSE",
-                categoryId = "drink",
-                rawText = "演示账单（不写入真实账本）"
-            )
-            svc.edgeOverlayManager?.showFloatingConfirmCard(
-                record = demoRecord,
-                stageLabel = "超级岛预览",
-                darkTheme = true,
-                extraHint = "",
-                onConfirm = {
-                    svc.edgeOverlayManager?.showAutoBookedIsland(demoRecord) {}
-                },
-                onDismiss = {}
-            )
+            val overlay = svc.edgeOverlayManager ?: return false
+            val demoAccounts = listOf("微信", "支付宝", "招商储蓄卡", "信用卡")
+
+            when (scenario) {
+                1 -> {
+                    overlay.showScanningIsland("光羽正在识别当前付款页…")
+                    svc.mainHandler.postDelayed({
+                        val demoRecord = ParsedNotificationRecord(
+                            sourceApp = "拼多多→微信",
+                            accountHint = "招商储蓄卡",
+                            merchant = "索尼 WH-1000XM5 耳机",
+                            amount = 1899.00,
+                            type = "EXPENSE",
+                            categoryId = "digital",
+                            rawText = "演示账单",
+                            tags = listOf("数码", "网购")
+                        )
+                        overlay.showFloatingConfirmCard(
+                            record = demoRecord,
+                            stageLabel = "跨端校准",
+                            darkTheme = true,
+                            extraHint = "已自动校准拼多多商品与招行卡扣款",
+                            accountOptions = demoAccounts,
+                            onConfirm = { catId, acc ->
+                                overlay.showAutoBookedIsland(demoRecord.copy(categoryId = catId, accountHint = acc)) {}
+                            },
+                            onDismiss = {}
+                        )
+                    }, 1250L)
+                }
+                2 -> {
+                    val refundDemo = ParsedNotificationRecord(
+                        sourceApp = "拼多多退款",
+                        accountHint = "微信",
+                        merchant = "运动跑鞋 · 退货退款",
+                        amount = 168.00,
+                        type = "REFUND",
+                        categoryId = "reimburse_in",
+                        rawText = "演示退款",
+                        tags = listOf("退款")
+                    )
+                    overlay.showFloatingConfirmCard(
+                        record = refundDemo,
+                        stageLabel = "退款关联",
+                        darkTheme = true,
+                        extraHint = "已自动关联原单：跑步运动鞋（冲抵后净支出 ¥0）",
+                        accountOptions = demoAccounts,
+                        onConfirm = { catId, acc ->
+                            overlay.showAutoBookedIsland(refundDemo.copy(categoryId = catId, accountHint = acc)) {}
+                        },
+                        onDismiss = {}
+                    )
+                }
+                3 -> {
+                    overlay.showBudgetAlertIsland(
+                        title = "月度预算提醒 · 本月已消费 ¥2,580",
+                        detail = "剩余可用额度 ¥420 · 建议控制非必要网购",
+                        ratio = 0.86f
+                    )
+                }
+                else -> {
+                    val demoRecord = ParsedNotificationRecord(
+                        sourceApp = "超级岛演示",
+                        accountHint = "微信",
+                        merchant = "瑞幸咖啡 · 生椰拿铁",
+                        amount = 16.80,
+                        type = "EXPENSE",
+                        categoryId = "drink",
+                        rawText = "演示账单（不写入真实账本）",
+                        tags = listOf("咖啡", "下午茶")
+                    )
+                    overlay.showFloatingConfirmCard(
+                        record = demoRecord,
+                        stageLabel = "超级岛",
+                        darkTheme = true,
+                        extraHint = "",
+                        accountOptions = demoAccounts,
+                        onConfirm = { catId, acc ->
+                            overlay.showAutoBookedIsland(
+                                record = demoRecord.copy(categoryId = catId, accountHint = acc),
+                                budgetHint = "本月预算已用 82% · 剩余 ¥540",
+                                budgetRatio = 0.82f
+                            ) {}
+                        },
+                        onDismiss = {}
+                    )
+                }
+            }
             return true
         }
     }

@@ -32,11 +32,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +100,10 @@ fun AutoAccountingHubDialog(
     val batteryUnrestricted = remember(context, resumeTick) { NotificationHelper.isIgnoringBatteryOptimizations(context) }
     val isServiceBound by NotificationCaptureDiagnostics.isServiceBound.collectAsStateWithLifecycle()
     val isA11yBound by NotificationCaptureDiagnostics.isAccessibilityBound.collectAsStateWithLifecycle()
+    val keepAliveRunning by com.example.auto.LumaKeepAliveService.isRunning.collectAsStateWithLifecycle()
+    var keepAliveEnabled by remember(context, resumeTick) {
+        mutableStateOf(com.example.auto.LumaKeepAliveService.isPreferenceEnabled(context))
+    }
     val captureEvents by NotificationCaptureDiagnostics.events.collectAsStateWithLifecycle()
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
@@ -203,6 +209,56 @@ fun AutoAccountingHubDialog(
                             }
                         }
                     )
+                }
+
+                // 1c. Anti-Kill Foreground Keep-Alive & HyperOS AutoStart Guard
+                item {
+                    LumaGlassCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                                Text("防掉线前台保活守护（静音）", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                Text(
+                                    text = "防止 HyperOS/MIUI 清理后台导致无障碍或通知监听断连；配合「自启动 + 省电无限制」效果最佳。",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textSecondary
+                                )
+                            }
+                            Switch(
+                                checked = keepAliveRunning || keepAliveEnabled,
+                                onCheckedChange = { enabled ->
+                                    keepAliveEnabled = enabled
+                                    if (enabled) com.example.auto.LumaKeepAliveService.start(context)
+                                    else com.example.auto.LumaKeepAliveService.stop(context)
+                                },
+                                modifier = Modifier.testTag("switch_hub_keep_alive")
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LumaFrostedButton(
+                                text = "HyperOS 自启动",
+                                horizontalPadding = 8.dp,
+                                onClick = { com.example.auto.LumaKeepAliveService.openOemAutoStartSettings(context) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            LumaFrostedButton(
+                                text = "重连通知监听",
+                                horizontalPadding = 8.dp,
+                                onClick = {
+                                    com.example.auto.LumaKeepAliveService.rebindNotificationListener(context)
+                                    android.widget.Toast.makeText(context, "已请求系统重新绑定通知监听服务", android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
                 }
 
                 // 2. Booking Mode Segmented Control

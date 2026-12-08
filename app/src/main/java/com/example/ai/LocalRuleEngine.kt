@@ -516,14 +516,18 @@ object LocalRuleEngine {
         rawInput: String,
         customRules: List<CustomLocalRule> = emptyList(),
         learnedRules: List<LearnedCorrectionRule> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        knownAccountNames: List<String> = emptyList(),
+        knownTags: List<String> = emptyList()
     ): RuleTraceReport {
         val startNs = System.nanoTime()
         val (drafts, avgConf, traces) = LocalNlpParser.parseBatchWithTrace(
             rawInput = rawInput,
             customRules = customRules,
             learnedRules = learnedRules,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            knownAccountNames = knownAccountNames,
+            knownTags = knownTags
         )
         val elapsedMicros = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(1L)
         val shouldBypass = drafts.isNotEmpty() && avgConf >= HIGH_CONFIDENCE_BYPASS_THRESHOLD

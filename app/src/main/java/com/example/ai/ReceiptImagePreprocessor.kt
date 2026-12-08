@@ -41,7 +41,9 @@ object ReceiptImagePreprocessor {
 
     private const val TARGET_MAX_WIDTH = 1440
     private const val TARGET_MIN_WIDTH = 720
+    private const val PRICE_BOOST_MAX_WIDTH = 1920
     private const val TILE_HEIGHT = 1520
+    private const val PRICE_BOOST_TILE_HEIGHT = 1760
     private const val TILE_OVERLAP_RATIO = 0.18f
     private const val DARK_MODE_LUMA_THRESHOLD = 94f
     private const val LOW_CONTRAST_STD_THRESHOLD = 42f
@@ -82,6 +84,57 @@ object ReceiptImagePreprocessor {
         }
 
         // 3. Slice tall screenshots into overlapping vertical tiles to prevent internal OCR downscaling
+        return sliceVerticalTiles(
+            enhanced = enhanced,
+            ownsEnhanced = ownsEnhanced,
+            tileHeight = TILE_HEIGHT,
+            wasDarkInverted = isDarkMode,
+            wasContrastEnhanced = isDarkMode || isFadedReceipt
+        )
+    }
+
+    /**
+     * Pass-2 High-Contrast Red/Orange Price-Ink Boost & Super-Resolution Preprocessor.
+     * Targets Chinese e-commerce screenshots (Pinduoduo #E02E24, Taobao #FF5000, JD #FA2C19) and
+     * small-font faded receipts where standard luminance washes out colored price badges or tiny decimals.
+     */
+    fun preparePriceBoostTilesForOcr(source: Bitmap): List<OcrPreprocessedTile> {
+        val srcW = source.width.coerceAtLeast(1)
+        val srcH = source.height.coerceAtLeast(1)
+
+        // Upscale standard screenshots ~1.45x (capped at 1920px wide) so small ¥ / decimal strokes separate crisply
+        val targetW = (srcW * 1.45f).roundToInt().coerceIn(960, PRICE_BOOST_MAX_WIDTH)
+        val scale = (targetW.toFloat() / srcW.toFloat()).coerceIn(0.65f, 2.0f)
+        val normW = (srcW * scale).roundToInt().coerceAtLeast(1)
+        val normH = (srcH * scale).roundToInt().coerceAtLeast(1)
+        val scaled = if (abs(scale - 1.0f) > 0.04f) {
+            Bitmap.createScaledBitmap(source, normW, normH, true)
+        } else {
+            source
+        }
+        val ownsScaled = scaled !== source
+
+        val stats = sampleLuminanceStats(scaled)
+        val isDarkMode = stats.meanLuma < DARK_MODE_LUMA_THRESHOLD && stats.brightRatio > 0.015f
+        val boosted = applyPriceInkBoost(scaled, invertDark = isDarkMode)
+        if (ownsScaled) runCatching { scaled.recycle() }
+
+        return sliceVerticalTiles(
+            enhanced = boosted,
+            ownsEnhanced = true,
+            tileHeight = PRICE_BOOST_TILE_HEIGHT,
+            wasDarkInverted = isDarkMode,
+            wasContrastEnhanced = true
+        )
+    }
+
+    private fun sliceVerticalTiles(
+        enhanced: Bitmap,
+        ownsEnhanced: Boolean,
+        tileHeight: Int,
+        wasDarkInverted: Boolean,
+        wasContrastEnhanced: Boolean
+    ): List<OcrPreprocessedTile> {
         val aspect = enhanced.height.toFloat() / enhanced.width.toFloat().coerceAtLeast(1f)
         val shouldTile = enhanced.height > 2350 || (aspect > 2.15f && enhanced.height > 1750)
         if (!shouldTile) {
@@ -92,18 +145,18 @@ object ReceiptImagePreprocessor {
                     offsetYInPrepared = 0,
                     fullPreparedWidth = enhanced.width,
                     fullPreparedHeight = enhanced.height,
-                    wasDarkInverted = isDarkMode,
-                    wasContrastEnhanced = isDarkMode || isFadedReceipt
+                    wasDarkInverted = wasDarkInverted,
+                    wasContrastEnhanced = wasContrastEnhanced
                 )
             )
         }
 
-        val overlapPx = (TILE_HEIGHT * TILE_OVERLAP_RATIO).roundToInt()
-        val stepPx = (TILE_HEIGHT - overlapPx).coerceAtLeast(600)
+        val overlapPx = (tileHeight * TILE_OVERLAP_RATIO).roundToInt()
+        val stepPx = (tileHeight - overlapPx).coerceAtLeast(600)
         val tiles = mutableListOf<OcrPreprocessedTile>()
         var y = 0
         while (y < enhanced.height && tiles.size < 8) {
-            val sliceH = min(TILE_HEIGHT, enhanced.height - y)
+            val sliceH = min(tileHeight, enhanced.height - y)
             if (sliceH < 120 && tiles.isNotEmpty()) break
             val slice = Bitmap.createBitmap(enhanced, 0, y, enhanced.width, sliceH)
             tiles.add(
@@ -113,8 +166,8 @@ object ReceiptImagePreprocessor {
                     offsetYInPrepared = y,
                     fullPreparedWidth = enhanced.width,
                     fullPreparedHeight = enhanced.height,
-                    wasDarkInverted = isDarkMode,
-                    wasContrastEnhanced = isDarkMode || isFadedReceipt
+                    wasDarkInverted = wasDarkInverted,
+                    wasContrastEnhanced = wasContrastEnhanced
                 )
             )
             if (y + sliceH >= enhanced.height) break
@@ -188,6 +241,53 @@ object ReceiptImagePreprocessor {
             matrix.postConcat(sat)
             matrix.postConcat(contrast)
         }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            colorFilter = ColorMatrixColorFilter(matrix)
+        }
+        canvas.drawBitmap(src, 0f, 0f, paint)
+        return out
+    }
+
+    /**
+     * Converts red/orange price ink (high R, low G/B) into deep charcoal against crisp white paper
+     * via a G/B-weighted monochrome projection + 1.52x contrast stretch.
+     */
+    private fun applyPriceInkBoost(src: Bitmap, invertDark: Boolean): Bitmap {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val matrix = ColorMatrix()
+        if (invertDark) {
+            val inv = ColorMatrix(
+                floatArrayOf(
+                    -1f, 0f, 0f, 0f, 255f,
+                    0f, -1f, 0f, 0f, 255f,
+                    0f, 0f, -1f, 0f, 255f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            matrix.postConcat(inv)
+        }
+        // G/B-dominant grayscale keeps white=255, black=0, and pushes red/orange prices down to dark ink
+        val redInkDarken = ColorMatrix(
+            floatArrayOf(
+                0.08f, 0.62f, 0.30f, 0f, 0f,
+                0.08f, 0.62f, 0.30f, 0f, 0f,
+                0.08f, 0.62f, 0.30f, 0f, 0f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        val c = 1.52f
+        val t = (-0.5f * c + 0.5f) * 255f
+        val contrast = ColorMatrix(
+            floatArrayOf(
+                c, 0f, 0f, 0f, t,
+                0f, c, 0f, 0f, t,
+                0f, 0f, c, 0f, t,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+        matrix.postConcat(redInkDarken)
+        matrix.postConcat(contrast)
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(matrix)
         }

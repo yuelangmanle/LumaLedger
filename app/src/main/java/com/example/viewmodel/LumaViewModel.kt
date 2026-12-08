@@ -288,6 +288,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     val aiConcurrencyStats: StateFlow<AiConcurrencyStats> = aiRepo.concurrencyStats
     val modelStoreState: StateFlow<ModelStoreUiState> = localModelStore.state
     val modelStoreCatalog: List<OnDeviceModelCatalogItem> = localModelStore.catalog
+    val ppOcrV4State: StateFlow<com.example.ai.PpOcrV4DownloadState> = com.example.ai.PpOcrModelManager.v4State
+
+    private val _ocrBenchmarkRuns = MutableStateFlow<List<com.example.ai.OcrBenchmarkRun>>(emptyList())
+    val ocrBenchmarkRuns: StateFlow<List<com.example.ai.OcrBenchmarkRun>> = _ocrBenchmarkRuns.asStateFlow()
+
+    private val _ocrBenchmarkRunning = MutableStateFlow(false)
+    val ocrBenchmarkRunning: StateFlow<Boolean> = _ocrBenchmarkRunning.asStateFlow()
 
     private val _backgroundParseRunningCount = MutableStateFlow(0)
     val backgroundParseRunningCount: StateFlow<Int> = _backgroundParseRunningCount.asStateFlow()
@@ -483,6 +490,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val prefs = secureStore.getPreferencesOnce()
                 FinanceCatalog.setCustomCategories(prefs.customCategories)
+                com.example.ai.PpOcrOnnxEngine.initialize(getApplication(), prefs.localOcrTuning)
                 _selectedYearMonth.value = BillingCycleEngine.currentCycleAnchor(
                     System.currentTimeMillis(),
                     prefs.paydayStartDay
@@ -1497,11 +1505,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Visual Local Rule Studio & Live 0ms Preview ---
     fun previewLocalRules(rawText: String): RuleTraceReport {
-        val prefs = dashboard.value.prefs
+        val state = dashboard.value
+        val prefs = state.prefs
         return LocalRuleEngine.evaluateWithTrace(
             rawInput = rawText,
             customRules = prefs.customRules,
-            learnedRules = prefs.learnedRules
+            learnedRules = prefs.learnedRules,
+            knownAccountNames = state.accounts.map { it.name },
+            knownTags = state.allKnownTags
         )
     }
 
@@ -1548,7 +1559,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         secureStore.setScenarioRouting(scenario, profileId)
         val cloudModelRoute = ApiProfile.extractCloudModelRoute(profileId)
         val displayLabel = when {
-            profileId == ApiProfile.MLKIT_OFFLINE_OCR_ID -> "ML Kit 极速离线 OCR"
+            profileId == ApiProfile.MLKIT_OFFLINE_OCR_ID ->
+                "离线本地 OCR (${dashboard.value.prefs.localOcrTuning.engineMode.shortLabel})"
             ApiProfile.extractLocalModelId(profileId) != null -> {
                 val modelId = ApiProfile.extractLocalModelId(profileId)!!
                 val name = LocalModelStoreManager.CATALOG.firstOrNull { it.id == modelId }?.name ?: modelId
@@ -1562,6 +1574,113 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             else -> dashboard.value.prefs.apiProfiles.firstOrNull { it.id == profileId }?.name ?: "已更新"
         }
         showToast("已将「${scenario.displayName}」路由至 $displayLabel")
+    }
+
+    fun updateLocalOcrTuning(config: com.example.ai.LocalOcrTuningConfig) = viewModelScope.launch {
+        val norm = config.normalized()
+        if (norm.engineMode == com.example.ai.LocalOcrEngineMode.PP_OCR_V4 &&
+            !com.example.ai.PpOcrModelManager.isV4Installed(getApplication())
+        ) {
+            showToast("请先下载 PP-OCRv4 轻快模型包（约 15.6 MB）后再切换", isWarning = true)
+            return@launch
+        }
+        com.example.ai.PpOcrOnnxEngine.updateConfig(norm)
+        secureStore.saveLocalOcrTuning(norm)
+    }
+
+    fun resetLocalOcrTuning() = viewModelScope.launch {
+        val currentMode = dashboard.value.prefs.localOcrTuning.engineMode
+        val reset = com.example.ai.LocalOcrTuningConfig(engineMode = currentMode)
+        com.example.ai.PpOcrOnnxEngine.updateConfig(reset)
+        secureStore.saveLocalOcrTuning(reset)
+        showToast("已恢复 ${currentMode.shortLabel} 推荐默认调优参数")
+    }
+
+    fun downloadPpOcrV4Models() = viewModelScope.launch {
+        val source = modelStoreState.value.selectedSource
+        val ok = com.example.ai.PpOcrModelManager.downloadV4Models(getApplication(), source)
+        if (ok) {
+            showToast("PP-OCRv4 轻快离线模型已下载就绪，可随时切换或实图对比")
+        } else {
+            val err = ppOcrV4State.value.error ?: "下载失败"
+            showToast("PP-OCRv4 下载未完成：$err", isWarning = true)
+        }
+    }
+
+    fun deletePpOcrV4Models() = viewModelScope.launch {
+        com.example.ai.PpOcrModelManager.deleteV4Models(getApplication())
+        val cur = dashboard.value.prefs.localOcrTuning
+        if (cur.engineMode == com.example.ai.LocalOcrEngineMode.PP_OCR_V4) {
+            val fallback = cur.copy(engineMode = com.example.ai.LocalOcrEngineMode.PP_OCR_V5)
+            com.example.ai.PpOcrOnnxEngine.updateConfig(fallback)
+            secureStore.saveLocalOcrTuning(fallback)
+        }
+        showToast("已清理 PP-OCRv4 模型文件，当前使用内置 PP-OCRv5")
+    }
+
+    fun runOcrTuningBenchmark(uri: Uri, compareAll: Boolean) = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        if (_ocrBenchmarkRunning.value) return@launch
+        _ocrBenchmarkRunning.value = true
+        try {
+            val ctx = getApplication<Application>()
+            val bitmap = decodeUriToBitmapForOcr(ctx, uri)
+            if (bitmap == null) {
+                showToast("无法读取所选截图，请重试", isWarning = true)
+                return@launch
+            }
+            try {
+                val tuning = dashboard.value.prefs.localOcrTuning.normalized()
+                com.example.ai.PpOcrOnnxEngine.initialize(ctx, tuning)
+                val modes = if (compareAll) {
+                    buildList {
+                        add(com.example.ai.LocalOcrEngineMode.PP_OCR_V5)
+                        if (com.example.ai.PpOcrModelManager.isV4Installed(ctx)) {
+                            add(com.example.ai.LocalOcrEngineMode.PP_OCR_V4)
+                        }
+                        add(com.example.ai.LocalOcrEngineMode.ML_KIT_V2)
+                    }
+                } else {
+                    listOf(tuning.engineMode)
+                }
+                val results = mutableListOf<com.example.ai.OcrBenchmarkRun>()
+                for (mode in modes) {
+                    results.add(com.example.ai.PpOcrOnnxEngine.runBenchmark(bitmap, mode, tuning))
+                    _ocrBenchmarkRuns.value = results.toList()
+                }
+            } finally {
+                if (!bitmap.isRecycled) runCatching { bitmap.recycle() }
+            }
+        } catch (e: Exception) {
+            showToast("OCR 实图对比失败：${e.message ?: "未知错误"}", isWarning = true)
+        } finally {
+            _ocrBenchmarkRunning.value = false
+        }
+    }
+
+    fun clearOcrBenchmarkRuns() {
+        _ocrBenchmarkRuns.value = emptyList()
+    }
+
+    private fun decodeUriToBitmapForOcr(context: android.content.Context, uri: Uri): android.graphics.Bitmap? {
+        return runCatching {
+            val boundsOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream, null, boundsOpts)
+            }
+            val w = boundsOpts.outWidth.coerceAtLeast(1)
+            val h = boundsOpts.outHeight.coerceAtLeast(1)
+            var sample = 1
+            while ((w / sample) > 2200 || (h / sample) > 4800) {
+                sample *= 2
+            }
+            val decodeOpts = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+            }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                android.graphics.BitmapFactory.decodeStream(stream, null, decodeOpts)
+            }
+        }.getOrNull()
     }
 
     fun saveCustomProvider(
@@ -1974,12 +2093,24 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _aiState.update { it.copy(messages = emptyList(), isAdvisorStreaming = false, advisorError = null) }
     }
 
-    fun parseNaturalLanguage(text: String, forceAi: Boolean = false) {
+    fun parseNaturalLanguageLocalOnly(text: String) {
+        parseNaturalLanguage(text = text, forceAi = false, localOnly = true)
+    }
+
+    fun parseNaturalLanguage(text: String, forceAi: Boolean = false, localOnly: Boolean = false) {
         if (text.isBlank()) return
         viewModelScope.launch {
             _aiState.update { it.copy(isParsing = true, parseError = null) }
             try {
-                val res = aiRepo.parseNaturalLanguageBatch(text, dashboard.value.prefs, forceAi = forceAi)
+                val state = dashboard.value
+                val res = aiRepo.parseNaturalLanguageBatch(
+                    text = text,
+                    prefs = state.prefs,
+                    forceAi = forceAi,
+                    knownAccountNames = state.accounts.map { it.name },
+                    knownTags = state.allKnownTags,
+                    localOnly = localOnly
+                )
                 if (!_quickEntryVisible.value && res.drafts.isNotEmpty()) {
                     val savedCount = saveDraftsToReviewQueue(res.drafts, "AI 后台识别（${res.engineLabel.take(12)}）")
                     _aiState.update { it.copy(isParsing = false, parseResult = null, parseError = null) }
@@ -1990,7 +2121,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (res.drafts.isEmpty()) {
                     _aiState.update {
-                        it.copy(isParsing = false, parseResult = res, parseError = "未识别到明确金额，试试写明数字如「午饭38元，地铁4块」")
+                        it.copy(isParsing = false, parseResult = res, parseError = "未识别到明确金额，试试写明数字如「微信花了35买瑞幸 #下午茶，微信收入200副业」")
                     }
                 } else {
                     _aiState.update { it.copy(isParsing = false, parseResult = res, parseError = null) }
@@ -2082,7 +2213,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _backgroundParseRunningCount.update { it + 1 }
             try {
-                val res = aiRepo.parseNaturalLanguageBatch(clean, dashboard.value.prefs, forceAi = false)
+                val state = dashboard.value
+                val res = aiRepo.parseNaturalLanguageBatch(
+                    text = clean,
+                    prefs = state.prefs,
+                    forceAi = false,
+                    knownAccountNames = state.accounts.map { it.name },
+                    knownTags = state.allKnownTags
+                )
                 val savedCount = saveDraftsToReviewQueue(res.drafts, "AI 后台识别")
                 if (savedCount > 0) {
                     showToast("后台识别完成：$savedCount 笔账单已入首页待审区，可一键通过")

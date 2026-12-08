@@ -28,7 +28,7 @@ object LocalNlpParser {
         RegexOption.IGNORE_CASE
     )
     private val NOTE_FILLER_STRIP_REGEX = Regex(
-        """(?:今天|昨天|前天|大前天|昨晚|昨早|今早|今晚|刚才|刚刚|花了|付了|支付了?|用了|微信|支付宝|招行卡|储蓄卡|信用卡|现金|待报销|一共|共计|总共)"""
+        """(?:今天|昨天|前天|大前天|昨晚|昨早|今早|今晚|刚才|刚刚|花出去|花了|付了|支付了?|用了|支出|收入|收款|扣款|扣费|微信零钱|微信钱包|微信|零钱通|零钱|支付宝|花呗|余额宝|招行卡|储蓄卡|信用卡|现金|待报销|一共|共计|总共)"""
     )
     private val EXTRA_SPACE_REGEX = Regex("""\s+""")
     private val QUANTITY_NO_MONEY_CHECK_REGEX = Regex("""[¥￥$€£]|块钱|元|块|毛|角""")
@@ -42,16 +42,24 @@ object LocalNlpParser {
         Regex("""来自\s*([^\s，,。的]{2,16}?)\s*(?:的收款|转账|退款)""")
     )
 
+    private val refundKeywords = listOf(
+        "退货退款", "收到退款", "退款成功", "已退款", "原路退回", "退回微信", "退回支付宝", "退回银行卡", "退款"
+    )
+
     private val incomeKeywords = listOf(
-        "收入", "工资", "发薪", "奖金", "报销", "退款", "返现", "收款", "到账",
-        "稿费", "兼职", "分红", "收益", "利息", "还钱", "收到", "进账", "转入", "赚了",
+        "收入", "工资", "发薪", "奖金", "报销", "返现", "收款", "到账",
+        "稿费", "兼职", "副业", "外快", "分红", "收益", "利息", "还钱", "收到", "进账", "转入", "赚了",
         "生活费", "零花钱", "压岁钱", "收到红包", "抢红包", "中奖", "发红包给我",
         "转给我", "打给我", "发给我", "还给我", "退给我", "汇给我", "给我转", "给我打",
-        "二手卖出", "闲鱼卖出", "卖掉", "卖了", "回款", "补贴", "津贴", "奖学金"
+        "二手卖出", "闲鱼卖出", "卖掉", "卖了", "回款", "补贴", "津贴", "奖学金", "退税"
     )
 
     private val accountHints = listOf(
+        "微信零钱" to "微信",
+        "微信钱包" to "微信",
         "微信" to "微信",
+        "零钱通" to "微信",
+        "零钱" to "微信",
         "支付宝" to "支付宝",
         "花呗" to "支付宝",
         "余额宝" to "支付宝",
@@ -194,32 +202,44 @@ object LocalNlpParser {
         rawInput: String,
         learnedRules: List<LearnedCorrectionRule> = emptyList(),
         customRules: List<CustomLocalRule> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
-    ): List<ParsedTransactionDraft> = parseBatchWithConfidence(rawInput, learnedRules, customRules, nowMillis).first
+        nowMillis: Long = System.currentTimeMillis(),
+        knownAccountNames: List<String> = emptyList(),
+        knownTags: List<String> = emptyList()
+    ): List<ParsedTransactionDraft> = parseBatchWithConfidence(
+        rawInput = rawInput,
+        learnedRules = learnedRules,
+        customRules = customRules,
+        nowMillis = nowMillis,
+        knownAccountNames = knownAccountNames,
+        knownTags = knownTags
+    ).first
 
-    /**
-     * Parses a sentence or multi-item paragraph and returns `(drafts, confidence 0f..1f)`.
-     * Merges dangling context clauses (e.g. "今天中午吃黄焖鸡米饭" + "10块钱"), resolves relative dates,
-     * detects internal transfers & N-way AA, strips quantities, and evaluates compiled Custom/Learned rules in O(L).
-     */
     fun parseBatchWithConfidence(
         rawInput: String,
         learnedRules: List<LearnedCorrectionRule> = emptyList(),
         customRules: List<CustomLocalRule> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        knownAccountNames: List<String> = emptyList(),
+        knownTags: List<String> = emptyList()
     ): Pair<List<ParsedTransactionDraft>, Float> {
-        val (drafts, conf, _) = parseBatchWithTrace(rawInput, customRules, learnedRules, nowMillis)
+        val (drafts, conf, _) = parseBatchWithTrace(
+            rawInput = rawInput,
+            customRules = customRules,
+            learnedRules = learnedRules,
+            nowMillis = nowMillis,
+            knownAccountNames = knownAccountNames,
+            knownTags = knownTags
+        )
         return drafts to conf
     }
 
-    /**
-     * Full trace-enabled batch parser used by both Live Preview and the Rule Studio Sandbox.
-     */
     fun parseBatchWithTrace(
         rawInput: String,
         customRules: List<CustomLocalRule> = emptyList(),
         learnedRules: List<LearnedCorrectionRule> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        knownAccountNames: List<String> = emptyList(),
+        knownTags: List<String> = emptyList()
     ): Triple<List<ParsedTransactionDraft>, Float, List<RuleClauseTrace>> {
         val cleaned = rawInput.trim()
         if (cleaned.isBlank()) return Triple(emptyList(), 0f, emptyList())
@@ -263,7 +283,9 @@ object LocalNlpParser {
                 customRules = customRules,
                 learnedRules = learnedRules,
                 inheritedDate = inheritedDate,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                knownAccountNames = knownAccountNames,
+                knownTags = knownTags
             )
             if (clauseDate.hasExplicitDate) {
                 inheritedDate = clauseDate
@@ -281,7 +303,9 @@ object LocalNlpParser {
                 customRules = customRules,
                 learnedRules = learnedRules,
                 inheritedDate = null,
-                nowMillis = nowMillis
+                nowMillis = nowMillis,
+                knownAccountNames = knownAccountNames,
+                knownTags = knownTags
             )
             if (single != null) {
                 return Triple(listOf(single), conf, listOf(trace))
@@ -296,13 +320,17 @@ object LocalNlpParser {
         clause: String,
         learnedRules: List<LearnedCorrectionRule> = emptyList(),
         customRules: List<CustomLocalRule> = emptyList(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        knownAccountNames: List<String> = emptyList(),
+        knownTags: List<String> = emptyList()
     ): ParsedTransactionDraft? = parseSingleClauseDetailed(
         clause = clause,
         customRules = customRules,
         learnedRules = learnedRules,
         inheritedDate = null,
-        nowMillis = nowMillis
+        nowMillis = nowMillis,
+        knownAccountNames = knownAccountNames,
+        knownTags = knownTags
     ).first
 
     private data class ClauseParseOutput(
@@ -317,10 +345,13 @@ object LocalNlpParser {
         customRules: List<CustomLocalRule>,
         learnedRules: List<LearnedCorrectionRule>,
         inheritedDate: ParsedDateResult?,
-        nowMillis: Long
+        nowMillis: Long,
+        knownAccountNames: List<String> = emptyList(),
+        knownTags: List<String> = emptyList()
     ): ClauseParseOutput {
-        // 1. Parse Chinese relative / explicit dates first and strip date tokens before extracting money
-        val ownDate = ChineseDateParser.parse(clause, nowMillis)
+        // 1. Parse Chinese relative / explicit dates first and strip date tokens & explicit #tags before extracting money
+        val tagStrippedClause = SmartTaggingEngine.stripExplicitTagTokens(clause)
+        val ownDate = ChineseDateParser.parse(tagStrippedClause, nowMillis)
         val effectiveDate = if (ownDate.hasExplicitDate) ownDate else inheritedDate
 
         // 2. Strip quantities (e.g. "3瓶", "两杯", "3人") so quantities are never misread as currency
@@ -346,6 +377,9 @@ object LocalNlpParser {
         val internalTransfer = if (customHit == null) LocalRuleEngine.detectInternalTransfer(clause) else null
 
         val directionalType = UserLearningEngine.detectStrongDirectionalType(clause)
+        val isRefundByKeyword = refundKeywords.any { clause.contains(it) } &&
+            !clause.contains("待报销") &&
+            !clause.contains("垫付")
         val isIncomeByKeyword = incomeKeywords.any { clause.contains(it) } &&
             !clause.contains("待报销") &&
             !clause.contains("需要报销") &&
@@ -354,7 +388,7 @@ object LocalNlpParser {
         var matchOrigin = DraftMatchOrigin.BUILTIN_RULE
         var matchedRuleName = "内置语义规则"
         var toAccountHint = ""
-        var account = detectAccount(clause)
+        var account = detectAccount(clause, knownAccountNames)
         val currency = detectCurrency(clause)
 
         val type: String
@@ -391,12 +425,17 @@ object LocalNlpParser {
             }
             else -> {
                 type = when {
+                    isRefundByKeyword -> "REFUND"
                     directionalType != null -> directionalType
                     isIncomeByKeyword -> "INCOME"
                     else -> "EXPENSE"
                 }
-                categoryId = FinanceCatalog.guessCategory(clause, type).id
+                categoryId = when (type) {
+                    "REFUND" -> FinanceCatalog.guessCategory(clause, "EXPENSE").id
+                    else -> FinanceCatalog.guessCategory(clause, type).id
+                }
                 matchedRuleName = when {
+                    type == "REFUND" -> "退款冲抵规则"
                     directionalType == "INCOME" -> "中文收入方向规则"
                     directionalType == "EXPENSE" -> "中文支出方向规则"
                     isIncomeByKeyword -> "收入关键词规则"
@@ -427,12 +466,13 @@ object LocalNlpParser {
         } else {
             FinanceCatalog.findCategory(categoryId).name
         }
-        val note = buildCleanNote(ownDate.strippedForAmount, fallbackLabel)
+        val note = buildCleanNote(ownDate.strippedForAmount, fallbackLabel, matchedAccountName = account)
         val inferredTags = SmartTaggingEngine.inferTags(
             rawText = clause,
             categoryId = categoryId,
             type = type,
-            learnedTags = customTags
+            learnedTags = customTags,
+            knownUserTags = knownTags
         )
 
         val draft = ParsedTransactionDraft(
@@ -456,7 +496,13 @@ object LocalNlpParser {
         )
 
         val finalDraft = if (customHit == null && internalTransfer == null && learnedHit == null) {
-            UserLearningEngine.applyGuardAndPersonalMemory(draft, clause, learnedRules, customRules)
+            UserLearningEngine.applyGuardAndPersonalMemory(
+                draft = draft,
+                rawClause = clause,
+                learnedRules = learnedRules,
+                customRules = customRules,
+                knownUserTags = knownTags
+            )
         } else {
             draft
         }
@@ -743,7 +789,17 @@ object LocalNlpParser {
         return total + section + number
     }
 
-    private fun detectAccount(text: String): String {
+    private fun detectAccount(text: String, knownAccountNames: List<String> = emptyList()): String {
+        // 1. User's actual custom/configured account names first (longest match wins, e.g. "校园卡" / "招商工资卡")
+        val customMatch = knownAccountNames
+            .asSequence()
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .sortedByDescending { it.length }
+            .firstOrNull { text.contains(it, ignoreCase = true) }
+        if (!customMatch.isNullOrBlank()) return customMatch
+
+        // 2. Built-in channel & bank keywords
         for ((kw, hint) in accountHints) {
             if (text.contains(kw, ignoreCase = true)) return hint
         }
@@ -766,16 +822,27 @@ object LocalNlpParser {
         return null
     }
 
-    private fun buildCleanNote(clause: String, fallback: String): String {
-        val cleaned = clause
+    private fun buildCleanNote(
+        clause: String,
+        fallback: String,
+        matchedAccountName: String = ""
+    ): String {
+        var cleaned = SmartTaggingEngine.stripExplicitTagTokens(clause)
             .replace(colloquialYuanJiaoFenRegex, "")
             .replace(chineseSimpleYuanRegex, "")
             .replace(colloquialJiaoOnlyRegex, "")
             .replace(NOTE_NUMERIC_STRIP_REGEX, "")
             .replace(NOTE_FILLER_STRIP_REGEX, "")
+        if (matchedAccountName.length >= 2) {
+            val withoutAcct = cleaned.replace(matchedAccountName, " ").trim()
+            if (withoutAcct.length >= 2) {
+                cleaned = withoutAcct
+            }
+        }
+        val normalized = cleaned
             .replace(EXTRA_SPACE_REGEX, " ")
-            .trim()
-        return cleaned.take(28).ifBlank { fallback }
+            .trim(' ', '，', ',', '。', '：', ':', '、', '#')
+        return normalized.take(28).ifBlank { fallback }
     }
 }
 

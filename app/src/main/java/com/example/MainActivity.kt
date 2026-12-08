@@ -111,6 +111,7 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
         credentialManager = CredentialManager.create(this)
         NotificationHelper.ensureChannel(this)
+        com.example.auto.LumaKeepAliveService.startIfEnabled(this)
         handleIncomingIntent(intent)
 
         setContent {
@@ -127,6 +128,9 @@ class MainActivity : FragmentActivity() {
             val aiConcurrencyStats by viewModel.aiConcurrencyStats.collectAsStateWithLifecycle()
             val backgroundParseRunningCount by viewModel.backgroundParseRunningCount.collectAsStateWithLifecycle()
             val modelStoreState by viewModel.modelStoreState.collectAsStateWithLifecycle()
+            val ppOcrV4State by viewModel.ppOcrV4State.collectAsStateWithLifecycle()
+            val ocrBenchmarkRuns by viewModel.ocrBenchmarkRuns.collectAsStateWithLifecycle()
+            val ocrBenchmarkRunning by viewModel.ocrBenchmarkRunning.collectAsStateWithLifecycle()
             val cloudLiveStatus by viewModel.cloudLiveStatus.collectAsStateWithLifecycle()
             val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
             val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
@@ -460,6 +464,7 @@ class MainActivity : FragmentActivity() {
                             onDeleteCustomCategory = viewModel::deleteCustomCategory,
                             onAddCustomTags = viewModel::addCustomTags,
                             onParseNaturalText = viewModel::parseNaturalLanguage,
+                            onParseLocalTextOnly = viewModel::parseNaturalLanguageLocalOnly,
                             onParseReceiptUris = viewModel::parseReceiptUris,
                             onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
                             onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
@@ -467,7 +472,8 @@ class MainActivity : FragmentActivity() {
                             onSaveBatchDrafts = viewModel::saveParsedDraftsBatch,
                             onPreviewLocalRules = viewModel::previewLocalRules,
                             onOpenRuleStudio = { ruleStudioOpen = true },
-                            onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback
+                            onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
+                            onSetScenarioRoute = viewModel::setScenarioRouting
                         )
                     }
 
@@ -527,7 +533,16 @@ class MainActivity : FragmentActivity() {
                             onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
                             onSaveCustomApilotPackage = viewModel::setApilotCustomPackageName,
                             onDeleteLearnedRule = viewModel::deleteLearnedRule,
-                            onClearAllLearnedRules = viewModel::clearAllLearnedRules
+                            onClearAllLearnedRules = viewModel::clearAllLearnedRules,
+                            ppOcrV4State = ppOcrV4State,
+                            ocrBenchmarkRuns = ocrBenchmarkRuns,
+                            ocrBenchmarkRunning = ocrBenchmarkRunning,
+                            onUpdateLocalOcrTuning = viewModel::updateLocalOcrTuning,
+                            onResetLocalOcrTuning = viewModel::resetLocalOcrTuning,
+                            onDownloadPpOcrV4 = viewModel::downloadPpOcrV4Models,
+                            onDeletePpOcrV4 = viewModel::deletePpOcrV4Models,
+                            onRunOcrBenchmark = viewModel::runOcrTuningBenchmark,
+                            onClearOcrBenchmarks = viewModel::clearOcrBenchmarkRuns
                         )
                     } else if (pendingApilotImport != null) {
                         com.example.ui.screens.ApilotImportReviewDialog(

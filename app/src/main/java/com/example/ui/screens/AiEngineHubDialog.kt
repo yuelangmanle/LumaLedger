@@ -141,13 +141,22 @@ fun AiEngineHubDialog(
     onSetReceiptCloudVisionFallback: (Boolean) -> Unit = {},
     onSaveCustomApilotPackage: (String) -> Unit = {},
     onDeleteLearnedRule: (String) -> Unit = {},
-    onClearAllLearnedRules: () -> Unit = {}
+    onClearAllLearnedRules: () -> Unit = {},
+    ppOcrV4State: com.example.ai.PpOcrV4DownloadState = com.example.ai.PpOcrV4DownloadState(),
+    ocrBenchmarkRuns: List<com.example.ai.OcrBenchmarkRun> = emptyList(),
+    ocrBenchmarkRunning: Boolean = false,
+    onUpdateLocalOcrTuning: (com.example.ai.LocalOcrTuningConfig) -> Unit = {},
+    onResetLocalOcrTuning: () -> Unit = {},
+    onDownloadPpOcrV4: () -> Unit = {},
+    onDeletePpOcrV4: () -> Unit = {},
+    onRunOcrBenchmark: (Uri, Boolean) -> Unit = { _, _ -> },
+    onClearOcrBenchmarks: () -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
     val firebaseAvailable = remember(context) { isFirebaseConfigured(context) }
 
-    var activeSectionTab by remember { mutableIntStateOf(0) } // 0=云端API, 1=场景路由, 2=高级实验室(实验性端侧模型)
+    var activeSectionTab by remember { mutableIntStateOf(0) } // 0=云端API, 1=场景路由, 2=OCR调参, 3=实验室
     var labExpanded by remember(localModelState.isReady) { mutableStateOf(localModelState.isReady) }
     var storeFilterIdx by remember { mutableIntStateOf(0) } // 0=全部, 1=极速OCR/识图, 2=千问/国产, 3=超轻低内存
     var showLearnedMemoryList by remember { mutableStateOf(false) }
@@ -171,6 +180,8 @@ fun AiEngineHubDialog(
             onSelectModelFolder(treeUri)
         }
     }
+
+    val launchOcrBenchmarkPicker = rememberOcrBenchmarkPicker(onPicked = onRunOcrBenchmark)
 
     val apilotJsonFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -382,14 +393,14 @@ fun AiEngineHubDialog(
                 LumaModalHeader(
                     eyebrow = "ENGINE HUB",
                     title = "智能引擎与云端配置",
-                    subtitle = "默认 0ms 轻引擎 + 2D 离线 OCR · 按需接云端 AI · 高级实验室",
+                    subtitle = "内置 PP-OCRv5 离线引擎 + 0ms 规则 · 可选 V4 · 实图调参台",
                     onDismiss = onDismiss,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp)
                 )
 
-                // Clean 3-tab segmented control (LiteRT-LM demoted to Advanced Lab tab 2)
+                // Clean 4-tab segmented control
                 LumaSegmentedControl(
-                    items = listOf("云端 API", "场景路由", "高级实验室"),
+                    items = listOf("云端 API", "场景路由", "OCR 调参", "实验室"),
                     selectedIndex = activeSectionTab,
                     onSelect = { activeSectionTab = it },
                     modifier = Modifier
@@ -557,9 +568,27 @@ fun AiEngineHubDialog(
                         }
 
                         // ==============================================================
-                        // TAB 2: ADVANCED LAB — EXPERIMENTAL ON-DEVICE LITERT-LM MODELS
+                        // TAB 2: LOCAL OCR ENGINE SWITCHER (PP-OCRv5 / v4 / ML KIT) & TUNING BENCH
                         // ==============================================================
                         2 -> {
+                            localOcrTuningBenchItems(
+                                tuning = state.prefs.localOcrTuning,
+                                v4State = ppOcrV4State,
+                                benchmarkRuns = ocrBenchmarkRuns,
+                                benchmarkRunning = ocrBenchmarkRunning,
+                                onUpdateTuning = onUpdateLocalOcrTuning,
+                                onResetTuning = onResetLocalOcrTuning,
+                                onDownloadV4 = onDownloadPpOcrV4,
+                                onDeleteV4 = onDeletePpOcrV4,
+                                onPickImageForBenchmark = launchOcrBenchmarkPicker,
+                                onClearBenchmarks = onClearOcrBenchmarks
+                            )
+                        }
+
+                        // ==============================================================
+                        // TAB 3: ADVANCED LAB — EXPERIMENTAL ON-DEVICE LITERT-LM MODELS
+                        // ==============================================================
+                        3 -> {
                             item(key = "advanced_lab_notice") {
                                 LumaGlassCard {
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

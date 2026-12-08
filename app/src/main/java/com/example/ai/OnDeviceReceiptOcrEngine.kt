@@ -127,12 +127,94 @@ object OnDeviceReceiptOcrEngine {
         captionHint: String = "",
         learnedRules: List<LearnedCorrectionRule> = emptyList(),
         customRules: List<CustomLocalRule> = emptyList()
+    ): ReceiptOcrExtraction = recognizeAndExtractWithProvider(
+        bitmap = bitmap,
+        provider = activeProvider,
+        captionHint = captionHint,
+        learnedRules = learnedRules,
+        customRules = customRules,
+        enableDualPass = PpOcrOnnxEngine.currentConfig.enableDualPassPriceBoost
+    )
+
+    suspend fun recognizeAndExtractWithProvider(
+        bitmap: Bitmap,
+        provider: ReceiptOcrProvider,
+        captionHint: String = "",
+        learnedRules: List<LearnedCorrectionRule> = emptyList(),
+        customRules: List<CustomLocalRule> = emptyList(),
+        enableDualPass: Boolean = true
     ): ReceiptOcrExtraction {
         val start = System.currentTimeMillis()
-        val (rawText, spatialLines, preprocessNotes) = recognizePreprocessedSpatial(bitmap)
-        val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+        val (pass1Raw, pass1Lines, pass1Notes) = recognizePreprocessedSpatial(
+            bitmap = bitmap,
+            provider = provider,
+            usePriceBoostPass = false
+        )
+        val pass1Result = extractSpatialOrText(
+            spatialLines = pass1Lines,
+            rawText = pass1Raw,
+            captionHint = captionHint,
+            learnedRules = learnedRules,
+            customRules = customRules
+        )
 
-        val spatialResult = if (spatialLines.isNotEmpty()) {
+        var bestResult = pass1Result
+        var bestRawText = pass1Raw
+        var bestNotes = pass1Notes
+
+        // Dual-Pass High-Contrast Price-Ink Boost:
+        // Whenever Pass 1 misses drafts or has medium/low confidence (< 0.84), run a second pass
+        // with upscaled resolution + red/orange price-ink darkening so PDD/Taobao/faded receipts recover cleanly.
+        if (enableDualPass && (pass1Result.drafts.isEmpty() || pass1Result.confidence < 0.84f)) {
+            val (pass2Raw, pass2Lines, pass2Notes) = runCatching {
+                recognizePreprocessedSpatial(bitmap, provider = provider, usePriceBoostPass = true)
+            }.getOrDefault(Triple("", emptyList(), ""))
+            if (pass2Lines.isNotEmpty() || pass2Raw.isNotBlank()) {
+                val pass2Result = extractSpatialOrText(
+                    spatialLines = pass2Lines,
+                    rawText = pass2Raw,
+                    captionHint = captionHint,
+                    learnedRules = learnedRules,
+                    customRules = customRules
+                )
+                val (winner, pass2Won) = ReceiptOcrTextParser.chooseBetterSpatialResult(pass1Result, pass2Result)
+                if (pass2Won) {
+                    bestResult = winner
+                    bestRawText = pass2Raw
+                    bestNotes = if (pass2Notes.isNotBlank()) "双通道高对比增强+$pass2Notes" else "双通道高对比增强"
+                }
+            }
+        }
+
+        val elapsed = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+        val enginePrefix = provider.providerName
+        val finalLabel = buildString {
+            append(enginePrefix)
+            append(" · ")
+            append(bestResult.templateLabel)
+            if (bestNotes.isNotBlank()) {
+                append(" · ")
+                append(bestNotes)
+            }
+        }
+
+        return ReceiptOcrExtraction(
+            drafts = bestResult.drafts,
+            rawOcrText = bestRawText,
+            confidence = bestResult.confidence,
+            elapsedMs = elapsed,
+            templateLabel = finalLabel
+        )
+    }
+
+    private fun extractSpatialOrText(
+        spatialLines: List<OcrSpatialLine>,
+        rawText: String,
+        captionHint: String,
+        learnedRules: List<LearnedCorrectionRule>,
+        customRules: List<CustomLocalRule>
+    ): ReceiptSpatialResult {
+        return if (spatialLines.isNotEmpty()) {
             ReceiptOcrTextParser.extractFromSpatialLines(
                 spatialLines = spatialLines,
                 captionHint = captionHint,
@@ -148,24 +230,18 @@ object OnDeviceReceiptOcrEngine {
             )
             ReceiptSpatialResult(drafts, conf, "离线文本 OCR")
         }
-
-        val finalLabel = if (preprocessNotes.isNotBlank()) {
-            "${spatialResult.templateLabel} · $preprocessNotes"
-        } else {
-            spatialResult.templateLabel
-        }
-
-        return ReceiptOcrExtraction(
-            drafts = spatialResult.drafts,
-            rawOcrText = rawText,
-            confidence = spatialResult.confidence,
-            elapsedMs = elapsed,
-            templateLabel = finalLabel
-        )
     }
 
-    private suspend fun recognizePreprocessedSpatial(bitmap: Bitmap): Triple<String, List<OcrSpatialLine>, String> {
-        val tiles = ReceiptImagePreprocessor.prepareTilesForOcr(bitmap)
+    private suspend fun recognizePreprocessedSpatial(
+        bitmap: Bitmap,
+        provider: ReceiptOcrProvider,
+        usePriceBoostPass: Boolean
+    ): Triple<String, List<OcrSpatialLine>, String> {
+        val tiles = if (usePriceBoostPass) {
+            ReceiptImagePreprocessor.preparePriceBoostTilesForOcr(bitmap)
+        } else {
+            ReceiptImagePreprocessor.prepareTilesForOcr(bitmap)
+        }
         val allMappedLines = mutableListOf<OcrSpatialLine>()
         val rawParts = mutableListOf<String>()
         var anyDarkInverted = false
@@ -175,7 +251,7 @@ object OnDeviceReceiptOcrEngine {
             for (tile in tiles) {
                 if (tile.wasDarkInverted) anyDarkInverted = true
                 if (tile.wasContrastEnhanced) anyContrastBoosted = true
-                val (tileText, tileLines) = activeProvider.recognizeLines(tile.bitmap)
+                val (tileText, tileLines) = provider.recognizeLines(tile.bitmap)
                 if (tileText.isNotBlank()) rawParts.add(tileText)
                 val fullW = tile.fullPreparedWidth.toFloat().coerceAtLeast(1f)
                 val fullH = tile.fullPreparedHeight.toFloat().coerceAtLeast(1f)
@@ -210,7 +286,7 @@ object OnDeviceReceiptOcrEngine {
 
         val notes = buildList {
             if (anyDarkInverted) add("暗色反色增强")
-            else if (anyContrastBoosted) add("热敏增强")
+            else if (anyContrastBoosted && !usePriceBoostPass) add("热敏增强")
             if (tiles.size > 1) add("长图${tiles.size}片缝合")
         }.joinToString("+")
 
@@ -272,11 +348,31 @@ object ReceiptOcrTextParser {
         """([+-])?\s*(?:¥|￥|RMB|CNY)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?"""
     )
 
-    private val DECIMAL_SPACE_FIX_REGEX = Regex("""(\d)\s*[.。]\s*(\d{1,2})\b""")
+    private val DECIMAL_SPACE_FIX_REGEX = Regex("""(\d)\s*[.。·]\s*(\d{1,2})\b""")
+    private val OCR_DECIMAL_COMMA_FIX_REGEX = Regex("""(\d+)\s*[,，]\s*(\d{2})(?!\d)""")
+    private val OCR_Y_CURRENCY_FIX_REGEX = Regex("""(^|[\s:：+-])([YyҰ])\s*(?=\d{1,5}(?:[.,·，。]\d{1,2})|\d{1,3}(?:\s*元|\s*$))""")
     private val CURRENCY_SPACE_FIX_REGEX = Regex("""([+-]?)\s*([¥￥])\s+(\d)""")
     private val SPLIT_PREFIX_TOKEN_REGEX = Regex("""^[+-]?[¥￥]?$""")
     private val SPLIT_INT_TOKEN_REGEX = Regex("""^[+-]?(?:[¥￥])?\d{1,6}(?:,\d{3})*\.?$""")
     private val SPLIT_DEC_TOKEN_REGEX = Regex("""^\.?\d{1,2}元?$""")
+    private val OCR_HOMOGLYPH_FIXES = listOf(
+        "实付教" to "实付款",
+        "实忖款" to "实付款",
+        "实讨款" to "实付款",
+        "买付款" to "实付款",
+        "应付教" to "应付款",
+        "合汁" to "合计",
+        "总汁" to "总计",
+        "微倍支付" to "微信支付",
+        "微言支付" to "微信支付",
+        "微借支付" to "微信支付",
+        "支村宝" to "支付宝",
+        "支什宝" to "支付宝",
+        "退教" to "退款"
+    )
+    private val GENERIC_OCR_MERCHANT_SET = setOf(
+        "消费", "购物消费", "扫码消费", "小票消费", "微信支付", "支付宝", "日常消费", "订单消费"
+    )
 
     private val REFUND_AMOUNT_REGEX = Regex(
         """(?:退款金额|申请金额|实退金额|退回金额|已退金额|退款总额)\s*[：:=]*\s*(?:人民币|RMB|CNY|¥|￥|\$)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?""",
@@ -803,14 +899,43 @@ object ReceiptOcrTextParser {
         return score
     }
 
-    private fun normalizeOcrToken(raw: String): String {
+    internal fun normalizeOcrToken(raw: String): String {
         var s = raw.trim()
             .replace('：', ':')
             .replace('－', '-')
             .replace('＋', '+')
+        for ((wrong, right) in OCR_HOMOGLYPH_FIXES) {
+            if (s.contains(wrong)) s = s.replace(wrong, right)
+        }
+        s = OCR_Y_CURRENCY_FIX_REGEX.replace(s, "$1¥")
         s = DECIMAL_SPACE_FIX_REGEX.replace(s, "$1.$2")
+        s = OCR_DECIMAL_COMMA_FIX_REGEX.replace(s, "$1.$2")
         s = CURRENCY_SPACE_FIX_REGEX.replace(s, "$1$2$3")
         return s.trim()
+    }
+
+    /**
+     * Pure-Kotlin selector between Pass-1 standard OCR and Pass-2 red/orange price-boost OCR.
+     * Prefers non-empty extraction, higher structural confidence, and specific merchant names over generic fallbacks.
+     */
+    internal fun chooseBetterSpatialResult(
+        pass1: ReceiptSpatialResult,
+        pass2: ReceiptSpatialResult
+    ): Pair<ReceiptSpatialResult, Boolean> {
+        fun score(res: ReceiptSpatialResult): Float {
+            if (res.drafts.isEmpty()) return 0f
+            var s = 100f + res.confidence * 50f
+            val hasSpecificMerchant = res.drafts.any { draft ->
+                val n = draft.note.trim()
+                n.length >= 2 && n !in GENERIC_OCR_MERCHANT_SET && !n.endsWith("消费")
+            }
+            if (hasSpecificMerchant) s += 18f
+            s += (res.drafts.size.coerceAtMost(6) * 2f)
+            return s
+        }
+        val s1 = score(pass1)
+        val s2 = score(pass2)
+        return if (s2 > s1 + 1.5f) pass2 to true else pass1 to false
     }
 
     /**
@@ -1327,7 +1452,8 @@ object ReceiptOcrTextParser {
         learnedRules: List<LearnedCorrectionRule> = emptyList(),
         customRules: List<CustomLocalRule> = emptyList()
     ): Pair<List<ParsedTransactionDraft>, Float> {
-        val combined = listOf(ocrText, captionHint).filter { it.isNotBlank() }.joinToString("\n").trim()
+        val normalizedOcrText = ocrText.lines().joinToString("\n") { normalizeOcrToken(it) }
+        val combined = listOf(normalizedOcrText, captionHint).filter { it.isNotBlank() }.joinToString("\n").trim()
         if (combined.isBlank()) return emptyList<ParsedTransactionDraft>() to 0f
 
         val extractedTs = extractExplicitTimestamp(combined)
@@ -1336,7 +1462,7 @@ object ReceiptOcrTextParser {
             .replace(LONG_DIGIT_STRIP_REGEX, " ")
 
         val actualMatches = ACTUAL_PAID_REGEX.findAll(sanitized).toList()
-        val lines = ocrText.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val lines = normalizedOcrText.lines().map { it.trim() }.filter { it.isNotBlank() }
 
         if (actualMatches.size >= 2) {
             val drafts = actualMatches.mapIndexedNotNull { idx, m ->

@@ -55,7 +55,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.example.ai.AiEngineType
 import com.example.ai.AiScenario
+import com.example.ai.ApiProfile
 import com.example.ai.DraftMatchOrigin
 import com.example.ai.LocalRuleEngine
 import com.example.ai.ParsedTransactionDraft
@@ -107,6 +109,7 @@ fun QuickEntrySheet(
     onDeleteCustomCategory: (String) -> Unit = {},
     onAddCustomTags: (List<String>) -> Unit = {},
     onParseNaturalText: (String, Boolean) -> Unit,
+    onParseLocalTextOnly: (String) -> Unit = { onParseNaturalText(it, false) },
     onParseReceiptUris: (List<Uri>, String, Boolean) -> Unit,
     onEnqueueBackgroundParseText: (String) -> Unit = {},
     onEnqueueBackgroundParseReceipts: (List<Uri>, String) -> Unit = { _, _ -> },
@@ -114,7 +117,8 @@ fun QuickEntrySheet(
     onSaveBatchDrafts: (List<ParsedTransactionDraft>, String, Long?) -> Unit,
     onPreviewLocalRules: (String) -> RuleTraceReport = { LocalRuleEngine.evaluateWithTrace(it) },
     onOpenRuleStudio: () -> Unit = {},
-    onSetReceiptCloudVisionFallback: (Boolean) -> Unit = {}
+    onSetReceiptCloudVisionFallback: (Boolean) -> Unit = {},
+    onSetScenarioRoute: (AiScenario, String) -> Unit = { _, _ -> }
 ) {
     val luma = LocalLumaColors.current
     var activeTabIdx by remember(initialTab) { mutableIntStateOf(QuickEntryTab.entries.indexOf(initialTab).coerceAtLeast(0)) }
@@ -845,22 +849,18 @@ fun QuickEntrySheet(
 
                 // ============ 2. ONE-SENTENCE & MULTI-RECEIPT PHOTO PARSER ============
                 QuickEntryTab.AI_SINGLE -> {
-                    val textRouteLabel = state.activeRouteLabel(AiScenario.BATCH_PARSE)
-                    val ocrRouteLabel = state.activeRouteLabel(AiScenario.RECEIPT_OCR)
-                    Text(
-                        text = buildString {
-                            if (state.prefs.ruleFirstEnabled) append("规则优先秒出 · ")
-                            append("文本「$textRouteLabel」 · 识图「$ocrRouteLabel」")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.sapphire
+                    val activeScenario = if (pickedPhotoUris.isNotEmpty()) AiScenario.RECEIPT_OCR else AiScenario.BATCH_PARSE
+                    QuickModelSwitcherBar(
+                        state = state,
+                        scenario = activeScenario,
+                        onSelectRoute = { routeId -> onSetScenarioRoute(activeScenario, routeId) }
                     )
 
                     LumaTextField(
                         value = aiSingleInput,
                         onValueChange = { aiSingleInput = it },
-                        label = "说 / 输入一句话记账（或给小票写补充备注）",
-                        placeholder = "如：爸爸转了200块 / 昨天中午吃黄焖鸡18 / 储蓄卡还信用卡2000",
+                        label = "说 / 输入一句话记账（自动识别账户、收支与 #标签）",
+                        placeholder = "如：微信花了35买瑞幸 #下午茶 / 微信收入200副业 #兼职 / 爸爸转了200",
                         singleLine = false,
                         minLines = 2,
                         modifier = Modifier.testTag("ai_single_input")
@@ -961,34 +961,64 @@ fun QuickEntrySheet(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        val hasPhotos = pickedPhotoUris.isNotEmpty()
-                        LumaPrimaryButton(
-                            text = if (hasPhotos) "立即识图 (${pickedPhotoUris.size}张)" else "立即解析",
-                            icon = LumaIcons.AutoAwesome,
-                            enabled = (hasPhotos || aiSingleInput.isNotBlank()) && !aiState.isParsing,
-                            onClick = {
-                                if (hasPhotos) {
-                                    onParseReceiptUris(pickedPhotoUris, aiSingleInput, false)
-                                } else {
-                                    onParseNaturalText(aiSingleInput, false)
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("ai_single_parse_button")
-                        )
+                    val hasPhotos = pickedPhotoUris.isNotEmpty()
+                    if (hasPhotos) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            LumaPrimaryButton(
+                                text = "立即识图 (${pickedPhotoUris.size}张)",
+                                icon = LumaIcons.AutoAwesome,
+                                enabled = !aiState.isParsing,
+                                onClick = { onParseReceiptUris(pickedPhotoUris, aiSingleInput, false) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ai_single_parse_button")
+                            )
+                            LumaFrostedButton(
+                                text = "多选图片(${pickedPhotoUris.size}/9)",
+                                icon = LumaIcons.PhotoLibrary,
+                                horizontalPadding = 10.dp,
+                                onClick = {
+                                    multiPhotoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("pick_receipt_photo_button")
+                            )
+                        }
+                    } else {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            LumaFrostedButton(
+                                text = "本地文字极速",
+                                icon = LumaIcons.Bolt,
+                                horizontalPadding = 10.dp,
+                                enabled = aiSingleInput.isNotBlank() && !aiState.isParsing,
+                                onClick = { onParseLocalTextOnly(aiSingleInput) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ai_single_local_parse_button")
+                            )
+                            LumaPrimaryButton(
+                                text = "AI 深度整理",
+                                icon = LumaIcons.AutoAwesome,
+                                enabled = aiSingleInput.isNotBlank() && !aiState.isParsing,
+                                onClick = { onParseNaturalText(aiSingleInput, true) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("ai_single_parse_button")
+                            )
+                        }
                         LumaFrostedButton(
-                            text = if (hasPhotos) "多选图片(${pickedPhotoUris.size}/9)" else "多选小票/截图",
+                            text = "多选小票 / 支付截图识图（最多 9 张）",
                             icon = LumaIcons.PhotoLibrary,
-                            horizontalPadding = 10.dp,
                             onClick = {
                                 multiPhotoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )
                             },
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .testTag("pick_receipt_photo_button")
                         )
                     }
@@ -1074,21 +1104,20 @@ fun QuickEntrySheet(
 
                 // ============ 3. BATCH NATURAL LANGUAGE ORGANIZER ============
                 QuickEntryTab.AI_BATCH -> {
-                    val batchRouteLabel = state.activeRouteLabel(AiScenario.BATCH_PARSE)
-                    Text(
-                        text = buildString {
-                            append("一段话智能整理所有支出与收入 · ")
-                            if (state.prefs.ruleFirstEnabled) append("规则优先 · ")
-                            append("路由：$batchRouteLabel")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.sapphire
+                    QuickModelSwitcherBar(
+                        state = state,
+                        scenario = AiScenario.BATCH_PARSE,
+                        onSelectRoute = { routeId -> onSetScenarioRoute(AiScenario.BATCH_PARSE, routeId) },
+                        trailingLabel = "填入示例",
+                        onTrailingClick = {
+                            aiBatchInput = "微信花了35买瑞幸 #下午茶，微信收入200副业 #兼职，昨天早饭12元支付宝，中午3人火锅AA我付了180，爸爸转了500"
+                        }
                     )
                     LumaTextField(
                         value = aiBatchInput,
                         onValueChange = { aiBatchInput = it },
-                        label = "输入一整天或整趟旅行的收支流水",
-                        placeholder = "例：昨天早饭12元微信，坐地铁4块，中午3人吃火锅AA我付了180支付宝，爸爸转了200块，储蓄卡还信用卡2000",
+                        label = "输入一整天流水（自动识别账户收支、分类与 #标签）",
+                        placeholder = "例：微信花了35买瑞幸 #下午茶，微信收入200副业 #兼职，支付宝早饭12，储蓄卡还信用卡2000",
                         singleLine = false,
                         minLines = 4,
                         modifier = Modifier.testTag("ai_batch_input")
@@ -1107,19 +1136,22 @@ fun QuickEntrySheet(
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         LumaFrostedButton(
-                            text = "示例段落",
-                            horizontalPadding = 12.dp,
-                            onClick = {
-                                aiBatchInput = "早饭包子豆浆12元微信，坐地铁4块，中午吃黄焖鸡米饭18块，爸爸转了200块给我，晚上超市买水果54.5"
-                            }
+                            text = "本地文字极速",
+                            icon = LumaIcons.Bolt,
+                            horizontalPadding = 10.dp,
+                            enabled = aiBatchInput.isNotBlank() && !aiState.isParsing,
+                            onClick = { onParseLocalTextOnly(aiBatchInput) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("ai_batch_local_parse_button")
                         )
                         LumaPrimaryButton(
-                            text = "一键整理出全部明细",
+                            text = "AI 整理全部明细",
                             icon = LumaIcons.AutoAwesome,
                             enabled = aiBatchInput.isNotBlank() && !aiState.isParsing,
-                            onClick = { onParseNaturalText(aiBatchInput, false) },
+                            onClick = { onParseNaturalText(aiBatchInput, true) },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("ai_batch_parse_button")
@@ -1211,6 +1243,134 @@ fun QuickEntrySheet(
                 },
                 modifier = Modifier.fillMaxWidth()
             )
+        }
+    }
+}
+
+private data class QuickEngineChoice(
+    val routeId: String,
+    val label: String,
+    val badge: String = ""
+)
+
+@Composable
+private fun QuickModelSwitcherBar(
+    state: FinanceDashboardState,
+    scenario: AiScenario,
+    onSelectRoute: (String) -> Unit,
+    trailingLabel: String? = null,
+    onTrailingClick: (() -> Unit)? = null
+) {
+    val luma = LocalLumaColors.current
+    val currentRouteId = state.prefs.routing.profileIdFor(scenario)
+    val choices = remember(state.prefs.apiProfiles, state.prefs.localModelName, scenario) {
+        buildList {
+            if (scenario == AiScenario.RECEIPT_OCR) {
+                add(QuickEngineChoice(ApiProfile.MLKIT_OFFLINE_OCR_ID, "离线 2D OCR", "极速"))
+            }
+            state.prefs.apiProfiles
+                .filter { !it.isBuiltIn && it.engineType == AiEngineType.CUSTOM_CLOUD_API }
+                .forEach { provider ->
+                    val candidateModels = if (scenario == AiScenario.RECEIPT_OCR) {
+                        val vision = provider.effectiveModels.filter { provider.modelSupportsVision(it) }
+                        vision.ifEmpty { provider.effectiveModels.take(2) }
+                    } else {
+                        provider.effectiveModels
+                    }
+                    candidateModels.forEach { modelId ->
+                        val shortModel = modelId.removePrefix("sensenova-").take(18)
+                        add(
+                            QuickEngineChoice(
+                                routeId = ApiProfile.cloudModelRouteId(provider.id, modelId),
+                                label = shortModel,
+                                badge = provider.name.take(4)
+                            )
+                        )
+                    }
+                }
+            if (state.prefs.localModelName.isNotBlank()) {
+                add(QuickEngineChoice(ApiProfile.LOCAL_LLM_ID, "端侧模型", "离线"))
+            } else if (scenario == AiScenario.BATCH_PARSE) {
+                add(QuickEngineChoice(ApiProfile.LOCAL_LLM_ID, "本地规则", "0ms"))
+            }
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (scenario == AiScenario.RECEIPT_OCR) {
+                    "当前识图引擎：${state.activeRouteLabel(scenario)}"
+                } else {
+                    "AI 模型快切：${state.activeRouteLabel(scenario)}"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.sapphire,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (!trailingLabel.isNullOrBlank() && onTrailingClick != null) {
+                Text(
+                    text = trailingLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.champagne,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(luma.champagne.copy(alpha = 0.12f))
+                        .clickable { onTrailingClick() }
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+        if (choices.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.testTag("quick_model_switcher_row")
+            ) {
+                items(choices, key = { it.routeId }) { item ->
+                    val isSelected = currentRouteId == item.routeId ||
+                        (item.routeId.startsWith("cloud_model::") &&
+                            currentRouteId == item.routeId.substringAfter("cloud_model::").substringBefore("::"))
+                    Row(
+                        modifier = Modifier
+                            .lumaTactilePress(onClick = { onSelectRoute(item.routeId) })
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSelected) luma.fabContainer else luma.glassSurface)
+                            .border(
+                                0.7.dp,
+                                if (isSelected) Color.Transparent else luma.glassBorderSubtle,
+                                RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (item.badge.isNotBlank()) {
+                            Text(
+                                text = item.badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isSelected) luma.champagne else luma.textTertiary,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) luma.fabContent else luma.textPrimary,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
     }
 }

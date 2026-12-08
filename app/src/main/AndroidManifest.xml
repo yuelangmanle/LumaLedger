@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- Android 11+ (API 30+) Package Visibility for bidirectional Apilot V2 interop -->
     <queries>
@@ -204,6 +207,16 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/payment_accessibility_config" />
+        </service>
+
+        <!-- Opt-in lightweight foreground keep-alive guard preventing HyperOS/MIUI from killing Accessibility & NotificationListener -->
+        <service
+            android:name=".auto.LumaKeepAliveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="keep_auto_bookkeeping_accessibility_alive" />
         </service>
 
         <!-- Quick-confirm / dismiss receiver for auto-bookkeeping notifications -->

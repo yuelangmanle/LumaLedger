@@ -278,4 +278,202 @@ class V29UpgradeTest {
         assertFalse(nonXiaomiA16.isHyperOs4OrLater)
         assertTrue(nonXiaomiA16.badgeLabel.contains("Android 16"))
     }
+
+    @Test
+    fun senseNova429Classifier_distinguishesQuotaExhaustedFromTransientAndResolvesFallback() {
+        val transientBody = """{"error":{"code":"rate_limit_exceeded","message":"RPM limit exceeded"}}"""
+        assertFalse(com.example.ai.CloudRateLimitClassifier.isHardQuotaExhausted(transientBody))
+        assertTrue(com.example.ai.CloudRateLimitClassifier.isTransientRetryable(429, transientBody))
+        assertEquals(2000L, com.example.ai.CloudRateLimitClassifier.parseRetryAfterMs("2"))
+        assertEquals(
+            "sensenova-6.8-flash-lite",
+            com.example.ai.CloudRateLimitClassifier.resolveSenseNovaFallbackModel(
+                CloudProviderFamily.SENSENOVA,
+                "sensenova-6.8-flash"
+            )
+        )
+        assertEquals(
+            null,
+            com.example.ai.CloudRateLimitClassifier.resolveSenseNovaFallbackModel(
+                CloudProviderFamily.SENSENOVA,
+                "sensenova-6.8-flash-lite"
+            )
+        )
+
+        val quotaBody = """{"error":{"code":"free_quota_exhausted","message":"免费额度已耗尽"}}"""
+        assertTrue(com.example.ai.CloudRateLimitClassifier.isHardQuotaExhausted(quotaBody))
+        assertFalse(com.example.ai.CloudRateLimitClassifier.isTransientRetryable(429, quotaBody))
+        val msg = com.example.ai.CloudRateLimitClassifier.formatFriendlyHttpError(
+            CloudProviderFamily.SENSENOVA,
+            429,
+            quotaBody
+        )
+        assertTrue(msg.contains("Token Plan") || msg.contains("额度"))
+    }
+
+    @Test
+    fun localNlpParser_recognizesAccountPolarityCustomAccountsAndExplicitTags() {
+        val accounts = listOf("微信", "支付宝", "招行储蓄卡", "校园卡")
+        val knownTags = listOf("下午茶", "报销", "兼职")
+
+        // 1. Account-anchored expense + explicit hashtag
+        val d1 = com.example.ai.LocalNlpParser.parseBatchParagraph(
+            rawInput = "微信花了35买瑞幸咖啡 #下午茶",
+            knownAccountNames = accounts,
+            knownTags = knownTags
+        )
+        assertEquals(1, d1.size)
+        assertEquals("EXPENSE", d1[0].type)
+        assertEquals(35.0, d1[0].amount, 0.001)
+        assertEquals("微信", d1[0].accountHint)
+        assertTrue("下午茶" in d1[0].tags)
+        assertFalse(d1[0].note.contains("#下午茶"))
+
+        // 2. Account-anchored income + explicit hashtag
+        val d2 = com.example.ai.LocalNlpParser.parseBatchParagraph(
+            rawInput = "微信收入200副业稿费 #兼职",
+            knownAccountNames = accounts,
+            knownTags = knownTags
+        )
+        assertEquals(1, d2.size)
+        assertEquals("INCOME", d2[0].type)
+        assertEquals(200.0, d2[0].amount, 0.001)
+        assertEquals("微信", d2[0].accountHint)
+        assertTrue("兼职" in d2[0].tags)
+
+        // 3. Custom account name + Chinese label syntax ("标签：报销")
+        val d3 = com.example.ai.LocalNlpParser.parseBatchParagraph(
+            rawInput = "校园卡支出18.5食堂午饭 标签：报销",
+            knownAccountNames = accounts,
+            knownTags = knownTags
+        )
+        assertEquals(1, d3.size)
+        assertEquals("EXPENSE", d3[0].type)
+        assertEquals(18.5, d3[0].amount, 0.001)
+        assertEquals("校园卡", d3[0].accountHint)
+        assertTrue("报销" in d3[0].tags)
+
+        // 4. Multi-line batch with refund
+        val d4 = com.example.ai.LocalNlpParser.parseBatchParagraph(
+            rawInput = "拼多多退货退款45到微信\n支付宝到账88.8闲鱼卖书",
+            knownAccountNames = accounts,
+            knownTags = knownTags
+        )
+        assertEquals(2, d4.size)
+        assertEquals("REFUND", d4[0].type)
+        assertEquals(45.0, d4[0].amount, 0.001)
+        assertEquals("微信", d4[0].accountHint)
+        assertEquals("INCOME", d4[1].type)
+        assertEquals(88.8, d4[1].amount, 0.001)
+        assertEquals("支付宝", d4[1].accountHint)
+    }
+
+    @Test
+    fun receiptOcrEnhancements_fixHomoglyphsDecimalsCurrencyAndPickBetterPass() {
+        assertEquals("¥39.90", com.example.ai.ReceiptOcrTextParser.normalizeOcrToken("Y39,90"))
+        assertEquals("实付款 ¥29.90", com.example.ai.ReceiptOcrTextParser.normalizeOcrToken("实付教 Y 29·90"))
+        assertEquals("微信支付", com.example.ai.ReceiptOcrTextParser.normalizeOcrToken("微倍支付"))
+        assertEquals("支付宝", com.example.ai.ReceiptOcrTextParser.normalizeOcrToken("支村宝"))
+        assertEquals("合计 ¥1,200.00", com.example.ai.ReceiptOcrTextParser.normalizeOcrToken("合汁 ¥1,200.00"))
+
+        val pass1Generic = com.example.ai.ReceiptSpatialResult(
+            drafts = listOf(
+                com.example.ai.ParsedTransactionDraft(
+                    id = "1",
+                    type = "EXPENSE",
+                    amount = 39.9,
+                    currencyCode = "CNY",
+                    categoryId = "shopping",
+                    accountHint = "",
+                    note = "扫码消费"
+                )
+            ),
+            confidence = 0.68f,
+            templateLabel = "2D 空间布局 OCR"
+        )
+        val pass2Specific = com.example.ai.ReceiptSpatialResult(
+            drafts = listOf(
+                com.example.ai.ParsedTransactionDraft(
+                    id = "2",
+                    type = "EXPENSE",
+                    amount = 39.9,
+                    currencyCode = "CNY",
+                    categoryId = "food",
+                    accountHint = "微信",
+                    note = "瑞幸咖啡生椰拿铁"
+                )
+            ),
+            confidence = 0.89f,
+            templateLabel = "2D 空间布局 OCR"
+        )
+        val (winner, pass2Won) = com.example.ai.ReceiptOcrTextParser.chooseBetterSpatialResult(pass1Generic, pass2Specific)
+        assertTrue(pass2Won)
+        assertEquals("瑞幸咖啡生椰拿铁", winner.drafts.first().note)
+    }
+
+    @Test
+    fun ppOcrMathUtils_decodesCtcAndExtractsUnclippedDbBoxesAccurately() {
+        // 1. DBNet resize dims must stay multiples of 32 and respect detLimitSideLen
+        val (rw, rh) = com.example.ai.PpOcrMathUtils.computeDetResizeDims(1080, 2400, 960)
+        assertEquals(0, rw % 32)
+        assertEquals(0, rh % 32)
+        assertEquals(960, rh)
+
+        // 2. Probability map with two text lines -> extracted, unclipped, and sorted top-to-bottom
+        val mapW = 128
+        val mapH = 128
+        val prob = FloatArray(mapW * mapH)
+        for (y in 20..28) {
+            for (x in 15..75) prob[y * mapW + x] = 0.88f
+        }
+        for (y in 70..78) {
+            for (x in 30..90) prob[y * mapW + x] = 0.84f
+        }
+        val boxes = com.example.ai.PpOcrMathUtils.extractBoxesFromDbProbMap(
+            probMap = prob,
+            mapW = mapW,
+            mapH = mapH,
+            origW = 512,
+            origH = 512,
+            dbThresh = 0.30f,
+            boxThresh = 0.50f,
+            unclipRatio = 1.65f,
+            paddingPx = 4
+        )
+        assertEquals(2, boxes.size)
+        assertTrue("First box must be above second box", boxes[0].top < boxes[1].top)
+        // Unclipping should expand original 20..28 (*4 = 80..112) outward
+        assertTrue(boxes[0].top < 80)
+        assertTrue(boxes[0].bottom > 112)
+
+        // 3. CTC greedy decoding: blank=0, dict=['¥','3','9','.','0'], trailing space=6 -> total 7 classes
+        val table = com.example.ai.PpOcrMathUtils.buildCtcCharTable(listOf("¥", "3", "9", ".", "0"))
+        assertEquals(7, table.size)
+        assertEquals("", table[0])
+        assertEquals("¥", table[1])
+        assertEquals(" ", table[6])
+
+        // Simulate 8 timesteps: [blank, ¥, ¥, 3, blank, 9, ., 0] -> "¥39.0"
+        val steps = intArrayOf(0, 1, 1, 2, 0, 3, 4, 5)
+        val numClasses = 7
+        val scores = FloatArray(steps.size * numClasses) { 0.01f }
+        for (t in steps.indices) {
+            scores[t * numClasses + steps[t]] = 0.94f
+        }
+        val decoded = com.example.ai.PpOcrMathUtils.decodeCtcGreedy(scores, 0, steps.size, numClasses, table)
+        assertEquals("¥39.0", decoded.text)
+        assertTrue(decoded.confidence > 0.90f)
+
+        // 4. Tuning config normalization clamps out-of-range values cleanly
+        val norm = com.example.ai.LocalOcrTuningConfig(
+            detLimitSideLen = 9999,
+            detDbThresh = 0.01f,
+            detUnclipRatio = 9.0f,
+            cpuThreads = 99
+        ).normalized()
+        assertEquals(1600, norm.detLimitSideLen)
+        assertEquals(0.12f, norm.detDbThresh, 0.001f)
+        assertEquals(2.40f, norm.detUnclipRatio, 0.001f)
+        assertEquals(8, norm.cpuThreads)
+    }
 }

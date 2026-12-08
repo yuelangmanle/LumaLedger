@@ -50,20 +50,20 @@ object UserLearningEngine {
     ).sortedByDescending { it.length }
 
     // Hard Chinese directional INCOME patterns that small 1B-2B models often get wrong
-    // Covers both "爸爸转了200块给我" AND "爸爸转了200块" / "老妈转200" / "转入500"
+    // Covers "爸爸转了200块给我", "微信收入200", "支付宝收到50", "银行卡入账1000", "转入500"
     private val STRONG_INCOMING_TRANSFER_REGEX = Regex(
-        """(?:转了?|打了?|发了?|给了?|汇了?|退了?|还了?|补了?|塞了?).{0,16}(?:给我|到我|我账户|我卡里|我微信|我支付宝|过来了)|(?:爸|爸爸|妈|妈妈|老爸|老妈|爸妈|家长|家人|老婆|老公|对象|朋友|同事|老板|公司|客户|奶奶|爷爷|姐姐|哥哥|弟弟|妹妹).{0,6}(?:给|转|打|发|汇|塞)了?.{0,14}(?:我|生活费|零花钱|红包|钱|块|元|\d)|收到.{0,12}(?:转账|转款|红包|钱|生活费|报销|工资|货款|退款)|(?:给我|打给我|转给我|发给我|还给我|退给我)|(?:转入|入账|到账|进账)\s*[¥￥]?\s*\d"""
+        """(?:转了?|打了?|发了?|给了?|汇了?|退了?|还了?|补了?|塞了?).{0,16}(?:给我|到我|我账户|我卡里|我微信|我支付宝|过来了)|(?:爸|爸爸|妈|妈妈|老爸|老妈|爸妈|家长|家人|老婆|老公|对象|朋友|同事|老板|公司|客户|奶奶|爷爷|姐姐|哥哥|弟弟|妹妹).{0,6}(?:给|转|打|发|汇|塞)了?.{0,14}(?:我|生活费|零花钱|红包|钱|块|元|\d)|收到.{0,12}(?:转账|转款|红包|钱|生活费|报销|工资|货款|退款|款项|\d)|(?:给我|打给我|转给我|发给我|还给我|退给我)|(?:微信|支付宝|零钱|余额宝|花呗|银行卡|储蓄卡|信用卡|招行|工行|建行|农行|中行|交行|现金|账户)?.{0,3}(?:收入|收款|收到|进账|转入|入账|到账|赚了)\s*[¥￥]?\s*\d"""
     )
 
     private val STRONG_OUTGOING_TRANSFER_REGEX = Regex(
-        """(?:我|自己).{0,4}(?:转给|打给|发给|付给|还给|借给|孝敬)|(?:转给|打给|发给|付给|还给|借给)(?!我)[\u4e00-\u9fa5A-Za-z]{1,6}|给(?!我)(?:爸爸|妈妈|老爸|老妈|爸妈|爸|妈|家人|对象|老婆|老公|朋友|同事|房东|老板|姐姐|哥哥|弟弟|妹妹).{0,4}(?:转|打|发|付|汇|还|借)|(?:转出|支出)\s*[¥￥]?\s*\d"""
+        """(?:我|自己).{0,4}(?:转给|打给|发给|付给|还给|借给|孝敬)|(?:转给|打给|发给|付给|还给|借给)(?!我)[\u4e00-\u9fa5A-Za-z]{1,6}|给(?!我)(?:爸爸|妈妈|老爸|老妈|爸妈|爸|妈|家人|对象|老婆|老公|朋友|同事|房东|老板|姐姐|哥哥|弟弟|妹妹).{0,4}(?:转|打|发|付|汇|还|借)|(?:微信|支付宝|零钱|余额宝|花呗|银行卡|储蓄卡|信用卡|招行|工行|建行|农行|中行|交行|现金|账户)?.{0,3}(?:转出|支出|花了|花出去|消费了?|扣款|扣费|付了|支付了?)\s*[¥￥]?\s*\d"""
     )
 
     /**
      * Extracts the cleanest high-signal keyword pattern from a note/clause for self-learning memory.
      */
     fun extractPatternKey(rawText: String): String {
-        val cleaned = rawText
+        val cleaned = SmartTaggingEngine.stripExplicitTagTokens(rawText)
             .replace(AMOUNT_STRIP_REGEX, " ")
             .replace(PUNCT_REGEX, " ")
             .trim()
@@ -156,7 +156,7 @@ object UserLearningEngine {
         if (rawText.contains("待报销") || rawText.contains("需要报销") || rawText.contains("垫付")) {
             return "EXPENSE"
         }
-        // Check outgoing first when phrasing like "给妈妈转500" / "我转给朋友100" appears
+        // Check outgoing first when phrasing like "给妈妈转500" / "微信花了35" appears
         if (STRONG_OUTGOING_TRANSFER_REGEX.containsMatchIn(rawText)) {
             return "EXPENSE"
         }
@@ -171,13 +171,14 @@ object UserLearningEngine {
      * 1. User's personal learned correction rules (highest priority, including preferredTags!)
      * 2. Hard Chinese directional income/expense guard
      * 3. Category validation against built-in + user custom categories
-     * 4. Deterministic SmartTaggingEngine enrichment (e.g. "中午吃黄焖鸡" -> ["吃饭", "午餐"])
+     * 4. Deterministic SmartTaggingEngine enrichment (including explicit #hashtags & knownUserTags)
      */
     fun applyGuardAndPersonalMemory(
         draft: ParsedTransactionDraft,
         rawClause: String,
         learnedRules: List<LearnedCorrectionRule>,
-        customRules: List<CustomLocalRule> = emptyList()
+        customRules: List<CustomLocalRule> = emptyList(),
+        knownUserTags: List<String> = emptyList()
     ): ParsedTransactionDraft {
         val contextText = "$rawClause ${draft.note}".trim()
         var resolvedType = draft.type
@@ -193,7 +194,7 @@ object UserLearningEngine {
         val learned = learnedHit ?: findBestMatch(contextText, learnedRules)
 
         // 1. Check hard internal transfer / credit card repayment first unless overridden by a custom rule
-        val internalTransfer = if (customHit == null && resolvedType != "TRANSFER") {
+        val internalTransfer = if (customHit == null && resolvedType != "TRANSFER" && resolvedType != "REFUND") {
             LocalRuleEngine.detectInternalTransfer(rawClause)
         } else null
 
@@ -214,6 +215,12 @@ object UserLearningEngine {
             resolvedRuleName = "内部划转：${internalTransfer.label}"
         } else if (resolvedType == "TRANSFER") {
             resolvedCatId = "transfer"
+        } else if (resolvedType == "REFUND") {
+            // Preserve explicit REFUND drafts with matching expense/refund category
+            val catObj = FinanceCatalog.findCategoryOrNull(resolvedCatId)
+            if (catObj == null) {
+                resolvedCatId = FinanceCatalog.guessCategory(contextText, "EXPENSE").id
+            }
         } else if (learned != null) {
             resolvedType = learned.preferredType
             resolvedCatId = learned.preferredCategoryId
@@ -237,13 +244,19 @@ object UserLearningEngine {
         }
 
         // 3. Ensure category matches resolvedType & exists in built-in or custom catalog
-        if (resolvedType != "TRANSFER") {
-            val catObj = FinanceCatalog.findCategoryOrNull(resolvedCatId)
-            if (catObj == null || catObj.type != resolvedType) {
-                resolvedCatId = FinanceCatalog.guessCategory(contextText, resolvedType).id
+        when (resolvedType) {
+            "TRANSFER" -> resolvedCatId = "transfer"
+            "REFUND" -> {
+                if (FinanceCatalog.findCategoryOrNull(resolvedCatId) == null) {
+                    resolvedCatId = FinanceCatalog.guessCategory(contextText, "EXPENSE").id
+                }
             }
-        } else {
-            resolvedCatId = "transfer"
+            else -> {
+                val catObj = FinanceCatalog.findCategoryOrNull(resolvedCatId)
+                if (catObj == null || catObj.type != resolvedType) {
+                    resolvedCatId = FinanceCatalog.guessCategory(contextText, resolvedType).id
+                }
+            }
         }
 
         // 4. Backfill relative date if AI omitted timestampMillis
@@ -251,14 +264,15 @@ object UserLearningEngine {
         val resolvedTs = draft.timestampMillis ?: dateRes?.timestampMillis
         val resolvedDateLabel = draft.dateLabel.ifBlank { dateRes?.label.orEmpty() }
 
-        // 5. Enrich with precision smart tags + custom rule tags + learned user tag preferences
+        // 5. Enrich with precision smart tags + explicit #hashtags + custom rule tags + learned user tag preferences
         val mergedLearnedTags = (extraRuleTags + learned?.preferredTags.orEmpty()).distinct()
         val enrichedTags = SmartTaggingEngine.inferTags(
             rawText = contextText,
             categoryId = resolvedCatId,
             type = resolvedType,
             existingTags = draft.tags,
-            learnedTags = mergedLearnedTags
+            learnedTags = mergedLearnedTags,
+            knownUserTags = knownUserTags
         )
 
         return draft.copy(
@@ -282,7 +296,8 @@ object UserLearningEngine {
         drafts: List<ParsedTransactionDraft>,
         sourceText: String,
         learnedRules: List<LearnedCorrectionRule>,
-        customRules: List<CustomLocalRule> = emptyList()
+        customRules: List<CustomLocalRule> = emptyList(),
+        knownUserTags: List<String> = emptyList()
     ): List<ParsedTransactionDraft> {
         if (drafts.isEmpty()) return drafts
         val singleClauseMode = drafts.size == 1
@@ -292,7 +307,8 @@ object UserLearningEngine {
                 draft = draft,
                 rawClause = clauseContext,
                 learnedRules = learnedRules,
-                customRules = customRules
+                customRules = customRules,
+                knownUserTags = knownUserTags
             )
         }
     }

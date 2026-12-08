@@ -50,7 +50,10 @@ interface AiRepository {
     suspend fun parseNaturalLanguageBatch(
         text: String,
         prefs: UserPreferencesState,
-        forceAi: Boolean = false
+        forceAi: Boolean = false,
+        knownAccountNames: List<String> = emptyList(),
+        knownTags: List<String> = emptyList(),
+        localOnly: Boolean = false
     ): AiParseResult
 
     suspend fun parseReceiptImage(
@@ -475,15 +478,50 @@ class LumaAiRepository(
     override suspend fun parseNaturalLanguageBatch(
         text: String,
         prefs: UserPreferencesState,
-        forceAi: Boolean
+        forceAi: Boolean,
+        knownAccountNames: List<String>,
+        knownTags: List<String>,
+        localOnly: Boolean
     ): AiParseResult {
         val startMs = System.currentTimeMillis()
         val learnedRules = prefs.learnedRules
         val customRules = prefs.customRules
 
+        // Explicit 1-Tap Local Text Engine Fast Path (<1ms, zero network, recognizes accounts/polarity/#tags)
+        if (localOnly) {
+            val report = LocalRuleEngine.evaluateWithTrace(
+                rawInput = text,
+                customRules = customRules,
+                learnedRules = learnedRules,
+                knownAccountNames = knownAccountNames,
+                knownTags = knownTags
+            )
+            val matchedCustomNames = report.drafts
+                .filter { it.matchOrigin == DraftMatchOrigin.CUSTOM_RULE && it.matchedRuleName.isNotBlank() }
+                .map { it.matchedRuleName }
+            if (matchedCustomNames.isNotEmpty()) {
+                runCatching { secureStore.recordCustomRuleHits(matchedCustomNames) }
+            }
+            val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+            return AiParseResult(
+                drafts = report.drafts,
+                engineLabel = "本地文字引擎极速整理 · ${report.elapsedLabel}",
+                requiresFirebaseNotice = false,
+                usedRuleFirst = true,
+                elapsedMs = elapsed,
+                rawSourceText = text
+            )
+        }
+
         // Stage 1: Compiled Aho-Corasick Rule-First + Personal Memory Fast Path (<0.5ms, zero AI latency when confident)
         if (prefs.ruleFirstEnabled && !forceAi) {
-            val report = LocalRuleEngine.evaluateWithTrace(text, customRules, learnedRules)
+            val report = LocalRuleEngine.evaluateWithTrace(
+                rawInput = text,
+                customRules = customRules,
+                learnedRules = learnedRules,
+                knownAccountNames = knownAccountNames,
+                knownTags = knownTags
+            )
             if (report.shouldBypassAi) {
                 val matchedCustomNames = report.drafts
                     .filter { it.matchOrigin == DraftMatchOrigin.CUSTOM_RULE && it.matchedRuleName.isNotBlank() }
@@ -512,11 +550,19 @@ class LumaAiRepository(
         val route = resolveRoute(AiScenario.BATCH_PARSE, prefs)
         val fewShotHints = UserLearningEngine.buildFewShotPromptHints(text, learnedRules)
         val catGuide = buildCategoryIdGuide()
+        val accountsGuide = knownAccountNames.filter { it.isNotBlank() }.distinct().take(12).joinToString("、")
+        val tagsGuide = knownTags.filter { it.isNotBlank() }.distinct().take(16).joinToString("、")
         val systemPrompt = buildString {
-            appendLine("你是中文财务记账整理器。将用户输入拆解为全部支出(EXPENSE)和收入(INCOME)明细。")
-            appendLine("特别注意方向：'X转了N给我/给我转N/收到/发工资/报销/退款/给生活费' 一定是 INCOME；'我转给X/花了/买了/吃了' 一定是 EXPENSE。")
+            appendLine("你是中文财务记账整理器。将用户输入拆解为全部支出(EXPENSE)、收入(INCOME)、退款(REFUND)或内部划转(TRANSFER)明细。")
+            appendLine("特别注意方向：'微信收入/支付宝到账/收款/X转了N给我/发工资/报销/兼职/副业' 一定是 INCOME；'微信花了/微信支出/我转给X/买了/吃了/扣款' 一定是 EXPENSE；明确退货退款用 REFUND。")
             appendLine("可用 categoryId：$catGuide")
-            appendLine("字段：type, amount, currencyCode, categoryId, accountHint, note, reimburseStatus, splitAmount, tags(中文标签数组，如中午吃黄焖鸡给[\"吃饭\",\"午餐\"])。")
+            if (accountsGuide.isNotBlank()) {
+                appendLine("用户已有账户名称（优先原样填入 accountHint）：$accountsGuide")
+            }
+            if (tagsGuide.isNotBlank()) {
+                appendLine("用户常用标签（如匹配或用户输入了 #标签 / 标签：xxx 请务必放入 tags 数组）：$tagsGuide")
+            }
+            appendLine("字段：type, amount, currencyCode, categoryId, accountHint, note(去除#标签后的简洁说明), reimburseStatus, splitAmount, tags(中文标签数组)。")
             if (fewShotHints.isNotBlank()) {
                 appendLine(fewShotHints)
             }
@@ -530,18 +576,21 @@ class LumaAiRepository(
                     val tuning = localEngine.currentTuningProfile()
                     val compactLocalPrompt = if (tuning.ultraCompactPrompt) {
                         buildString {
-                            appendLine("账单转JSON数组(别人转我=INCOME,花买吃=EXPENSE):")
-                            appendLine("例:中午黄焖鸡10->[{\"type\":\"EXPENSE\",\"amount\":10,\"categoryId\":\"food\",\"note\":\"黄焖鸡\",\"tags\":[\"吃饭\",\"午餐\"]}]")
+                            appendLine("账单转JSON数组(别人转我/收入=INCOME,花买吃=EXPENSE):")
+                            appendLine("例:微信花了10买黄焖鸡#午餐->[{\"type\":\"EXPENSE\",\"amount\":10,\"categoryId\":\"food\",\"accountHint\":\"微信\",\"note\":\"黄焖鸡\",\"tags\":[\"午餐\",\"吃饭\"]}]")
+                            if (accountsGuide.isNotBlank()) appendLine("账户:$accountsGuide")
                             if (fewShotHints.isNotBlank()) appendLine(fewShotHints)
                             appendLine("输入:$text")
                             append("JSON:")
                         }
                     } else {
                         buildString {
-                            appendLine("提取账单JSON数组。注意:'别人转给我/给我转/收到/发工资/报销/退款'=INCOME;'花/买/吃/我转给别人'=EXPENSE。")
+                            appendLine("提取账单JSON数组。注意:'微信收入/收到/发工资/报销'=INCOME;'微信花了/支出/买/吃'=EXPENSE;'退款'=REFUND。")
                             appendLine("categoryId:$catGuide")
-                            appendLine("例1:中午吃黄焖鸡10元微信->[{\"type\":\"EXPENSE\",\"amount\":10,\"currencyCode\":\"CNY\",\"categoryId\":\"food\",\"accountHint\":\"微信\",\"note\":\"黄焖鸡\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"吃饭\",\"午餐\"]}]")
-                            appendLine("例2:爸爸转了200块给我->[{\"type\":\"INCOME\",\"amount\":200,\"currencyCode\":\"CNY\",\"categoryId\":\"allowance\",\"accountHint\":\"\",\"note\":\"爸爸转账\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"家人转账\"]}]")
+                            if (accountsGuide.isNotBlank()) appendLine("用户账户:$accountsGuide")
+                            if (tagsGuide.isNotBlank()) appendLine("常用标签:$tagsGuide")
+                            appendLine("例1:微信花了10元吃黄焖鸡 #午餐->[{\"type\":\"EXPENSE\",\"amount\":10,\"currencyCode\":\"CNY\",\"categoryId\":\"food\",\"accountHint\":\"微信\",\"note\":\"黄焖鸡\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"午餐\",\"吃饭\"]}]")
+                            appendLine("例2:微信收入200副业 #兼职->[{\"type\":\"INCOME\",\"amount\":200,\"currencyCode\":\"CNY\",\"categoryId\":\"part_time\",\"accountHint\":\"微信\",\"note\":\"副业\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"兼职\"]}]")
                             if (fewShotHints.isNotBlank()) appendLine(fewShotHints)
                             appendLine("文本:$text")
                             append("JSON:")
@@ -555,7 +604,15 @@ class LumaAiRepository(
                     } catch (e: Exception) {
                         Log.w(TAG, "Local LLM batch parse fell back to rules", e)
                         emptyList()
-                    }.ifEmpty { LocalNlpParser.parseBatchParagraph(text, learnedRules) }
+                    }.ifEmpty {
+                        LocalNlpParser.parseBatchParagraph(
+                            rawInput = text,
+                            learnedRules = learnedRules,
+                            customRules = customRules,
+                            knownAccountNames = knownAccountNames,
+                            knownTags = knownTags
+                        )
+                    }
                     AiParseResult(
                         drafts = parsed,
                         engineLabel = "端侧模型 · ${localEngine.state.value.modelDisplayName}",
@@ -563,7 +620,13 @@ class LumaAiRepository(
                     )
                 } else {
                     AiParseResult(
-                        drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules),
+                        drafts = LocalNlpParser.parseBatchParagraph(
+                            rawInput = text,
+                            learnedRules = learnedRules,
+                            customRules = customRules,
+                            knownAccountNames = knownAccountNames,
+                            knownTags = knownTags
+                        ),
                         engineLabel = "本机极速中文规则引擎",
                         requiresFirebaseNotice = false
                     )
@@ -585,11 +648,17 @@ class LumaAiRepository(
                             )
                         }
                         val parsed = parseJsonDraftArray(raw).ifEmpty {
-                            LocalNlpParser.parseBatchParagraph(text, learnedRules)
+                            LocalNlpParser.parseBatchParagraph(
+                                rawInput = text,
+                                learnedRules = learnedRules,
+                                customRules = customRules,
+                                knownAccountNames = knownAccountNames,
+                                knownTags = knownTags
+                            )
                         }
                         AiParseResult(
                             drafts = parsed,
-                            engineLabel = "云端方案 · ${profile.name}",
+                            engineLabel = "云端方案 · ${profile.name} (${profile.modelName})",
                             requiresFirebaseNotice = false
                         )
                     }
@@ -597,7 +666,13 @@ class LumaAiRepository(
                     AiEngineType.BUILTIN_GEMINI -> {
                         if (!isFirebaseInitialized()) {
                             AiParseResult(
-                                drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules),
+                                drafts = LocalNlpParser.parseBatchParagraph(
+                                    rawInput = text,
+                                    learnedRules = learnedRules,
+                                    customRules = customRules,
+                                    knownAccountNames = knownAccountNames,
+                                    knownTags = knownTags
+                                ),
                                 engineLabel = "本机极速中文引擎（自动回退）",
                                 requiresFirebaseNotice = false,
                                 infoBanner = "当前安装包未配置内置 Gemini，已自动使用本机零延迟中文引擎解析。"
@@ -620,7 +695,13 @@ class LumaAiRepository(
                                     throw IllegalStateException("Gemini 未返回可解析的明细内容。")
                                 }
                                 val parsed = parseStructuredItemsObject(rawJson).ifEmpty {
-                                    LocalNlpParser.parseBatchParagraph(text, learnedRules)
+                                    LocalNlpParser.parseBatchParagraph(
+                                        rawInput = text,
+                                        learnedRules = learnedRules,
+                                        customRules = customRules,
+                                        knownAccountNames = knownAccountNames,
+                                        knownTags = knownTags
+                                    )
                                 }
                                 AiParseResult(
                                     drafts = parsed,
@@ -632,7 +713,13 @@ class LumaAiRepository(
                             } catch (e: Exception) {
                                 Log.w(TAG, "Built-in Gemini batch parse failed; falling back to local Chinese NLP", e)
                                 AiParseResult(
-                                    drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules),
+                                    drafts = LocalNlpParser.parseBatchParagraph(
+                                        rawInput = text,
+                                        learnedRules = learnedRules,
+                                        customRules = customRules,
+                                        knownAccountNames = knownAccountNames,
+                                        knownTags = knownTags
+                                    ),
                                     engineLabel = "本机离线中文引擎（网络回退）",
                                     requiresFirebaseNotice = false,
                                     infoBanner = "内置 Gemini 连接失败（国内需境外网络），已自动切回本机零延迟引擎完成拆解。"
@@ -643,7 +730,13 @@ class LumaAiRepository(
 
                     AiEngineType.LOCAL_LITERT_LM -> {
                         AiParseResult(
-                            drafts = LocalNlpParser.parseBatchParagraph(text, learnedRules, customRules),
+                            drafts = LocalNlpParser.parseBatchParagraph(
+                                rawInput = text,
+                                learnedRules = learnedRules,
+                                customRules = customRules,
+                                knownAccountNames = knownAccountNames,
+                                knownTags = knownTags
+                            ),
                             engineLabel = "本机极速中文规则引擎",
                             requiresFirebaseNotice = false
                         )
@@ -652,7 +745,7 @@ class LumaAiRepository(
             }
         }
 
-        // Stage 3: Post-AI Guard + Custom Rules + Personal Memory (prevents small LLMs from flipping income/expense/transfer)
+        // Stage 3: Post-AI Guard + Custom Rules + Personal Memory + Explicit #Tags & Known User Tags
         val aiTagged = rawResult.drafts.map { d ->
             if (d.matchOrigin == DraftMatchOrigin.BUILTIN_RULE && !rawResult.engineLabel.contains("规则")) {
                 d.copy(matchOrigin = DraftMatchOrigin.AI_MODEL, matchedRuleName = rawResult.engineLabel)
@@ -662,7 +755,8 @@ class LumaAiRepository(
             drafts = aiTagged,
             sourceText = text,
             learnedRules = learnedRules,
-            customRules = customRules
+            customRules = customRules,
+            knownUserTags = knownTags
         )
         val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
         return rawResult.copy(
