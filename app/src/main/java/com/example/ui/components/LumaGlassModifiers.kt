@@ -7,7 +7,9 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.getValue
@@ -273,4 +275,33 @@ fun Modifier.lumaTactilePress(
         scaleX = safeScale
         scaleY = safeScale
     }
+}
+
+/**
+ * Convenience overload combining tactile spring compression feedback with click handling.
+ */
+fun Modifier.lumaTactilePress(
+    enabled: Boolean = true,
+    pressedScale: Float = 0.96f,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) pressedScale else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "tactile_press_click_scale"
+    )
+    this
+        .graphicsLayer {
+            val safeScale = scale.coerceIn(0.8f, 1.15f)
+            scaleX = safeScale
+            scaleY = safeScale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = onClick
+        )
 }

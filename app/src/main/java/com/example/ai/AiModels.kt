@@ -88,11 +88,21 @@ data class ApiProfile(
         }
 
         fun inferModelSupportsVision(modelId: String): Boolean {
-            val lower = modelId.lowercase()
+            val lower = modelId.lowercase().trim()
+            if (lower.isEmpty()) return false
+            // Image-generation / embedding / audio utility models are NOT chat vision models
+            if (listOf("u1.6", "cogview", "cogvideo", "dall-e", "embedding", "rerank", "tts", "whisper").any { lower.contains(it) }) {
+                return false
+            }
             return listOf(
                 "-vl", "_vl", "vl-", "vision", "gpt-4o", "gpt-4.1", "gpt-4-turbo",
                 "o1", "o3", "o4", "gemini-", "claude-3", "claude-4", "claude-sonnet-4",
-                "glm-4v", "glm-4.5v", "pixtral", "llava", "minicpm-v", "internvl",
+                // SenseNova (商汤日日新) multimodal flagship & hosted vision models
+                "sensenova-6.8", "sensenova-v6", "sensenova-5.5", "deepseek-flash", "kimi-k3", "kimi-k2.5",
+                // Zhipu AI / BigModel (智谱) GLM-5 & GLM-4V multimodal vision models
+                "glm-5.4", "glm-5.3", "glm-5v", "glm-4.6v", "glm-4.5v", "glm-4.1v", "glm-4v",
+                // Other mainstream vision models
+                "pixtral", "llava", "minicpm-v", "internvl",
                 "step-1v", "step-1o", "qvq", "qwen2.5-vl", "qwen3-vl", "qwen-vl",
                 "doubao-1-5-vision", "yi-vision", "fastvlm", "smolvlm"
             ).any { lower.contains(it) }

@@ -177,8 +177,14 @@ object CloudReceiptEnhancer {
             !p.isBuiltIn && p.engineType == AiEngineType.CUSTOM_CLOUD_API &&
                 p.effectiveModels.any { p.modelSupportsVision(it) }
         }?.let { p ->
-            val vm = p.effectiveModels.first { p.modelSupportsVision(it) }
-            p.copy(modelName = vm, supportsVision = true)
+            val visionList = p.effectiveModels.filter { p.modelSupportsVision(it) }
+            // Prefer fast non-thinking vision models first for instant cross-app capture (e.g. flash-lite / 4.5v / 4.6v / 5v-turbo)
+            val preferredVm = visionList.firstOrNull { m ->
+                val l = m.lowercase(Locale.US)
+                l.contains("flash-lite") || l.contains("deepseek-flash") || l.contains("glm-4.5v") ||
+                    l.contains("glm-4.6v") || l.contains("glm-5v") || l.contains("4v-flash") || l.contains("vl-plus")
+            } ?: visionList.first()
+            p.copy(modelName = preferredVm, supportsVision = true)
         }
 
         val textProfile = if (visionProfile == null && ocrRawText.trim().length >= 6) {
@@ -194,12 +200,12 @@ object CloudReceiptEnhancer {
         val userPrompt = buildReceiptUserPrompt(
             catGuide = catGuide,
             captionHint = "跨应用当前页补记（来源应用：$sourceAppLabel）",
-            ocrGrounding = ocrRawText.take(1100),
+            ocrGrounding = ocrRawText.take(1400),
             isTextOnlyHybrid = !isVision
         )
 
         val client = OpenAiCompatibleClient()
-        return withTimeoutOrNull(9_000L) {
+        return withTimeoutOrNull(14_000L) {
             runCatching {
                 val raw = client.completeJson(
                     baseUrl = chosen.baseUrl,

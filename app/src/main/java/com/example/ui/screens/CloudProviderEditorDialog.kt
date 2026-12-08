@@ -64,13 +64,56 @@ data class CloudProviderTemplate(
 
 val CLOUD_PROVIDER_TEMPLATES = listOf(
     CloudProviderTemplate(
+        id = "sensenova",
+        label = "商汤日日新",
+        tag = "全模型已调优",
+        defaultName = "商汤 SenseNova",
+        baseUrl = "https://token.sensenova.cn/v1",
+        defaultModels = listOf(
+            "sensenova-6.8-flash-lite",
+            "sensenova-6.8-flash",
+            "deepseek-flash",
+            "kimi-k3",
+            "glm-5.3"
+        ),
+        hint = "platform.sensenova.cn 申请 Key · 已针对 6.8-Flash / Flash-Lite / DeepSeek-Flash / Kimi-K3 / GLM-5.3 思考预算与多模态识图逐一调优"
+    ),
+    CloudProviderTemplate(
         id = "deepseek",
         label = "DeepSeek",
-        tag = "国内直连",
+        tag = "官方调优",
         defaultName = "DeepSeek 官方",
-        baseUrl = "https://api.deepseek.com",
+        baseUrl = "https://api.deepseek.com/v1",
         defaultModels = listOf("deepseek-chat", "deepseek-reasoner"),
-        hint = "platform.deepseek.com 申请 Key · 同一密钥可调用 V3 对话与 R1 推理模型"
+        hint = "platform.deepseek.com 申请 Key · V3 极速零温结构化提取 + R1 6K 推理预算防截断，小票自动走 2D OCR + DeepSeek 混合精析"
+    ),
+    CloudProviderTemplate(
+        id = "zhipu",
+        label = "智谱 BigModel",
+        tag = "GLM-5/4V调优",
+        defaultName = "智谱 BigModel",
+        baseUrl = "https://open.bigmodel.cn/api/paas/v4",
+        defaultModels = listOf(
+            "glm-5.4",
+            "glm-5.3",
+            "glm-5.3-flash",
+            "glm-5v-turbo",
+            "glm-4.6v",
+            "glm-4.5v",
+            "glm-4.7",
+            "glm-4.5-flash",
+            "glm-4-flash"
+        ),
+        hint = "open.bigmodel.cn 获取 Key · 已适配 GLM-5.4/5.3 强制思考预算、GLM 温度保护与 GLM-5V/4.6V/4.5V 极速识图"
+    ),
+    CloudProviderTemplate(
+        id = "zhipu_coding",
+        label = "智谱 Coding Plan",
+        tag = "套餐专线",
+        defaultName = "智谱 Coding Plan",
+        baseUrl = "https://open.bigmodel.cn/api/coding/paas/v4",
+        defaultModels = listOf("glm-5.4", "glm-5.3", "glm-4.7", "glm-4.5-flash"),
+        hint = "智谱 Coding Plan 专属高速通道 · 自动适配 GLM-5 系列思考参数"
     ),
     CloudProviderTemplate(
         id = "qwen",
@@ -94,15 +137,6 @@ val CLOUD_PROVIDER_TEMPLATES = listOf(
             "Qwen/Qwen2.5-VL-72B-Instruct"
         ),
         hint = "cloud.siliconflow.cn 一套 Key 聚合 DeepSeek / Qwen 文本与视觉模型"
-    ),
-    CloudProviderTemplate(
-        id = "zhipu",
-        label = "智谱 GLM",
-        tag = "免费额度",
-        defaultName = "智谱 GLM",
-        baseUrl = "https://open.bigmodel.cn/api/paas/v4",
-        defaultModels = listOf("glm-4-flash", "glm-4-plus", "glm-4v-flash"),
-        hint = "open.bigmodel.cn 注册即领免费额度 · 支持文本与 GLM-4V 识图"
     ),
     CloudProviderTemplate(
         id = "kimi",

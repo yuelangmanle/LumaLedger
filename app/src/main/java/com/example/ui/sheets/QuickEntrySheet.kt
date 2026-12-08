@@ -67,6 +67,7 @@ import com.example.data.normalizeTagsCsv
 import com.example.data.normalizeTagsList
 import com.example.ui.components.LumaBottomSheet
 import com.example.ui.components.LumaCalendarDatePickerDialog
+import com.example.ui.components.LumaCompactGlassActionPill
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaGlassCard
@@ -77,6 +78,7 @@ import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
 import com.example.ui.components.epochMillisToDayKey
 import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
 import com.example.viewmodel.AiUiState
@@ -521,8 +523,10 @@ fun QuickEntrySheet(
                                     placeholder = "如：京都、宠物、健身",
                                     modifier = Modifier.weight(1f)
                                 )
-                                TextButton(
-                                    enabled = customTagInput.isNotBlank(),
+                                LumaCompactGlassActionPill(
+                                    text = "添加",
+                                    icon = Icons.Rounded.Add,
+                                    filled = customTagInput.isNotBlank(),
                                     onClick = {
                                         val parsed = normalizeTagsList(customTagInput)
                                         if (parsed.isNotEmpty()) {
@@ -531,36 +535,53 @@ fun QuickEntrySheet(
                                             customTagInput = ""
                                         }
                                     }
-                                ) {
-                                    Text("+ 添加")
-                                }
+                                )
                             }
                         }
                     }
 
                     // Reimburse / AA Split Toggle (for Expense)
                     if (flowIdx == 0) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             listOf("NONE" to "普通消费", "PENDING_REIMBURSE" to "待报销", "PENDING_AA" to "AA垫付").forEach { (code, label) ->
                                 val active = reimburseMode == code
                                 Box(
                                     modifier = Modifier
+                                        .lumaTactilePress(onClick = { reimburseMode = code })
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(if (active) luma.warningAmber else luma.glassSurface)
-                                        .border(0.7.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
-                                        .clickable { reimburseMode = code }
-                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .border(0.7.dp, if (active) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 11.dp, vertical = 6.dp)
                                 ) {
-                                    Text(label, style = MaterialTheme.typography.labelMedium, color = if (active) Color.White else luma.textSecondary)
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (active) Color.White else luma.textSecondary,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                                    )
                                 }
                             }
                             if (reimburseMode == "PENDING_AA") {
-                                TextButton(onClick = { aaPeopleCount = if (aaPeopleCount >= 6) 2 else aaPeopleCount + 1 }) {
-                                    Text("${aaPeopleCount}人AA")
+                                Box(
+                                    modifier = Modifier
+                                        .lumaTactilePress(
+                                            onClick = { aaPeopleCount = if (aaPeopleCount >= 6) 2 else aaPeopleCount + 1 }
+                                        )
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(luma.champagne.copy(alpha = 0.16f))
+                                        .border(0.7.dp, luma.champagne.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "${aaPeopleCount}人AA ↻",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = luma.champagne,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }
@@ -582,55 +603,70 @@ fun QuickEntrySheet(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("记账日期", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                        listOf(
-                            Triple(0, "今天", todayKey),
-                            Triple(1, "昨天", yesterdayKey),
-                            Triple(2, "前天", beforeYesterdayKey)
-                        ).forEach { (offset, label, key) ->
-                            val active = selectedDayKey == key
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (active) luma.fabContainer else luma.subtleFill)
-                                    .border(0.7.dp, if (active) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        selectedDateMillis = Calendar.getInstance().apply {
-                                            if (offset > 0) add(Calendar.DAY_OF_YEAR, -offset)
-                                        }.timeInMillis
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) luma.fabContent else luma.textSecondary,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .testTag("manual_calendar_date_button")
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isCustomDate) luma.champagne else luma.subtleFill)
-                                .border(
-                                    0.7.dp,
-                                    if (isCustomDate) Color.Transparent else luma.champagne.copy(alpha = 0.40f),
-                                    RoundedCornerShape(10.dp)
-                                )
-                                .clickable { showManualCalendarPicker = true }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = if (isCustomDate) "$customDateLabel ▾" else "选日期 ▾",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isCustomDate) Color.White else luma.champagne,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            items(
+                                items = listOf(
+                                    Triple(0, "今天", todayKey),
+                                    Triple(1, "昨天", yesterdayKey),
+                                    Triple(2, "前天", beforeYesterdayKey)
+                                ),
+                                key = { "date_opt_${it.first}" }
+                            ) { (offset, label, key) ->
+                                val active = selectedDayKey == key
+                                Box(
+                                    modifier = Modifier
+                                        .lumaTactilePress(
+                                            onClick = {
+                                                selectedDateMillis = Calendar.getInstance().apply {
+                                                    if (offset > 0) add(Calendar.DAY_OF_YEAR, -offset)
+                                                }.timeInMillis
+                                            }
+                                        )
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) luma.fabContainer else luma.subtleFill)
+                                        .border(0.7.dp, if (active) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) luma.fabContent else luma.textSecondary,
+                                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            item(key = "date_opt_calendar") {
+                                Box(
+                                    modifier = Modifier
+                                        .testTag("manual_calendar_date_button")
+                                        .lumaTactilePress(onClick = { showManualCalendarPicker = true })
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isCustomDate) luma.champagne else luma.subtleFill)
+                                        .border(
+                                            0.7.dp,
+                                            if (isCustomDate) Color.Transparent else luma.champagne.copy(alpha = 0.40f),
+                                            RoundedCornerShape(10.dp)
+                                        )
+                                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        text = if (isCustomDate) "$customDateLabel ▾" else "选日期 ▾",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isCustomDate) Color.White else luma.champagne,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -945,6 +981,7 @@ fun QuickEntrySheet(
                         LumaFrostedButton(
                             text = if (hasPhotos) "多选图片(${pickedPhotoUris.size}/9)" else "多选小票/截图",
                             icon = LumaIcons.PhotoLibrary,
+                            horizontalPadding = 10.dp,
                             onClick = {
                                 multiPhotoPickerLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -1073,6 +1110,7 @@ fun QuickEntrySheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         LumaFrostedButton(
                             text = "示例段落",
+                            horizontalPadding = 12.dp,
                             onClick = {
                                 aiBatchInput = "早饭包子豆浆12元微信，坐地铁4块，中午吃黄焖鸡米饭18块，爸爸转了200块给我，晚上超市买水果54.5"
                             }
@@ -2087,6 +2125,10 @@ private fun CalculatorKeypad(
                             .weight(1f)
                             .height(50.dp)
                             .testTag(if (isSave) "keypad_save_button" else "keypad_key_$key")
+                            .lumaTactilePress(
+                                pressedScale = 0.94f,
+                                onClick = { if (isSave) onConfirm() else onKey(key) }
+                            )
                             .then(
                                 if (isSave) {
                                     Modifier
@@ -2100,8 +2142,7 @@ private fun CalculatorKeypad(
                                         borderWidth = 0.75.dp
                                     )
                                 }
-                            )
-                            .clickable { if (isSave) onConfirm() else onKey(key) },
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         when (key) {

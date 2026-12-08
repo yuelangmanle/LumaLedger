@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +52,7 @@ import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.FinanceDashboardState
 import com.example.viewmodel.UpdateCheckUiState
@@ -316,18 +318,21 @@ fun ProfileHubScreen(
                     LumaFrostedButton(
                         text = "导出CSV",
                         icon = LumaIcons.Download,
+                        horizontalPadding = 10.dp,
                         onClick = { csvExportLauncher.launch("光羽记账_${state.monthKey}.csv") },
                         modifier = Modifier.weight(1f)
                     )
                     LumaFrostedButton(
                         text = "JSON备份",
                         icon = LumaIcons.Backup,
+                        horizontalPadding = 10.dp,
                         onClick = { jsonBackupLauncher.launch("光羽备份_${state.monthKey}.json") },
                         modifier = Modifier.weight(1f)
                     )
                     LumaFrostedButton(
                         text = "恢复",
                         icon = LumaIcons.Restore,
+                        horizontalPadding = 10.dp,
                         onClick = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
                         modifier = Modifier.weight(1f)
                     )
@@ -420,11 +425,13 @@ private fun HubNavigationRow(
     modifier: Modifier = Modifier
 ) {
     val luma = LocalLumaColors.current
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .lumaTactilePress(interactionSource, pressedScale = 0.985f)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -448,7 +455,8 @@ private fun HubNavigationRow(
                     style = MaterialTheme.typography.titleMedium,
                     color = luma.textPrimary,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 if (!badgeText.isNullOrBlank()) {
                     Box(
@@ -461,7 +469,8 @@ private fun HubNavigationRow(
                             text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             color = badgeColor,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
                         )
                     }
                 }
@@ -493,9 +502,19 @@ private fun PreferenceSwitchRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
             Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = luma.textPrimary)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = luma.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }

@@ -34,7 +34,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auto.NotificationCaptureDiagnostics
 import com.example.auto.NotificationHelper
@@ -56,6 +63,7 @@ import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaSegmentedControl
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.FinanceDashboardState
 
@@ -74,9 +82,20 @@ fun AutoAccountingHubDialog(
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
-    val listenerEnabled = NotificationHelper.isNotificationListenerEnabled(context)
-    val accessibilityEnabled = NotificationHelper.isAccessibilityServiceEnabled(context)
-    val batteryUnrestricted = NotificationHelper.isIgnoringBatteryOptimizations(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumeTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val listenerEnabled = remember(context, resumeTick) { NotificationHelper.isNotificationListenerEnabled(context) }
+    val accessibilityEnabled = remember(context, resumeTick) { NotificationHelper.isAccessibilityServiceEnabled(context) }
+    val batteryUnrestricted = remember(context, resumeTick) { NotificationHelper.isIgnoringBatteryOptimizations(context) }
     val isServiceBound by NotificationCaptureDiagnostics.isServiceBound.collectAsStateWithLifecycle()
     val isA11yBound by NotificationCaptureDiagnostics.isAccessibilityBound.collectAsStateWithLifecycle()
     val captureEvents by NotificationCaptureDiagnostics.events.collectAsStateWithLifecycle()
@@ -234,17 +253,19 @@ fun AutoAccountingHubDialog(
                             ).forEach { (label, checked, idx) ->
                                 Box(
                                     modifier = Modifier
+                                        .lumaTactilePress(
+                                            onClick = {
+                                                onSetAutoListenSources(
+                                                    if (idx == 0) !checked else state.prefs.autoListenWeChat,
+                                                    if (idx == 1) !checked else state.prefs.autoListenAlipay,
+                                                    if (idx == 2) !checked else state.prefs.autoListenBank,
+                                                    if (idx == 3) !checked else state.prefs.autoListenAllApps,
+                                                    state.prefs.autoBookImmediately
+                                                )
+                                            }
+                                        )
                                         .clip(RoundedCornerShape(11.dp))
                                         .background(if (checked) luma.fabContainer else luma.subtleFill)
-                                        .clickable {
-                                            onSetAutoListenSources(
-                                                if (idx == 0) !checked else state.prefs.autoListenWeChat,
-                                                if (idx == 1) !checked else state.prefs.autoListenAlipay,
-                                                if (idx == 2) !checked else state.prefs.autoListenBank,
-                                                if (idx == 3) !checked else state.prefs.autoListenAllApps,
-                                                state.prefs.autoBookImmediately
-                                            )
-                                        }
                                         .padding(horizontal = 12.dp, vertical = 7.dp)
                                 ) {
                                     Text(
@@ -352,16 +373,19 @@ fun AutoAccountingHubDialog(
                         ) {
                             LumaFrostedButton(
                                 text = "微信 ¥38",
+                                horizontalPadding = 8.dp,
                                 onClick = { onSimulatePaymentNotify("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE") },
                                 modifier = Modifier.weight(1f)
                             )
                             LumaFrostedButton(
                                 text = "美团 ¥42.5",
+                                horizontalPadding = 8.dp,
                                 onClick = { onSimulatePaymentNotify("美团", "午餐外卖订单", 42.5, "EXPENSE") },
                                 modifier = Modifier.weight(1f)
                             )
                             LumaFrostedButton(
                                 text = "入账 +¥8500",
+                                horizontalPadding = 8.dp,
                                 onClick = { onSimulatePaymentNotify("招商银行", "月度薪酬入账", 8500.0, "INCOME") },
                                 modifier = Modifier.weight(1f)
                             )
@@ -426,12 +450,19 @@ private fun StatusActionTile(
             }
         }
         Spacer(Modifier.height(10.dp))
-        Text(title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = luma.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Spacer(Modifier.height(3.dp))
         Text(
             text = subtitle,
             style = MaterialTheme.typography.labelSmall,
             color = luma.textSecondary,
+            minLines = 2,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )

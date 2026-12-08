@@ -30,14 +30,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,9 +59,13 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auto.CornerHotzoneMode
 import com.example.auto.CustomGestureConfig
@@ -68,6 +75,7 @@ import com.example.auto.GestureAppShield
 import com.example.auto.GestureCaptureResultMode
 import com.example.auto.GestureTrigger
 import com.example.auto.VolumeKeyTriggerMode
+import com.example.ui.components.LumaCompactGlassActionPill
 import com.example.ui.components.LumaGlassOptionPickerDialog
 import com.example.ui.components.LumaPickerOption
 import com.example.auto.NotificationCaptureDiagnostics
@@ -82,6 +90,7 @@ import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaTextField
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import kotlin.math.abs
 
@@ -362,7 +371,20 @@ fun GestureStudioDialog(
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
-    val accessibilityEnabled = NotificationHelper.isAccessibilityServiceEnabled(context)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumeTick by remember { mutableIntStateOf(0) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeTick++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val accessibilityEnabled = remember(context, resumeTick) {
+        NotificationHelper.isAccessibilityServiceEnabled(context)
+    }
     val isA11yBound by NotificationCaptureDiagnostics.isAccessibilityBound.collectAsStateWithLifecycle()
     var customBlockInput by remember { mutableStateOf("") }
     var pickingActionForTrigger by remember { mutableStateOf<GestureTrigger?>(null) }
@@ -474,10 +496,10 @@ fun GestureStudioDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                 Text("方式 1 · 侧边防冲突隐形条（沿边下滑/长按补记）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "24dp 透明贴边条已屏蔽系统返回；开启/关闭或调整位置时自动高亮显示 3 秒热区位置",
+                                    text = "28dp 宽防误触贴边条（含微弱香槟金边缘丝线，轻滑 18dp 或长按 0.26 秒即触发）；切换开关自动亮起 3 秒定位框",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.textSecondary
                                 )
@@ -591,7 +613,7 @@ fun GestureStudioDialog(
                         Text("方式 2 · 实体音量键触发（零音量条干扰 · 最稳）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = "触发补记时自动拦截系统音量调节，绝不乱调音量；单按音量键仍正常调音；抖音商城已默认放行",
+                            text = "已开启系统级硬件按键事件过滤（canRequestFilterKeyEvents），触发时全程阻断系统音量条；若从旧版升级后仍弹音量条，请在「系统无障碍」中将光羽开关重新关闭再打开一次即可生效。",
                             style = MaterialTheme.typography.labelSmall,
                             color = luma.textSecondary
                         )
@@ -646,10 +668,10 @@ fun GestureStudioDialog(
                         Spacer(Modifier.height(10.dp))
 
                         // Mode 3: Top-Corner Invisible Hotzone
-                        Text("方式 3 · 顶部角落隐形热区（下拉或长按 0.26 秒）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                        Text("方式 3 · 顶部角落隐形热区（轻滑 / 长按 / 快速双击）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = "位于状态栏下方左右角 58×52dp 区域，切换开关时自动亮起金色位置框 3 秒",
+                            text = "66×58dp 扩大触发角（含极细指示短线），支持轻滑 14dp、按住 0.24 秒或快速双击三种动作，切换时亮起 3 秒定位框",
                             style = MaterialTheme.typography.labelSmall,
                             color = luma.textSecondary
                         )
@@ -800,6 +822,90 @@ fun GestureStudioDialog(
                                     }
                                 }
                             }
+                        }
+
+                        Spacer(Modifier.height(12.dp))
+                        HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
+                        Spacer(Modifier.height(10.dp))
+
+                        // Live Xiaomi HyperOS 4 Super Island + Android 16 Live Updates Status & 1-Tap Preview
+                        val islandCap = remember(context, resumeTick) {
+                            NotificationHelper.detectHyperOsIslandCapability(context)
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(luma.subtleFill)
+                                .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "澎湃 OS 4 超级岛 & 实况胶囊",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = luma.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(
+                                            if (islandCap.canShowSystemFocus || islandCap.canPostPromotedUpdates) {
+                                                luma.incomeGreen.copy(alpha = 0.16f)
+                                            } else {
+                                                luma.champagne.copy(alpha = 0.16f)
+                                            }
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = islandCap.badgeLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (islandCap.canShowSystemFocus || islandCap.canPostPromotedUpdates) {
+                                            luma.incomeGreen
+                                        } else {
+                                            luma.champagne
+                                        },
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Text(
+                                text = islandCap.statusSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.textSecondary
+                            )
+                            LumaFrostedButton(
+                                text = "✦ 一键体验超级岛 / 灵动胶囊动效",
+                                icon = LumaIcons.AutoAwesome,
+                                tint = luma.champagne,
+                                horizontalPadding = 12.dp,
+                                onClick = {
+                                    val launchedOverlay = com.example.auto.PaymentAccessibilityService.previewSuperIslandDemo(context)
+                                    if (!launchedOverlay) {
+                                        android.widget.Toast.makeText(
+                                            context,
+                                            "已推送澎湃 OS 4 / Android 16 超级岛测试通知（开启无障碍后可同步预览挖孔悬浮灵动岛）",
+                                            android.widget.Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("btn_preview_super_island")
+                            )
                         }
                     }
                 }
@@ -965,15 +1071,17 @@ fun GestureStudioDialog(
                                 placeholder = "如：com.miHoYo.Nap 或 游戏名",
                                 modifier = Modifier.weight(1f)
                             )
-                            TextButton(
-                                enabled = customBlockInput.isNotBlank(),
+                            LumaCompactGlassActionPill(
+                                text = "屏蔽",
+                                icon = Icons.Rounded.Add,
+                                filled = customBlockInput.isNotBlank(),
                                 onClick = {
-                                    onAddCustomBlockedApp(customBlockInput.trim())
-                                    customBlockInput = ""
+                                    if (customBlockInput.isNotBlank()) {
+                                        onAddCustomBlockedApp(customBlockInput.trim())
+                                        customBlockInput = ""
+                                    }
                                 }
-                            ) {
-                                Text("+ 屏蔽")
-                            }
+                            )
                         }
                     }
                 }

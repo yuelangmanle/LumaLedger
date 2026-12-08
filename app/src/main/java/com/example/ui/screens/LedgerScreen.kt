@@ -1,12 +1,18 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +89,7 @@ import com.example.domain.LedgerFilterResult
 import com.example.domain.LedgerSortOrder
 import com.example.domain.LedgerTypeFilter
 import com.example.domain.MultiFilterEngine
+import com.example.ui.components.LumaAnimatedProgressBar
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaCalendarDatePickerDialog
 import com.example.ui.components.LumaConfirmDialog
@@ -98,6 +105,7 @@ import com.example.ui.components.RollingMoneyText
 import com.example.ui.components.epochMillisToDayKey
 import com.example.ui.components.formatMoney
 import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.sheets.BatchActionFloatingDock
 import com.example.ui.sheets.BulkCategoryDialog
 import com.example.ui.sheets.BulkMoveAccountDialog
@@ -227,14 +235,15 @@ fun LedgerScreen(
     val dayFormat = remember { SimpleDateFormat("M月d日 EEEE", Locale.CHINA) }
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    // 120Hz fast-path: reuse off-main-thread precomputed day groups when unfiltered!
+    // 120Hz fast-path: reuse off-main-thread precomputed day groups when unfiltered AND no single-day calendar filter!
     val dayGroups: List<PrecomputedDayGroup> = remember(
         isDefaultUnfiltered,
+        activeDayKey,
         state.precomputedDayGroups,
         filteredTransactions,
         filterCriteria.sortOrder
     ) {
-        if (isDefaultUnfiltered) {
+        if (isDefaultUnfiltered && activeDayKey == null) {
             state.precomputedDayGroups
         } else if (filterCriteria.sortOrder == LedgerSortOrder.TIME_DESC || filterCriteria.sortOrder == LedgerSortOrder.TIME_ASC) {
             filteredTransactions.groupBy { tx -> dayFormat.format(Date(tx.timestamp)) }
@@ -274,12 +283,17 @@ fun LedgerScreen(
                         eyebrow = "LUMALEDGER · ${state.activeCycle.shortRangeLabel}",
                         title = "账本明细",
                         trailing = {
+                            val strokeInteraction = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
                                     .testTag("ledger_stroke_pad_button")
-                                    .size(40.dp)
+                                    .lumaTactilePress(strokeInteraction, pressedScale = 0.93f)
+                                    .size(42.dp)
                                     .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
-                                    .clickable { onOpenStrokePad() },
+                                    .clickable(interactionSource = strokeInteraction, indication = null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenStrokePad()
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -290,12 +304,17 @@ fun LedgerScreen(
                                 )
                             }
 
+                            val privacyInteraction = remember { MutableInteractionSource() }
                             Box(
                                 modifier = Modifier
                                     .testTag("privacy_mask_toggle")
-                                    .size(40.dp)
+                                    .lumaTactilePress(privacyInteraction, pressedScale = 0.93f)
+                                    .size(42.dp)
                                     .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
-                                    .clickable { onTogglePrivacy() },
+                                    .clickable(interactionSource = privacyInteraction, indication = null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onTogglePrivacy()
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
@@ -392,17 +411,22 @@ fun LedgerScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start)
                     ) {
-                        Box {
+                        Box(modifier = Modifier.weight(1f, fill = false)) {
                             val ledger = state.selectedLedger
                             val ledgerColor = Color(ledger?.accentHex ?: 0xFF9A7B4F)
+                            val ledgerInteraction = remember { MutableInteractionSource() }
                             Row(
                                 modifier = Modifier
                                     .testTag("ledger_switcher_button")
+                                    .lumaTactilePress(ledgerInteraction, pressedScale = 0.96f)
                                     .lumaLiquidGlass(shape = RoundedCornerShape(18.dp), elevation = 3.dp)
-                                    .clickable { ledgerMenuOpen = true }
-                                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                                    .clickable(interactionSource = ledgerInteraction, indication = null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        ledgerMenuOpen = true
+                                    }
+                                    .padding(horizontal = 13.dp, vertical = 9.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
@@ -417,7 +441,9 @@ fun LedgerScreen(
                                     style = MaterialTheme.typography.labelLarge,
                                     color = luma.textPrimary,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -427,6 +453,7 @@ fun LedgerScreen(
                                 )
                             }
                         }
+                        Spacer(Modifier.weight(1f))
 
                         Row(
                             modifier = Modifier
@@ -478,39 +505,44 @@ fun LedgerScreen(
                     }
 
                     // Active single-day filter banner with 1-tap reset back to full month
-                    if (state.selectedDayFilterMillis != null) {
-                        val dayTitle = remember(state.selectedDayFilterMillis) {
-                            SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA).format(Date(state.selectedDayFilterMillis))
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .lumaLiquidGlass(shape = RoundedCornerShape(14.dp), elevation = 2.dp)
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "已筛选：$dayTitle · 共 ${filteredTransactions.size} 笔",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = luma.textPrimary,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "查看整月 ×",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = luma.champagne,
-                                fontWeight = FontWeight.SemiBold,
+                    AnimatedVisibility(
+                        visible = state.selectedDayFilterMillis != null,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        state.selectedDayFilterMillis?.let { filterMillis ->
+                            val dayTitle = remember(filterMillis) {
+                                SimpleDateFormat("yyyy年M月d日 EEEE", Locale.CHINA).format(Date(filterMillis))
+                            }
+                            Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onClearSelectedCalendarDay() }
-                                    .padding(horizontal = 6.dp, vertical = 3.dp)
-                                    .testTag("clear_day_filter_btn")
-                            )
+                                    .fillMaxWidth()
+                                    .lumaLiquidGlass(shape = RoundedCornerShape(14.dp), elevation = 2.dp)
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "已筛选：$dayTitle · 共 ${filteredTransactions.size} 笔",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = luma.textPrimary,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "查看整月 ×",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = luma.champagne,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onClearSelectedCalendarDay() }
+                                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                                        .testTag("clear_day_filter_btn")
+                                )
+                            }
                         }
                     }
                 }
@@ -698,15 +730,12 @@ fun LedgerScreen(
                                     color = Color.White.copy(alpha = 0.74f)
                                 )
                             }
-                            Spacer(Modifier.height(6.dp))
-                            LinearProgressIndicator(
-                                progress = { ratio.coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(6.dp)
-                                    .clip(RoundedCornerShape(4.dp)),
+                            Spacer(Modifier.height(7.dp))
+                            LumaAnimatedProgressBar(
+                                progress = ratio.coerceIn(0f, 1f),
                                 color = statusColor,
-                                trackColor = Color.White.copy(alpha = 0.22f)
+                                trackColor = Color.White.copy(alpha = 0.20f),
+                                height = 6.dp
                             )
                         }
                     }
@@ -721,16 +750,18 @@ fun LedgerScreen(
                 ) {
                     items(state.quickTemplates, key = { "qt_${it.id}" }) { tpl ->
                         val cat = FinanceCatalog.findCategory(tpl.categoryId)
+                        val tplInteraction = remember(tpl.id) { MutableInteractionSource() }
                         Row(
                             modifier = Modifier
                                 .testTag("quick_template_chip_${tpl.id}")
+                                .lumaTactilePress(tplInteraction, pressedScale = 0.95f)
                                 .lumaLiquidGlass(
                                     shape = RoundedCornerShape(16.dp),
                                     elevation = 2.dp,
                                     tintAlpha = if (luma.isDark) 0.68f else 0.84f,
                                     borderWidth = 0.7.dp
                                 )
-                                .clickable {
+                                .clickable(interactionSource = tplInteraction, indication = null) {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onExecuteQuickTemplate(tpl)
                                 }
@@ -1393,24 +1424,23 @@ private fun PendingAutoRecordBanner(
         Spacer(Modifier.height(10.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onDismiss) {
-                Text("忽略", color = luma.textSecondary)
-            }
-            Spacer(Modifier.width(6.dp))
-            Button(
+            LumaFrostedButton(
+                text = "忽略",
+                horizontalPadding = 12.dp,
+                onClick = onDismiss,
+                modifier = Modifier.weight(0.85f)
+            )
+            LumaPrimaryButton(
+                text = "一键入账",
+                icon = Icons.Rounded.Check,
                 onClick = onConfirm,
-                shape = RoundedCornerShape(14.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = luma.sapphire),
-                modifier = Modifier.testTag("confirm_auto_record_${record.id}")
-            ) {
-                Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("一键入账")
-            }
+                modifier = Modifier
+                    .weight(1.35f)
+                    .testTag("confirm_auto_record_${record.id}")
+            )
         }
     }
 }

@@ -12,6 +12,15 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -87,6 +96,7 @@ import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : FragmentActivity() {
@@ -247,7 +257,19 @@ class MainActivity : FragmentActivity() {
                                     modifier = Modifier.fillMaxSize()
                                 ) { pageIdx ->
                                     val tab = MainTab.entries[pageIdx]
-                                    Box(modifier = Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer {
+                                                val pageOffset = abs(
+                                                    (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                                                ).coerceIn(0f, 1f)
+                                                val scale = 1f - 0.028f * pageOffset
+                                                scaleX = scale
+                                                scaleY = scale
+                                                alpha = 1f - 0.14f * pageOffset
+                                            }
+                                    ) {
                                         when (tab) {
                                             MainTab.LEDGER -> LedgerScreen(
                                                 state = dashboard,
@@ -344,7 +366,21 @@ class MainActivity : FragmentActivity() {
                                 }
 
                                 // Monochrome sculpted Quick-Add capsule above the 5-tab dock on Ledger screen (hidden during batch mode)
-                                if (activeTab == MainTab.LEDGER && !ledgerBatchMode) {
+                                AnimatedVisibility(
+                                    visible = activeTab == MainTab.LEDGER && !ledgerBatchMode,
+                                    enter = fadeIn() + scaleIn(
+                                        initialScale = 0.88f,
+                                        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+                                    ) + slideInVertically(
+                                        initialOffsetY = { it / 2 },
+                                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                                    ),
+                                    exit = fadeOut() + scaleOut(targetScale = 0.90f) + slideOutVertically(targetOffsetY = { it / 2 }),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .navigationBarsPadding()
+                                        .padding(bottom = 90.dp)
+                                ) {
                                     LumaQuickAddOrb(
                                         onClick = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) },
                                         onLongClick = {
@@ -354,11 +390,7 @@ class MainActivity : FragmentActivity() {
                                             } else {
                                                 viewModel.openQuickEntry(QuickEntryTab.AI_BATCH)
                                             }
-                                        },
-                                        modifier = Modifier
-                                            .align(Alignment.BottomCenter)
-                                            .navigationBarsPadding()
-                                            .padding(bottom = 90.dp)
+                                        }
                                     )
                                 }
 

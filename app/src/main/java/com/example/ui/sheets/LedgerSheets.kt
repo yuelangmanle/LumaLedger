@@ -78,6 +78,7 @@ import com.example.ui.components.LumaTextField
 import com.example.ui.components.formatMoney
 import com.example.ui.components.lumaFrostedGlass
 import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneySmallStyle
 import com.example.viewmodel.FinanceDashboardState
@@ -216,23 +217,21 @@ fun MultiFilterBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedTextField(
+                    LumaTextField(
                         value = minAmtStr,
                         onValueChange = { minAmtStr = it },
-                        label = { Text("最低金额") },
+                        label = "最低金额",
+                        placeholder = "0",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     )
                     Text("至", style = MaterialTheme.typography.labelMedium, color = luma.textTertiary)
-                    OutlinedTextField(
+                    LumaTextField(
                         value = maxAmtStr,
                         onValueChange = { maxAmtStr = it },
-                        label = { Text("最高金额") },
+                        label = "最高金额",
+                        placeholder = "不限",
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -303,6 +302,7 @@ private fun FilterSelectablePill(
     val luma = LocalLumaColors.current
     Box(
         modifier = Modifier
+            .lumaTactilePress(onClick = onClick)
             .then(
                 if (selected) {
                     Modifier
@@ -317,7 +317,6 @@ private fun FilterSelectablePill(
                     )
                 }
             )
-            .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp)
     ) {
         Text(
@@ -450,9 +449,9 @@ private fun BatchMiniButton(
     Column(
         modifier = modifier
             .heightIn(min = 48.dp)
+            .lumaTactilePress(enabled = enabled, onClick = onClick)
             .clip(RoundedCornerShape(14.dp))
             .background(if (enabled) tint.copy(alpha = 0.11f) else luma.subtleFill)
-            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -755,16 +754,34 @@ fun CategoryOrTagDrillDownSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(12.dp)
                             .clip(CircleShape)
                             .background(accentColor)
                     )
-                    Column {
-                        Text(title, style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
-                        Text(subtitle, style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = luma.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 LumaFrostedCloseButton(onClick = onDismiss)
@@ -904,9 +921,25 @@ fun QuickTemplateManagerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("常用消费速记模板", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
-                    Text("同步全部自定义分类、账户与标签 · 点一下即刻入账", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                ) {
+                    Text(
+                        text = "常用消费速记模板",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = luma.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "同步全部自定义分类、账户与标签 · 点一下即刻入账",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = luma.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 LumaFrostedCloseButton(onClick = onDismiss)
             }
@@ -920,7 +953,11 @@ fun QuickTemplateManagerSheet(
                 var selectedTags by remember { mutableStateOf(emptySet<String>()) }
                 var customTagInput by remember { mutableStateOf("") }
 
-                val availableCategories = remember(txType) {
+                val availableCategories = remember(
+                    txType,
+                    FinanceCatalog.expenseCategories.size,
+                    FinanceCatalog.incomeCategories.size
+                ) {
                     if (txType == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
                 }
                 val mergedTagChoices = remember(knownTags) {

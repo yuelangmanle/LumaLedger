@@ -54,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AccountEntity
 import com.example.data.BudgetEntity
@@ -61,7 +62,9 @@ import com.example.data.FinanceCatalog
 import com.example.data.RecurringRuleEntity
 import com.example.data.SavingsChallengeEntity
 import com.example.data.SavingsGoalEntity
+import com.example.ui.components.LumaAnimatedProgressBar
 import com.example.ui.components.LumaAuroraHeroCard
+import com.example.ui.components.LumaCompactGlassActionPill
 import com.example.ui.components.LumaConfirmDialog
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
@@ -147,16 +150,19 @@ fun SavingsAssetsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("可视化心愿储蓄罐", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
-                        OutlinedButton(
-                            onClick = { showAddGoalDialog = true },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("新建心愿")
-                        }
+                        Text(
+                            text = "可视化心愿储蓄罐",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = luma.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        LumaCompactGlassActionPill(
+                            text = "新建心愿",
+                            icon = Icons.Rounded.Add,
+                            onClick = { showAddGoalDialog = true }
+                        )
                     }
                 }
 
@@ -300,20 +306,20 @@ fun SavingsAssetsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("${state.activeCycle.displayTitle} 预算红绿灯", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
-                        Button(
-                            onClick = { showBudgetDialog = true },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = luma.fabContainer,
-                                contentColor = luma.fabContent
-                            )
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("设置预算")
-                        }
+                        Text(
+                            text = "${state.activeCycle.displayTitle} 预算红绿灯",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = luma.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        LumaCompactGlassActionPill(
+                            text = "设置预算",
+                            icon = Icons.Rounded.Add,
+                            filled = true,
+                            onClick = { showBudgetDialog = true }
+                        )
                     }
                 }
 
@@ -381,14 +387,11 @@ fun SavingsAssetsScreen(
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
-                            LinearProgressIndicator(
-                                progress = { ratio.coerceIn(0f, 1f) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(RoundedCornerShape(4.dp)),
+                            LumaAnimatedProgressBar(
+                                progress = ratio.coerceIn(0f, 1f),
                                 color = lightColor,
-                                trackColor = luma.hairline
+                                trackColor = luma.hairline,
+                                height = 7.dp
                             )
                         }
                     }
@@ -402,16 +405,19 @@ fun SavingsAssetsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("周期固定账单与订阅", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
-                        OutlinedButton(
-                            onClick = { showRecurringDialog = true },
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Icon(LumaIcons.Repeat, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("添加周期")
-                        }
+                        Text(
+                            text = "周期固定账单与订阅",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = luma.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        LumaCompactGlassActionPill(
+                            text = "添加周期",
+                            icon = LumaIcons.Repeat,
+                            onClick = { showRecurringDialog = true }
+                        )
                     }
                 }
 
@@ -430,26 +436,49 @@ fun SavingsAssetsScreen(
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(rule.title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                    Text(
+                                        text = rule.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = luma.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                     Text(
                                         text = "每月 ${rule.dayOfMonth} 日 · ${cat.name} · ${if (rule.autoLog) "自动入账" else "手动触发"}",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = luma.textSecondary
+                                        color = luma.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Text(
                                     text = "${if (rule.type == "INCOME") "+" else "-"}${formatMoney(rule.amount, state.prefs.privacyMask)}",
                                     style = LumaMoneySmallStyle,
-                                    color = if (rule.type == "INCOME") luma.incomeGreen else luma.textPrimary
+                                    color = if (rule.type == "INCOME") luma.incomeGreen else luma.textPrimary,
+                                    maxLines = 1
                                 )
-                                IconButton(onClick = { onTriggerRecurringNow(rule) }) {
-                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "立即入账", tint = luma.sapphire)
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(luma.sapphire.copy(alpha = 0.13f))
+                                        .clickable { onTriggerRecurringNow(rule) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = "立即入账", tint = luma.sapphire, modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onDeleteRecurring(rule) }) {
-                                    Icon(LumaIcons.DeleteOutline, contentDescription = "删除", tint = luma.textTertiary)
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(luma.subtleFill)
+                                        .clickable { onDeleteRecurring(rule) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(LumaIcons.DeleteOutline, contentDescription = "删除", tint = luma.textTertiary, modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
@@ -480,20 +509,32 @@ fun SavingsAssetsScreen(
                                     .weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(Color.White.copy(alpha = 0.16f))
-                                    .padding(10.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Text("总资产", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
-                                Text(formatMoney(state.totalAssets, state.prefs.privacyMask), style = LumaMoneySmallStyle, color = Color.White)
+                                Spacer(Modifier.height(2.dp))
+                                RollingMoneyText(
+                                    amount = state.totalAssets,
+                                    privacyMask = state.prefs.privacyMask,
+                                    style = LumaMoneySmallStyle,
+                                    color = Color.White
+                                )
                             }
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(Color.White.copy(alpha = 0.16f))
-                                    .padding(10.dp)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Text("信用负债", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
-                                Text(formatMoney(state.totalLiabilities, state.prefs.privacyMask), style = LumaMoneySmallStyle, color = Color.White)
+                                Spacer(Modifier.height(2.dp))
+                                RollingMoneyText(
+                                    amount = state.totalLiabilities,
+                                    privacyMask = state.prefs.privacyMask,
+                                    style = LumaMoneySmallStyle,
+                                    color = Color.White
+                                )
                             }
                         }
                     }
@@ -573,11 +614,15 @@ fun SavingsAssetsScreen(
                                 }
                             }
                             Spacer(Modifier.width(8.dp))
-                            Column(horizontalAlignment = Alignment.End) {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Text(
                                     text = formatMoney(acc.balance, state.prefs.privacyMask),
                                     style = LumaMoneySmallStyle,
-                                    color = if (acc.isLiability && acc.balance > 0) luma.expenseCoral else luma.textPrimary
+                                    color = if (acc.isLiability && acc.balance > 0) luma.expenseCoral else luma.textPrimary,
+                                    maxLines = 1
                                 )
                                 Icon(
                                     LumaIcons.Edit,

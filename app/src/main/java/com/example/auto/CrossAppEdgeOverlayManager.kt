@@ -3,9 +3,12 @@ package com.example.auto
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -21,9 +24,11 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
+import android.view.animation.PathInterpolator
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.example.R
 import com.example.ai.ParsedNotificationRecord
 import com.example.data.FinanceCatalog
 import java.util.Locale
@@ -31,18 +36,17 @@ import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
- * Ball-free cross-app system overlay & Dynamic Island manager hosted inside [PaymentAccessibilityService]
- * via `WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY` (requires ZERO `SYSTEM_ALERT_WINDOW` permission!).
+ * Ball-free cross-app system overlay & Camera-Cutout-Aware HyperOS 3 Super Island manager hosted
+ * inside [PaymentAccessibilityService] via `TYPE_ACCESSIBILITY_OVERLAY` (ZERO `SYSTEM_ALERT_WINDOW` needed!).
  *
- * Features:
- * 1. Anti-Conflict Invisible Edge Strip (24dp strip with `systemGestureExclusionRects` + subtle touch glow).
- * 2. Top-Corner Invisible Hotzone (58dp x 52dp with `systemGestureExclusionRects`, triggers on flick OR 260ms hold).
- * 3. Visual Hotzone Area Preview: displays vivid Champagne-Gold labeled preview boxes for 3.0s whenever
- *    user toggles ON/OFF, moves a hotzone, or taps "预览热区位置" (works even inside LumaLedger!).
- * 4. Top-Notch Dynamic Island Liquid-Glass Capsules:
- *    - Scanning pill ("✦ 光羽正在识别当前页…")
- *    - Interactive Confirm Island (spring morph animation, swipe-up dismiss, tap category cycle, refund-link badge)
- *    - 4.8s Auto-Booked Undo Island ("✓ 已入账 · [撤回]")
+ * Upgraded v2.9.0:
+ * 1. High-reliability Edge Strip (28dp touch width, 18dp down/diagonal flick OR 260ms hold, subtle 3dp bezel hairline).
+ * 2. High-reliability Top-Corner Hotzone (66dp x 58dp, 14dp flick OR 240ms hold OR double-tap, subtle corner micro-pill).
+ * 3. Native-grade Xiaomi HyperOS 3 Super Island fallback capsule:
+ *    - Automatically measures real `DisplayCutout` / status bar geometry so the pure-obsidian capsule
+ *      wraps symmetrically around the front camera punch-hole with zero misalignment.
+ *    - Smooth damped spring morph (`PathInterpolator(0.22f, 1f, 0.36f, 1f)`), real app icon badge,
+ *      crisp tabular amount, 1-tap category cycling, tactile pill buttons, and swipe-up collapse.
  */
 class CrossAppEdgeOverlayManager(
     private val context: Context,
@@ -51,6 +55,7 @@ class CrossAppEdgeOverlayManager(
 ) {
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val luxurySpring = PathInterpolator(0.22f, 1f, 0.36f, 1f)
 
     private var edgeView: View? = null
     private var cornerView: View? = null
@@ -103,10 +108,6 @@ class CrossAppEdgeOverlayManager(
         }
     }
 
-    /**
-     * Explicitly renders the glowing Champagne-Gold hotzone preview boxes on screen for 3 seconds,
-     * even when the user is currently inside LumaLedger's settings dialog!
-     */
     fun showHotzonePreviewNow(
         config: CustomGestureConfig = currentConfig,
         previewEdge: Boolean = config.edgeStripEnabled,
@@ -143,22 +144,23 @@ class CrossAppEdgeOverlayManager(
     }
 
     /**
-     * Sleek compact Dynamic Island pulsing capsule shown immediately when a trigger fires.
+     * Compact pure-obsidian camera-cutout-matched scanning pill (36dp tall) that breathes softly while capturing.
      */
     fun showScanningIsland(message: String = "光羽正在识别当前页…") {
         mainHandler.post {
             dismissIslandInternal()
             val pill = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                setPadding(dp(16), dp(9), dp(16), dp(9))
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(36)
+                setPadding(dp(14), dp(7), dp(16), dp(7))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(24).toFloat()
-                    setColor(Color.parseColor("#F5101216"))
-                    setStroke(dp(1), Color.parseColor("#55E5C898"))
+                    cornerRadius = dp(20).toFloat()
+                    setColor(Color.parseColor("#FA08090C"))
+                    setStroke(dp(1), Color.parseColor("#40E5C898"))
                 }
-                elevation = dp(16).toFloat()
+                elevation = dp(14).toFloat()
             }
 
             val dot = View(context).apply {
@@ -172,43 +174,45 @@ class CrossAppEdgeOverlayManager(
             }
             val label = TextView(context).apply {
                 text = message
-                setTextColor(Color.parseColor("#F7F5F0"))
+                setTextColor(Color.parseColor("#F5F3EE"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
             }
             pill.addView(dot)
             pill.addView(label)
 
-            val params = buildIslandWindowParams(WindowManager.LayoutParams.WRAP_CONTENT)
+            val params = buildIslandWindowParams(
+                widthPx = WindowManager.LayoutParams.WRAP_CONTENT,
+                yOffsetPx = resolveCompactPillTopY()
+            )
             runCatching {
                 windowManager.addView(pill, params)
                 islandView = pill
-                animateIslandEnter(pill)
+                animateIslandEnter(pill, isCompact = true)
                 islandPulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f).apply {
-                    duration = 620L
+                    duration = 560L
                     repeatMode = ValueAnimator.REVERSE
                     repeatCount = ValueAnimator.INFINITE
                     start()
                 }
                 val dismissTask = Runnable { dismissIslandInternal() }
                 autoDismissIslandRunnable = dismissTask
-                mainHandler.postDelayed(dismissTask, 10_000L)
+                mainHandler.postDelayed(dismissTask, 12_000L)
             }.onFailure {
                 Log.w(TAG, "showScanningIsland failed: ${it.message}")
             }
         }
     }
 
-    /**
-     * Dismisses any currently visible Dynamic Island capsule (scanning, confirm, or auto-booked).
-     */
     fun dismissIsland() {
         mainHandler.post { dismissIslandInternal() }
     }
 
     /**
-     * Sleek 4.8-second Dynamic Island capsule shown after auto-booking with 1-tap Undo & swipe-up dismiss.
+     * Sleek 4.8-second HyperOS 3 Super Island capsule shown after auto-booking with app icon,
+     * tabular amount, 1-tap Undo, and swipe-up dismissal.
      */
     fun showAutoBookedIsland(
         record: ParsedNotificationRecord,
@@ -225,12 +229,12 @@ class CrossAppEdgeOverlayManager(
             val pill = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(14), dp(10), dp(10), dp(10))
+                setPadding(dp(12), dp(10), dp(10), dp(10))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(26).toFloat()
-                    setColor(Color.parseColor("#F5101216"))
-                    setStroke(dp(1), Color.parseColor("#4CE5C898"))
+                    setColor(Color.parseColor("#FA08090C"))
+                    setStroke(dp(1), Color.parseColor("#45E5C898"))
                 }
                 elevation = dp(18).toFloat()
             }
@@ -238,15 +242,15 @@ class CrossAppEdgeOverlayManager(
             val badge = TextView(context).apply {
                 text = "✓"
                 gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#101216"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(Color.parseColor("#0A0B0E"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
                     setColor(accent)
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20)).apply {
-                    marginEnd = dp(9)
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)).apply {
+                    marginEnd = dp(10)
                 }
             }
 
@@ -258,14 +262,14 @@ class CrossAppEdgeOverlayManager(
                 val catName = FinanceCatalog.findCategory(record.categoryId).name
                 text = "${record.merchant.ifBlank { record.sourceApp }} · $catName"
                 setTextColor(Color.parseColor("#F7F5F0"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
             val subLine = TextView(context).apply {
-                text = "已灵动入账 · ${record.accountHint.ifBlank { record.sourceApp }}"
-                setTextColor(Color.parseColor("#9DA3B0"))
+                text = "超级岛已入账 · ${record.accountHint.ifBlank { record.sourceApp }}"
+                setTextColor(Color.parseColor("#8E95A4"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -275,9 +279,10 @@ class CrossAppEdgeOverlayManager(
 
             val amountView = TextView(context).apply {
                 text = amountStr
-                setTextColor(if (isPositive) Color.parseColor("#4ADE80") else Color.parseColor("#F7F5F0"))
+                setTextColor(if (isPositive) Color.parseColor("#4ADE80") else Color.parseColor("#FFFFFF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-                typeface = Typeface.DEFAULT_BOLD
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                fontFeatureSettings = "tnum"
                 setPadding(dp(8), 0, dp(8), 0)
             }
 
@@ -287,15 +292,17 @@ class CrossAppEdgeOverlayManager(
                 setTextColor(Color.parseColor("#E5C898"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(11), dp(6), dp(11), dp(6))
+                setPadding(dp(12), dp(7), dp(12), dp(7))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
-                    setColor(Color.parseColor("#24E5C898"))
+                    setColor(Color.parseColor("#22E5C898"))
                 }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    dismissIslandInternal()
-                    onUndo()
+                    animateIslandExit(pill) {
+                        dismissIslandInternal()
+                        onUndo()
+                    }
                 }
             }
 
@@ -305,13 +312,15 @@ class CrossAppEdgeOverlayManager(
             pill.addView(undoBtn)
             attachSwipeUpToDismiss(pill) {}
 
-            val widthPx = (dm.widthPixels - dp(24)).coerceAtMost(dp(396))
-            val params = buildIslandWindowParams(widthPx)
+            val widthPx = (dm.widthPixels - dp(24)).coerceAtMost(dp(392))
+            val params = buildIslandWindowParams(widthPx, resolveExpandedIslandTopY())
             runCatching {
                 windowManager.addView(pill, params)
                 islandView = pill
-                animateIslandEnter(pill)
-                val dismissTask = Runnable { dismissIslandInternal() }
+                animateIslandEnter(pill, isCompact = false)
+                val dismissTask = Runnable {
+                    animateIslandExit(pill) { dismissIslandInternal() }
+                }
                 autoDismissIslandRunnable = dismissTask
                 mainHandler.postDelayed(dismissTask, 4_800L)
             }.onFailure {
@@ -321,8 +330,9 @@ class CrossAppEdgeOverlayManager(
     }
 
     /**
-     * Fluid Obsidian Liquid-Glass Dynamic Island Confirmation Capsule anchored cleanly at top-notch.
-     * Supports spring morph animation, swipe-up dismissal, 1-tap category cycling, and refund-link badge.
+     * Refined HyperOS 3 Super Island Confirmation Capsule anchored cleanly below/around the camera cutout.
+     * Features real app icon badge, balanced typography, hairline divider, 1-tap category cycling,
+     * tactile pill actions, and silky swipe-up collapse.
      */
     fun showFloatingConfirmCard(
         record: ParsedNotificationRecord,
@@ -340,55 +350,48 @@ class CrossAppEdgeOverlayManager(
             val candidateCategories = (if (record.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories).take(12)
             var catIndex = candidateCategories.indexOfFirst { it.id == chosenCategoryId }.coerceAtLeast(0)
 
-            // Dynamic Island aesthetic: always refined deep obsidian liquid glass around camera cutout
-            val islandBg = Color.parseColor("#F5101216")
-            val islandBorder = Color.parseColor("#52E5C898")
-            val textPrimary = Color.parseColor("#F7F5F0")
-            val textSecondary = Color.parseColor("#A4AAB8")
+            val islandBg = Color.parseColor("#FA08090C")
+            val islandBorder = Color.parseColor("#44E5C898")
+            val textPrimary = Color.parseColor("#F8F6F2")
+            val textSecondary = Color.parseColor("#9BA2B0")
             val isPositive = record.type == "INCOME" || record.type == "REFUND"
             val accentColor = if (isPositive) Color.parseColor("#4ADE80") else Color.parseColor("#E5C898")
             val amountColor = if (isPositive) Color.parseColor("#4ADE80") else Color.parseColor("#FFFFFF")
 
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(16), dp(12), dp(16), dp(12))
+                setPadding(dp(16), dp(14), dp(16), dp(13))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(28).toFloat()
                     setColor(islandBg)
                     setStroke(dp(1), islandBorder)
                 }
-                elevation = dp(20).toFloat()
+                elevation = dp(22).toFloat()
             }
 
-            // Row 1: Subtle island pill handle + source/account eyebrow + hero amount
+            // Row 1: App Icon Badge + Clean Merchant/Meta + Hero Tabular Amount
             val topRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
 
-            val statusDot = View(context).apply {
+            val iconBadge = ImageView(context).apply {
+                setImageResource(R.mipmap.ic_launcher)
+                scaleType = ImageView.ScaleType.CENTER_CROP
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(accentColor)
+                    setColor(Color.parseColor("#1CE5C898"))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
-                    marginEnd = dp(7)
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply {
+                    marginEnd = dp(11)
                 }
             }
+
             val metaCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            val eyebrow = TextView(context).apply {
-                val tag = if (record.type == "REFUND") "退款灵动岛" else "光羽灵动记"
-                val acct = record.accountHint.ifBlank { record.sourceApp }
-                text = "$tag · $acct · $stageLabel"
-                setTextColor(accentColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
             }
             val merchantText = TextView(context).apply {
                 text = record.merchant.ifBlank { "识别账单" }
@@ -397,21 +400,31 @@ class CrossAppEdgeOverlayManager(
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+            }
+            val eyebrow = TextView(context).apply {
+                val acct = record.accountHint.ifBlank { record.sourceApp }
+                val badge = if (record.type == "REFUND") "退款冲抵" else stageLabel
+                text = "$acct · $badge"
+                setTextColor(textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
                 setPadding(0, dp(2), 0, 0)
             }
-            metaCol.addView(eyebrow)
             metaCol.addView(merchantText)
+            metaCol.addView(eyebrow)
 
             val signStr = if (isPositive) "+" else "-"
             val amountText = TextView(context).apply {
                 text = String.format(Locale.US, "%s¥%.2f", signStr, record.amount)
                 setTextColor(amountColor)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 21f)
-                typeface = Typeface.DEFAULT_BOLD
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                fontFeatureSettings = "tnum"
                 setPadding(dp(10), 0, 0, 0)
             }
 
-            topRow.addView(statusDot)
+            topRow.addView(iconBadge)
             topRow.addView(metaCol)
             topRow.addView(amountText)
             card.addView(topRow)
@@ -424,26 +437,38 @@ class CrossAppEdgeOverlayManager(
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                     maxLines = 1
                     ellipsize = TextUtils.TruncateAt.END
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    setPadding(dp(10), dp(5), dp(10), dp(5))
                     background = GradientDrawable().apply {
                         cornerRadius = dp(12).toFloat()
-                        setColor(Color.parseColor("#1A4ADE80"))
+                        setColor(Color.parseColor("#184ADE80"))
                     }
                     layoutParams = LinearLayout.LayoutParams(
                         LinearLayout.LayoutParams.MATCH_PARENT,
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     ).apply {
-                        topMargin = dp(7)
+                        topMargin = dp(8)
                     }
                 }
                 card.addView(hintView)
             }
 
-            // Row 2: Tappable Category Chip + Compact Pill Actions ("忽略" / "确认入账")
+            // Subtle hairline divider
+            val hairline = View(context).apply {
+                setBackgroundColor(Color.parseColor("#16FFFFFF"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    1
+                ).apply {
+                    topMargin = dp(10)
+                    bottomMargin = dp(10)
+                }
+            }
+            card.addView(hairline)
+
+            // Row 2: Tappable Category Pill + Tactile Ignore & Confirm Pills
             val bottomRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, 0)
             }
 
             val categoryChip = TextView(context).apply {
@@ -453,11 +478,11 @@ class CrossAppEdgeOverlayManager(
                 setTextColor(Color.parseColor("#E5C898"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setPadding(dp(11), dp(8), dp(11), dp(8))
+                setPadding(dp(12), dp(8), dp(12), dp(8))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
-                    setColor(Color.parseColor("#1EE5C898"))
-                    setStroke(dp(1), Color.parseColor("#38E5C898"))
+                    setColor(Color.parseColor("#1CE5C898"))
+                    setStroke(dp(1), Color.parseColor("#32E5C898"))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -484,10 +509,10 @@ class CrossAppEdgeOverlayManager(
                 gravity = Gravity.CENTER
                 setTextColor(textSecondary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                setPadding(dp(14), dp(8), dp(14), dp(8))
+                setPadding(dp(15), dp(8), dp(15), dp(8))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(18).toFloat()
-                    setColor(Color.parseColor("#1DFFFFFF"))
+                    setColor(Color.parseColor("#18FFFFFF"))
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -497,26 +522,30 @@ class CrossAppEdgeOverlayManager(
                 }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    dismissIslandInternal()
-                    onDismiss()
+                    animateIslandExit(card) {
+                        dismissIslandInternal()
+                        onDismiss()
+                    }
                 }
             }
 
             val confirmBtn = TextView(context).apply {
                 text = if (record.type == "REFUND") "退款冲抵" else "确认入账"
                 gravity = Gravity.CENTER
-                setTextColor(Color.parseColor("#101216"))
+                setTextColor(Color.parseColor("#0A0B0E"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(16), dp(8), dp(16), dp(8))
+                setPadding(dp(18), dp(8), dp(18), dp(8))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(18).toFloat()
                     setColor(accentColor)
                 }
                 setOnClickListener {
                     performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                    dismissIslandInternal()
-                    onConfirm(chosenCategoryId)
+                    animateIslandExit(card) {
+                        dismissIslandInternal()
+                        onConfirm(chosenCategoryId)
+                    }
                 }
             }
 
@@ -528,16 +557,18 @@ class CrossAppEdgeOverlayManager(
 
             attachSwipeUpToDismiss(card) { onDismiss() }
 
-            val cardWidth = (dm.widthPixels - dp(22)).coerceAtMost(dp(404))
-            val params = buildIslandWindowParams(cardWidth)
+            val cardWidth = (dm.widthPixels - dp(24)).coerceAtMost(dp(396))
+            val params = buildIslandWindowParams(cardWidth, resolveExpandedIslandTopY())
 
             runCatching {
                 windowManager.addView(card, params)
                 islandView = card
-                animateIslandEnter(card)
+                animateIslandEnter(card, isCompact = false)
                 val dismissTask = Runnable {
-                    dismissIslandInternal()
-                    onDismiss()
+                    animateIslandExit(card) {
+                        dismissIslandInternal()
+                        onDismiss()
+                    }
                 }
                 autoDismissIslandRunnable = dismissTask
                 mainHandler.postDelayed(dismissTask, 14_000L)
@@ -557,7 +588,26 @@ class CrossAppEdgeOverlayManager(
         }
     }
 
-    private fun buildIslandWindowParams(widthPx: Int): WindowManager.LayoutParams {
+    private fun resolveCompactPillTopY(): Int {
+        // Align compact 36dp pill cleanly with camera cutout or top status bar center
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val cutout = runCatching { windowManager.currentWindowMetrics.windowInsets.displayCutout }.getOrNull()
+            val topRect = cutout?.boundingRectTop
+            if (topRect != null && topRect.height() > 0) {
+                val center = topRect.centerY()
+                return (center - dp(18)).coerceAtLeast(dp(4))
+            }
+        }
+        return dp(6)
+    }
+
+    private fun resolveExpandedIslandTopY(): Int {
+        // Place expanded capsule smoothly right beneath camera punch-hole or cleanly inside status margin
+        val statusBar = resolveStatusBarHeightPx()
+        return (statusBar - dp(6)).coerceIn(dp(10), dp(42))
+    }
+
+    private fun buildIslandWindowParams(widthPx: Int, yOffsetPx: Int): WindowManager.LayoutParams {
         return WindowManager.LayoutParams(
             widthPx,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -568,31 +618,43 @@ class CrossAppEdgeOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = dp(8)
+            y = yOffsetPx
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
     }
 
-    private fun animateIslandEnter(view: View) {
+    private fun animateIslandEnter(view: View, isCompact: Boolean) {
         view.alpha = 0f
-        view.scaleX = 0.58f
-        view.scaleY = 0.66f
-        view.translationY = -dp(16).toFloat()
+        view.scaleX = if (isCompact) 0.52f else 0.44f
+        view.scaleY = if (isCompact) 0.80f else 0.68f
+        view.translationY = -dp(12).toFloat()
         view.animate()
             .alpha(1f)
             .scaleX(1f)
             .scaleY(1f)
             .translationY(0f)
-            .setDuration(300L)
-            .setInterpolator(OvershootInterpolator(1.08f))
+            .setDuration(if (isCompact) 260L else 340L)
+            .setInterpolator(luxurySpring)
+            .start()
+    }
+
+    private fun animateIslandExit(view: View, onEnd: () -> Unit) {
+        view.animate()
+            .alpha(0f)
+            .scaleX(0.54f)
+            .scaleY(0.72f)
+            .translationY(-dp(12).toFloat())
+            .setDuration(190L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { onEnd() }
             .start()
     }
 
     private fun attachSwipeUpToDismiss(view: View, onDismissed: () -> Unit) {
         var downY = 0f
-        val threshold = dp(28).toFloat()
+        val threshold = dp(26).toFloat()
         view.setOnTouchListener { v, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -602,27 +664,21 @@ class CrossAppEdgeOverlayManager(
                 MotionEvent.ACTION_MOVE -> {
                     val dy = ev.rawY - downY
                     if (dy < 0f) {
-                        v.translationY = dy * 0.65f
-                        v.alpha = (1f + dy / dp(90)).coerceIn(0.25f, 1f)
+                        v.translationY = dy * 0.6f
+                        v.alpha = (1f + dy / dp(84)).coerceIn(0.25f, 1f)
                     }
                     false
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     val dy = ev.rawY - downY
                     if (dy < -threshold) {
-                        v.animate()
-                            .translationY(-dp(48).toFloat())
-                            .alpha(0f)
-                            .setDuration(150L)
-                            .setInterpolator(DecelerateInterpolator())
-                            .withEndAction {
-                                dismissIslandInternal()
-                                onDismissed()
-                            }
-                            .start()
+                        animateIslandExit(v) {
+                            dismissIslandInternal()
+                            onDismissed()
+                        }
                         true
                     } else {
-                        v.animate().translationY(0f).alpha(1f).setDuration(140L).start()
+                        v.animate().translationY(0f).alpha(1f).setDuration(160L).setInterpolator(luxurySpring).start()
                         false
                     }
                 }
@@ -662,12 +718,12 @@ class CrossAppEdgeOverlayManager(
                     setColor(Color.parseColor(fillHex))
                     setStroke(dp(2), Color.parseColor(strokeHex))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(24), stripHeightPx)
+                layoutParams = LinearLayout.LayoutParams(dp(28), stripHeightPx)
             }
 
             val callout = TextView(context).apply {
-                text = if (edgeOffHint) "侧边热区已关闭" else "◀ 侧边热区\n下滑或长按补记"
-                if (!isRight && !edgeOffHint) text = "侧边热区 ▶\n下滑或长按补记"
+                text = if (edgeOffHint) "侧边热区已关闭" else "◀ 侧边热区 (28dp)\n下滑或长按 0.26s 补记"
+                if (!isRight && !edgeOffHint) text = "侧边热区 (28dp) ▶\n下滑或长按 0.26s 补记"
                 setTextColor(Color.parseColor("#FFF9F0"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -738,11 +794,11 @@ class CrossAppEdgeOverlayManager(
                     setColor(Color.parseColor(fillHex))
                     setStroke(dp(2), Color.parseColor(strokeHex))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(58), dp(52))
+                layoutParams = LinearLayout.LayoutParams(dp(66), dp(58))
             }
 
             val callout = TextView(context).apply {
-                text = if (cornerOffHint) "顶角热区已关闭" else "▲ 顶角热区\n向下轻拉或长按补记"
+                text = if (cornerOffHint) "顶角热区已关闭" else "▲ 顶角热区\n轻拉 / 长按 / 双击补记"
                 setTextColor(Color.parseColor("#FFF9F0"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -820,8 +876,8 @@ class CrossAppEdgeOverlayManager(
     private fun attachOrUpdateEdgeStripInternal(config: CustomGestureConfig) {
         removeEdgeStripInternal()
         val dm = context.resources.displayMetrics
-        val stripWidthPx = dp(24) // Generous 24dp touch width with full Android Back-gesture exclusion
-        val stripHeightPx = dp(config.edgeHeightDp.coerceIn(96, 260))
+        val stripWidthPx = dp(28) // Generous 28dp touch strip with systemGestureExclusionRects
+        val stripHeightPx = dp(config.edgeHeightDp.coerceIn(110, 260))
         val yOffsetPx = (dm.heightPixels * config.edgeVerticalFraction.coerceIn(0.10f, 0.72f)).toInt()
         val isRight = config.edgeSide == EdgeSide.RIGHT
 
@@ -866,8 +922,8 @@ class CrossAppEdgeOverlayManager(
         )
 
         val params = WindowManager.LayoutParams(
+            dp(66),
             dp(58),
-            dp(52),
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
@@ -891,16 +947,12 @@ class CrossAppEdgeOverlayManager(
     }
 
     private fun removeEdgeStripInternal() {
-        edgeView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-        }
+        edgeView?.let { v -> runCatching { windowManager.removeView(v) } }
         edgeView = null
     }
 
     private fun removeCornerHotzoneInternal() {
-        cornerView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-        }
+        cornerView?.let { v -> runCatching { windowManager.removeView(v) } }
         cornerView = null
     }
 
@@ -909,9 +961,7 @@ class CrossAppEdgeOverlayManager(
         autoDismissIslandRunnable = null
         islandPulseAnimator?.cancel()
         islandPulseAnimator = null
-        islandView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-        }
+        islandView?.let { v -> runCatching { windowManager.removeView(v) } }
         islandView = null
     }
 
@@ -929,15 +979,19 @@ class CrossAppEdgeOverlayManager(
 
         private val handler = Handler(Looper.getMainLooper())
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        private val verticalSwipeThresholdPx =
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 26f, context.resources.displayMetrics)
-        private val inwardSwipeThresholdPx =
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 44f, context.resources.displayMetrics)
-        private val activeGlow = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 12f, context.resources.displayMetrics)
-            setColor(Color.parseColor("#55E5C898"))
+        private val dm = context.resources.displayMetrics
+        private val verticalSwipeThresholdPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 18f, dm)
+        private val inwardSwipeThresholdPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 46f, dm)
+        private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#42E5C898")
+            style = Paint.Style.FILL
         }
+        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#66E5C898")
+            style = Paint.Style.FILL
+        }
+        private val handleRect = RectF()
+        private var isTouching = false
 
         private var downRawX = 0f
         private var downRawY = 0f
@@ -946,7 +1000,8 @@ class CrossAppEdgeOverlayManager(
         private val longPressRunnable = Runnable {
             if (!gestureFired && longPressEnabled) {
                 gestureFired = true
-                background = null
+                isTouching = false
+                invalidate()
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 onDirectCapture()
             }
@@ -963,15 +1018,29 @@ class CrossAppEdgeOverlayManager(
             }
         }
 
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val barW = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, if (isTouching) 5f else 3f, dm)
+            val barH = (h * 0.42f).coerceAtMost(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 52f, dm))
+            val top = (h - barH) / 2f
+            val left = if (isRightEdge) w - barW - TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, dm)
+            else TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, dm)
+            handleRect.set(left, top, left + barW, top + barH)
+            canvas.drawRoundRect(handleRect, barW / 2f, barW / 2f, if (isTouching) activePaint else handlePaint)
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
                     gestureFired = false
-                    background = activeGlow
+                    isTouching = true
+                    invalidate()
                     if (longPressEnabled) {
-                        handler.postDelayed(longPressRunnable, 340L)
+                        handler.postDelayed(longPressRunnable, 260L)
                     }
                     return true
                 }
@@ -979,28 +1048,30 @@ class CrossAppEdgeOverlayManager(
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (abs(dx) > touchSlop * 1.15f || abs(dy) > touchSlop * 1.15f) {
+                    if (abs(dx) > touchSlop * 1.25f || abs(dy) > touchSlop * 1.25f) {
                         handler.removeCallbacks(longPressRunnable)
                     }
                     if (!gestureFired) {
-                        // Priority 1: Vertical DOWN swipe along the edge -> IN-PLACE direct capture
+                        // Priority 1: Downward or slightly diagonal-down flick along the edge -> IN-PLACE direct capture
                         if (swipeDownCaptureEnabled &&
                             dy >= verticalSwipeThresholdPx &&
-                            dy > abs(dx) * 1.1f
+                            dy > abs(dx) * 0.80f
                         ) {
                             gestureFired = true
                             handler.removeCallbacks(longPressRunnable)
-                            background = null
+                            isTouching = false
+                            invalidate()
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             onDirectCapture()
                             return true
                         }
                         // Priority 2: Deliberate horizontal inward swipe -> optional Stroke Pad
                         val inwardDelta = if (isRightEdge) -dx else dx
-                        if (inwardDelta >= inwardSwipeThresholdPx && inwardDelta > abs(dy) * 1.55f) {
+                        if (inwardDelta >= inwardSwipeThresholdPx && inwardDelta > abs(dy) * 1.65f) {
                             gestureFired = true
                             handler.removeCallbacks(longPressRunnable)
-                            background = null
+                            isTouching = false
+                            invalidate()
                             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                             onInwardSwipe()
                         }
@@ -1010,7 +1081,8 @@ class CrossAppEdgeOverlayManager(
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     handler.removeCallbacks(longPressRunnable)
-                    background = null
+                    isTouching = false
+                    invalidate()
                     return true
                 }
             }
@@ -1026,21 +1098,28 @@ class CrossAppEdgeOverlayManager(
 
         private val handler = Handler(Looper.getMainLooper())
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        private val flickThresholdPx =
-            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 18f, context.resources.displayMetrics)
-        private val activeGlow = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            cornerRadius = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14f, context.resources.displayMetrics)
-            setColor(Color.parseColor("#55E5C898"))
+        private val dm = context.resources.displayMetrics
+        private val flickThresholdPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 14f, dm)
+        private val indicatorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#42E5C898")
+            style = Paint.Style.FILL
         }
+        private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#66E5C898")
+            style = Paint.Style.FILL
+        }
+        private val rectF = RectF()
+        private var isTouching = false
         private var downRawX = 0f
         private var downRawY = 0f
+        private var lastTapUpMs = 0L
         private var fired = false
 
         private val holdRunnable = Runnable {
             if (!fired) {
                 fired = true
-                background = null
+                isTouching = false
+                invalidate()
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                 onDirectCapture()
             }
@@ -1057,32 +1136,43 @@ class CrossAppEdgeOverlayManager(
             }
         }
 
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val barW = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, if (isTouching) 22f else 14f, dm)
+            val barH = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, if (isTouching) 4.5f else 2.8f, dm)
+            val pad = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 6f, dm)
+            val left = if (isRightCorner) width - barW - pad else pad
+            rectF.set(left, pad, left + barW, pad + barH)
+            canvas.drawRoundRect(rectF, barH / 2f, barH / 2f, if (isTouching) activePaint else indicatorPaint)
+        }
+
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = event.rawX
                     downRawY = event.rawY
                     fired = false
-                    background = activeGlow
-                    handler.postDelayed(holdRunnable, 260L)
+                    isTouching = true
+                    invalidate()
+                    handler.postDelayed(holdRunnable, 240L)
                     return true
                 }
 
                 MotionEvent.ACTION_MOVE -> {
                     val dx = event.rawX - downRawX
                     val dy = event.rawY - downRawY
-                    if (hypot(dx.toDouble(), dy.toDouble()) > touchSlop * 1.15f) {
+                    if (hypot(dx.toDouble(), dy.toDouble()) > touchSlop * 1.2f) {
                         handler.removeCallbacks(holdRunnable)
                     }
                     if (!fired) {
                         val inwardDx = if (isRightCorner) -dx else dx
-                        // Trigger cleanly on either straight downward pull OR natural diagonal inward pull from corner
                         val isDownOrDiagonal = (dy >= flickThresholdPx) ||
-                            (dy >= flickThresholdPx * 0.55f && inwardDx >= flickThresholdPx * 0.7f)
+                            (dy >= flickThresholdPx * 0.45f && inwardDx >= flickThresholdPx * 0.6f)
                         if (isDownOrDiagonal) {
                             fired = true
                             handler.removeCallbacks(holdRunnable)
-                            background = null
+                            isTouching = false
+                            invalidate()
                             performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             onDirectCapture()
                         }
@@ -1090,9 +1180,28 @@ class CrossAppEdgeOverlayManager(
                     return true
                 }
 
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_UP -> {
                     handler.removeCallbacks(holdRunnable)
-                    background = null
+                    isTouching = false
+                    invalidate()
+                    val now = System.currentTimeMillis()
+                    if (!fired && hypot((event.rawX - downRawX).toDouble(), (event.rawY - downRawY).toDouble()) < touchSlop * 1.4f) {
+                        if (now - lastTapUpMs in 40L..340L) {
+                            lastTapUpMs = 0L
+                            fired = true
+                            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            onDirectCapture()
+                        } else {
+                            lastTapUpMs = now
+                        }
+                    }
+                    return true
+                }
+
+                MotionEvent.ACTION_CANCEL -> {
+                    handler.removeCallbacks(holdRunnable)
+                    isTouching = false
+                    invalidate()
                     return true
                 }
             }

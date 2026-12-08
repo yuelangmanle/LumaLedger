@@ -5,6 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,6 +61,7 @@ import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaTextField
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 
 /**
@@ -153,11 +159,15 @@ fun ApilotBridgeHubCard(
             }
         }
 
-        if (showPackageConfig) {
-            Spacer(Modifier.height(8.dp))
+        AnimatedVisibility(
+            visible = showPackageConfig,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(top = 8.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(luma.subtleFill)
                     .padding(10.dp),
@@ -295,10 +305,10 @@ private fun ApilotActionTile(
     val luma = LocalLumaColors.current
     Column(
         modifier = modifier
+            .lumaTactilePress(onClick = onClick)
             .clip(RoundedCornerShape(14.dp))
             .background(luma.subtleFill)
             .border(0.7.dp, accent.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {

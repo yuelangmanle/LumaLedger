@@ -50,6 +50,20 @@ fun ChangelogDialog(
     val luma = LocalLumaColors.current
     val releases = listOf(
         ReleaseNoteEntry(
+            version = "v2.9.0",
+            buildLabel = "Build 12 · 实体按键真拦截、澎湃 OS 4 超级岛 & Android 16 实况胶囊、三平台大模型调优与全链路精雕版",
+            date = "2026-12",
+            headline = "根治实体音量键无法拦截与仍弹音量条的底层缺陷，重构高灵敏度热区与原地识别精准度；按小米澎湃 OS 4 与 Android 16 官方文档升级三轨超级岛/实况胶囊，全面接入并逐模型调优商汤日日新 / DeepSeek / 智谱 BigModel 三大平台，同步走查并打磨全应用每一个核心与二级使用流程界面与高级微动效",
+            highlights = listOf(
+                "实体音量键底层拦截根治：在无障碍服务配置补齐 android:canRequestFilterKeyEvents=\"true\" 并联动运行时 FLAG_REQUEST_FILTER_KEY_EVENTS，彻底解决音量键触发不了补记且仍触发系统音量调节的问题（从旧版升级后请到系统无障碍关闭再重新开启一次光羽开关）。",
+                "侧边与顶角热区高灵敏度重构：侧边防冲突热区增宽至 28dp（含极淡香槟金边缘定位丝线，轻滑 18dp 或长按 0.26s 即可触发）；顶角热区扩大至 66×58dp，同时支持下滑、长按 0.24s 与快速双击三种触发手势。",
+                "跨应用原地补记名称与金额准确率大升级：大幅扩充 UI 按钮/促销/物流噪声词过滤并智能校准 Stage 1 置信度；遇到电商页面或泛化商户名时自动联合无障碍控件文本与 2D 截屏 OCR + 云端大模型二次精析，告别把「立即评价」「查看物流」识别为商户名。",
+                "小米澎湃 OS 4 超级岛 + Android 16 实况胶囊 + 光羽挖孔灵动岛三轨架构：按小米官方焦点通知规范发送 param_v2 + param_island（适配 OS 2/3/4 协议探测）并新增 Android 16 原生 POST_PROMOTED_NOTIFICATIONS / shortCriticalText 实况胶囊；针对未在小米企业白名单的设备同步重塑与前置挖孔齐平的纯黑曜石光羽原生级灵动岛，支持一键体验预览。",
+                "商汤日日新（SenseNova）/ DeepSeek / 智谱 BigModel（含 Coding Plan）官方文档级逐模型调优：新增商汤日日新官方服务商预设与全系模型适配（sensenova-6.8-flash 强制思考与 4096 令牌护航、flash-lite / deepseek-flash 关闭思考极速出 JSON、kimi-k3 max_completion_tokens + temp=1.0、自动解析 input_modalities 识图能力）；智谱 GLM-5.4 / 5.3 / 5V / 4.6V / 4.5V 规避 GLM temperature=0.0 报错并按需启停思考模式；DeepSeek Chat / Reasoner 专属推理参数与推理字段容错回退，遇到第三方中转 400 自动降级重试。",
+                "全场景使用流程界面逐屏打磨与高级微动效升级：修复首页单日历筛选与偏好页速记模板漏传自定义标签等细节；为自动记账中心与手势工坊增加从系统设置返回时的 ON_RESUME 实时状态刷新；全线统一记一笔日期/AA/计算器、多维筛选、新建账本、AI 顾问三点波浪思考动效、主页翻页景深视差、黑卡缓流高光、弹簧进度条与数字滚动动效。"
+            )
+        ),
+        ReleaseNoteEntry(
             version = "v2.8.1",
             buildLabel = "Build 11 · 灵动岛胶囊、零音量条干扰、热区位置可视化与高清云端识图升级版",
             date = "2026-12",

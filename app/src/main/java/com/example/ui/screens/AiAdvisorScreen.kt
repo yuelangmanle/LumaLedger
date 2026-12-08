@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -33,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -46,11 +47,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ai.AiScenario
 import com.example.ui.components.LumaAuroraHeroCard
@@ -60,6 +62,7 @@ import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.lumaFrostedGlass
 import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.AiUiState
 import com.example.viewmodel.FinanceDashboardState
@@ -132,9 +135,9 @@ fun AiAdvisorScreen(
                         if (aiState.messages.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
-                                    .size(38.dp)
-                                    .lumaFrostedGlass(shape = CircleShape, elevation = 3.dp)
-                                    .clickable { onClearChat() },
+                                    .size(42.dp)
+                                    .lumaTactilePress(onClick = onClearChat)
+                                    .lumaFrostedGlass(shape = CircleShape, elevation = 3.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(LumaIcons.DeleteSweep, contentDescription = "清空对话", tint = luma.textSecondary, modifier = Modifier.size(18.dp))
@@ -195,28 +198,31 @@ fun AiAdvisorScreen(
                     items(quickPrompts) { (label, prompt) ->
                         Box(
                             modifier = Modifier
+                                .lumaTactilePress(
+                                    enabled = !aiState.isAdvisorStreaming,
+                                    onClick = { onSendPrompt(prompt) }
+                                )
                                 .lumaLiquidGlass(shape = RoundedCornerShape(15.dp), elevation = 2.dp)
-                                .clickable(enabled = !aiState.isAdvisorStreaming) { onSendPrompt(prompt) }
                                 .padding(horizontal = 13.dp, vertical = 9.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Icon(LumaIcons.Insights, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
-                                Text(label, style = MaterialTheme.typography.labelLarge, color = luma.textPrimary)
+                                Text(label, style = MaterialTheme.typography.labelLarge, color = luma.textPrimary, maxLines = 1)
                             }
                         }
                     }
                     item {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
+                                .lumaTactilePress(onClick = onOpenBatchOrganizer)
+                                .clip(RoundedCornerShape(15.dp))
                                 .background(luma.champagne.copy(alpha = 0.12f))
-                                .border(0.65.dp, luma.champagne.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                                .clickable { onOpenBatchOrganizer() }
+                                .border(0.65.dp, luma.champagne.copy(alpha = 0.35f), RoundedCornerShape(15.dp))
                                 .padding(horizontal = 13.dp, vertical = 9.dp)
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Icon(LumaIcons.FormatListBulleted, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
-                                Text("一段话批量整理账单", style = MaterialTheme.typography.labelLarge, color = luma.champagne)
+                                Text("一段话批量整理账单", style = MaterialTheme.typography.labelLarge, color = luma.champagne, maxLines = 1)
                             }
                         }
                     }
@@ -245,7 +251,8 @@ fun AiAdvisorScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp))
+                                    .widthIn(max = 304.dp)
+                                    .clip(RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp))
                                     .background(luma.fabContainer)
                                     .padding(horizontal = 15.dp, vertical = 11.dp)
                             ) {
@@ -302,6 +309,12 @@ fun AiAdvisorScreen(
         }
 
         // Bottom Architectural Input Bar
+        val canSend = inputText.isNotBlank() && !aiState.isAdvisorStreaming
+        val sendBg by animateColorAsState(
+            targetValue = if (canSend) luma.fabContainer else luma.hairline,
+            animationSpec = tween(200),
+            label = "advisor_send_bg"
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -312,7 +325,14 @@ fun AiAdvisorScreen(
             OutlinedTextField(
                 value = inputText,
                 onValueChange = { inputText = it },
-                placeholder = { Text("输入财务问题，例如本月消费归因或预算建议…", color = luma.textTertiary) },
+                placeholder = {
+                    Text(
+                        text = "输入财务问题，例如消费归因或预算建议…",
+                        color = luma.textTertiary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
                 singleLine = true,
                 shape = RoundedCornerShape(22.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -329,20 +349,21 @@ fun AiAdvisorScreen(
                 modifier = Modifier
                     .testTag("advisor_send_button")
                     .size(48.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (inputText.isNotBlank() && !aiState.isAdvisorStreaming) luma.fabContainer else luma.hairline
+                    .lumaTactilePress(
+                        enabled = canSend,
+                        onClick = {
+                            onSendPrompt(inputText)
+                            inputText = ""
+                        }
                     )
-                    .clickable(enabled = inputText.isNotBlank() && !aiState.isAdvisorStreaming) {
-                        onSendPrompt(inputText)
-                        inputText = ""
-                    },
+                    .clip(CircleShape)
+                    .background(sendBg),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "发送问题",
-                    tint = if (inputText.isNotBlank() && !aiState.isAdvisorStreaming) luma.fabContent else luma.textTertiary,
+                    tint = if (canSend) luma.fabContent else luma.textTertiary,
                     modifier = Modifier.size(19.dp)
                 )
             }
@@ -354,18 +375,47 @@ fun AiAdvisorScreen(
 private fun ThinkingPulseRow() {
     val luma = LocalLumaColors.current
     val transition = rememberInfiniteTransition(label = "thinking_pulse")
-    val alpha by transition.animateFloat(
-        initialValue = 0.35f,
+    val dot1 by transition.animateFloat(
+        initialValue = 0.28f,
         targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(800), RepeatMode.Reverse),
-        label = "pulse_alpha"
+        animationSpec = infiniteRepeatable(tween(650, delayMillis = 0), RepeatMode.Reverse),
+        label = "dot1"
+    )
+    val dot2 by transition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(650, delayMillis = 160), RepeatMode.Reverse),
+        label = "dot2"
+    )
+    val dot3 by transition.animateFloat(
+        initialValue = 0.28f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(650, delayMillis = 320), RepeatMode.Reverse),
+        label = "dot3"
     )
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.alpha(alpha)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(LumaIcons.Insights, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(17.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(dot1, dot2, dot3).forEach { factor ->
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .graphicsLayer {
+                            alpha = factor
+                            val s = 0.8f + 0.35f * factor
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .clip(CircleShape)
+                        .background(luma.champagne)
+                )
+            }
+        }
         Text("正在梳理账单结构并生成洞察…", style = MaterialTheme.typography.bodyMedium, color = luma.champagne)
     }
 }

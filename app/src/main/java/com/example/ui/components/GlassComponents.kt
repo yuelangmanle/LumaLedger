@@ -263,7 +263,8 @@ fun LumaFrostedButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     tint: Color? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    horizontalPadding: Dp = 16.dp
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
@@ -288,7 +289,7 @@ fun LumaFrostedButton(
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = horizontalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -368,6 +369,16 @@ fun LumaAuroraHeroCard(
 ) {
     val luma = LocalLumaColors.current
     val shape = RoundedCornerShape(24.dp)
+    val sheenTransition = rememberInfiniteTransition(label = "hero_satin_sheen")
+    val sheenDrift by sheenTransition.animateFloat(
+        initialValue = -0.12f,
+        targetValue = 0.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 8400, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "hero_sheen_drift"
+    )
     val surfaceBrush = Brush.linearGradient(
         colors = listOf(luma.heroStart, luma.heroEnd),
         start = Offset(0f, 0f),
@@ -385,35 +396,36 @@ fun LumaAuroraHeroCard(
             .clip(shape)
             .background(surfaceBrush)
             .drawBehind {
+                val shiftX = size.width * sheenDrift
                 drawLine(
                     brush = Brush.linearGradient(
                         colors = listOf(
                             Color.Transparent,
-                            Color.White.copy(alpha = 0.06f),
+                            Color.White.copy(alpha = 0.065f),
                             Color.Transparent
                         ),
-                        start = Offset(0f, size.height * 0.2f),
-                        end = Offset(size.width, size.height * 0.85f)
+                        start = Offset(shiftX, size.height * 0.18f),
+                        end = Offset(size.width + shiftX, size.height * 0.85f)
                     ),
-                    start = Offset(-size.width * 0.1f, size.height * 0.15f),
-                    end = Offset(size.width * 1.1f, size.height * 0.78f),
+                    start = Offset(-size.width * 0.12f + shiftX, size.height * 0.14f),
+                    end = Offset(size.width * 1.12f + shiftX, size.height * 0.80f),
                     strokeWidth = size.height * 0.42f
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentPrimary.copy(alpha = 0.22f), Color.Transparent),
-                        center = Offset(size.width * 0.92f, size.height * 0.08f),
-                        radius = size.width * 0.56f
+                        colors = listOf(accentPrimary.copy(alpha = 0.24f), Color.Transparent),
+                        center = Offset(size.width * (0.90f + sheenDrift * 0.18f), size.height * 0.10f),
+                        radius = size.width * 0.58f
                     ),
-                    radius = size.width * 0.56f,
-                    center = Offset(size.width * 0.92f, size.height * 0.08f)
+                    radius = size.width * 0.58f,
+                    center = Offset(size.width * (0.90f + sheenDrift * 0.18f), size.height * 0.10f)
                 )
             }
             .border(
                 width = 0.85.dp,
                 brush = Brush.verticalGradient(
                     listOf(
-                        Color(0x4AD4B98C),
+                        Color(0x52D4B98C),
                         Color.White.copy(alpha = 0.06f)
                     )
                 ),
@@ -1158,4 +1170,120 @@ fun LumaLiquidJarCanvas(
         }
     }
 }
+
+/**
+ * Spring-animated precision capsule progress bar with luminous highlight rim.
+ */
+@Composable
+fun LumaAnimatedProgressBar(
+    progress: Float,
+    color: Color,
+    trackColor: Color,
+    modifier: Modifier = Modifier,
+    height: Dp = 6.dp
+) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow),
+        label = "luma_progress_bar"
+    )
+    val shape = RoundedCornerShape(height)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(shape)
+            .background(trackColor)
+    ) {
+        if (animatedProgress > 0.004f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedProgress)
+                    .fillMaxHeight()
+                    .clip(shape)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                color.copy(alpha = 0.84f),
+                                color
+                            )
+                        )
+                    )
+                    .drawBehind {
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.28f),
+                            start = Offset(0f, 1f),
+                            end = Offset(size.width, 1f),
+                            strokeWidth = 1.4f
+                        )
+                    }
+            )
+        }
+    }
+}
+
+/**
+ * Compact Quiet-Luxury action pill for section headers (replaces inconsistent Material OutlinedButton/Button).
+ */
+@Composable
+fun LumaCompactGlassActionPill(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    filled: Boolean = false
+) {
+    val luma = LocalLumaColors.current
+    val haptic = LocalHapticFeedback.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(14.dp)
+    val contentColor = if (filled) luma.fabContent else luma.textPrimary
+
+    Row(
+        modifier = modifier
+            .lumaTactilePress(interactionSource, pressedScale = 0.96f)
+            .then(
+                if (filled) {
+                    Modifier
+                        .clip(shape)
+                        .background(luma.fabContainer)
+                } else {
+                    Modifier.lumaLiquidGlass(
+                        shape = shape,
+                        elevation = 2.dp,
+                        tintAlpha = if (luma.isDark) 0.70f else 0.84f,
+                        borderWidth = 0.75.dp
+                    )
+                }
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = contentColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 

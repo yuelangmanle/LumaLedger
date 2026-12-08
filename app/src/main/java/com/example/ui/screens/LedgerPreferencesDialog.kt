@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,13 +26,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,14 +54,17 @@ import com.example.data.QuickTemplateEntity
 import com.example.firebase.CloudLiveStatus
 import com.example.firebase.isFirebaseConfigured
 import com.example.ui.components.LumaAmbientBackdrop
+import com.example.ui.components.LumaCompactGlassActionPill
 import com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
+import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaTextField
 import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.sheets.QuickTemplateManagerSheet
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.FinanceDashboardState
@@ -172,22 +173,47 @@ fun LedgerPreferencesDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("自定义起算日 (1-28日)", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(
-                                    onClick = { if (state.prefs.paydayStartDay > 1) onSetPaydayStartDay(state.prefs.paydayStartDay - 1) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) { Text("-") }
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .lumaTactilePress(
+                                            enabled = state.prefs.paydayStartDay > 1,
+                                            onClick = { onSetPaydayStartDay(state.prefs.paydayStartDay - 1) }
+                                        )
+                                        .lumaLiquidGlass(shape = RoundedCornerShape(10.dp), elevation = 1.dp, borderWidth = 0.65.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "−",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (state.prefs.paydayStartDay > 1) luma.textPrimary else luma.textTertiary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                                 Text(
                                     text = "${state.prefs.paydayStartDay} 日",
                                     style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                                    color = luma.textPrimary
+                                    color = luma.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
                                 )
-                                OutlinedButton(
-                                    onClick = { if (state.prefs.paydayStartDay < 28) onSetPaydayStartDay(state.prefs.paydayStartDay + 1) },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) { Text("+") }
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .lumaTactilePress(
+                                            enabled = state.prefs.paydayStartDay < 28,
+                                            onClick = { onSetPaydayStartDay(state.prefs.paydayStartDay + 1) }
+                                        )
+                                        .lumaLiquidGlass(shape = RoundedCornerShape(10.dp), elevation = 1.dp, borderWidth = 0.65.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "+",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = if (state.prefs.paydayStartDay < 28) luma.textPrimary else luma.textTertiary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                         Spacer(Modifier.height(8.dp))
@@ -224,12 +250,13 @@ fun LedgerPreferencesDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text("多场景独立账本", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                            TextButton(onClick = { showCreateLedgerDialog = true }) {
-                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text("新建账本")
-                            }
+                            LumaCompactGlassActionPill(
+                                text = "新建账本",
+                                icon = Icons.Rounded.Add,
+                                onClick = { showCreateLedgerDialog = true }
+                            )
                         }
+                        Spacer(Modifier.height(10.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             state.ledgers.forEach { ledger ->
                                 Row(
@@ -305,61 +332,39 @@ fun LedgerPreferencesDialog(
                             }
                             Spacer(Modifier.height(12.dp))
                             if (currentUser == null) {
-                                Button(
+                                LumaPrimaryButton(
+                                    text = "使用 Google 账号登录并启用云同步",
+                                    icon = LumaIcons.CloudDone,
                                     onClick = onSignInGoogle,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag("google_sign_in_button"),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = luma.fabContainer,
-                                        contentColor = luma.fabContent
-                                    )
-                                ) {
-                                    Text("使用 Google 账号登录并启用云同步")
-                                }
+                                        .testTag("google_sign_in_button")
+                                )
                             } else {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Button(
+                                    LumaPrimaryButton(
+                                        text = if (isCloudSyncing) "同步中…" else "备份云端",
+                                        icon = if (isCloudSyncing) null else LumaIcons.CloudUpload,
+                                        enabled = !isCloudSyncing,
                                         onClick = onPushToCloud,
-                                        enabled = !isCloudSyncing,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .testTag("cloud_push_button"),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = luma.fabContainer,
-                                            contentColor = luma.fabContent
-                                        )
-                                    ) {
-                                        if (isCloudSyncing) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(15.dp),
-                                                strokeWidth = 2.dp,
-                                                color = luma.fabContent
-                                            )
-                                        } else {
-                                            Icon(LumaIcons.CloudUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(5.dp))
-                                            Text("备份到云端")
-                                        }
-                                    }
-                                    OutlinedButton(
+                                            .testTag("cloud_push_button")
+                                    )
+                                    LumaFrostedButton(
+                                        text = "云端恢复",
+                                        icon = LumaIcons.CloudDownload,
+                                        enabled = !isCloudSyncing,
+                                        horizontalPadding = 10.dp,
                                         onClick = onPullFromCloud,
-                                        enabled = !isCloudSyncing,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .testTag("cloud_pull_button"),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(LumaIcons.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(5.dp))
-                                        Text("从云端恢复")
-                                    }
+                                            .testTag("cloud_pull_button")
+                                    )
                                     TextButton(
                                         onClick = onSignOutGoogle,
                                         enabled = !isCloudSyncing,
@@ -390,6 +395,7 @@ fun LedgerPreferencesDialog(
         QuickTemplateManagerSheet(
             templates = state.quickTemplates,
             accounts = state.accounts,
+            knownTags = state.allKnownTags,
             privacyMask = state.prefs.privacyMask,
             onCreateTemplate = onSaveQuickTemplate,
             onDeleteTemplate = onDeleteQuickTemplate,
@@ -415,23 +421,22 @@ private fun CreateLedgerModal(
 
     LumaGlassDialog(
         title = "新建独立账本",
+        eyebrow = "NEW LEDGER",
         subtitle = "为旅行、合租、宠物或副业建立独立统计周期",
         onDismiss = onDismiss,
         actions = {
-            TextButton(onClick = onDismiss) {
-                Text("取消", color = luma.textSecondary)
-            }
-            Button(
-                onClick = { if (name.isNotBlank()) onConfirm(name, selectedAccent, currency) },
+            LumaFrostedButton(
+                text = "取消",
+                onClick = onDismiss,
+                modifier = Modifier.weight(0.9f)
+            )
+            LumaPrimaryButton(
+                text = "创建账本",
+                icon = Icons.Rounded.Check,
                 enabled = name.isNotBlank(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = luma.fabContainer,
-                    contentColor = luma.fabContent
-                )
-            ) {
-                Text("创建")
-            }
+                onClick = { if (name.isNotBlank()) onConfirm(name, selectedAccent, currency) },
+                modifier = Modifier.weight(1.25f)
+            )
         }
     ) {
         LumaTextField(
@@ -446,26 +451,47 @@ private fun CreateLedgerModal(
                 val sel = currency == c.code
                 Box(
                     modifier = Modifier
+                        .lumaTactilePress(onClick = { currency = c.code })
                         .clip(RoundedCornerShape(10.dp))
-                        .background(if (sel) luma.fabContainer else luma.hairline)
-                        .clickable { currency = c.code }
-                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                        .background(if (sel) luma.fabContainer else luma.subtleFill)
+                        .border(0.65.dp, if (sel) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text(c.code, style = MaterialTheme.typography.labelSmall, color = if (sel) luma.fabContent else luma.textPrimary)
+                    Text(
+                        text = c.code,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (sel) luma.fabContent else luma.textPrimary,
+                        fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Medium
+                    )
                 }
             }
         }
         Text("账本标识色", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             accents.forEach { hex ->
+                val active = selectedAccent == hex
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(32.dp)
+                        .lumaTactilePress(onClick = { selectedAccent = hex })
                         .clip(CircleShape)
                         .background(Color(hex))
-                        .clickable { selectedAccent = hex }
-                        .padding(if (selectedAccent == hex) 3.dp else 0.dp)
-                )
+                        .border(
+                            width = if (active) 2.2.dp else 0.dp,
+                            color = if (active) luma.textPrimary else Color.Transparent,
+                            shape = CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (active) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选颜色",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         }
     }

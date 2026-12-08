@@ -1,8 +1,16 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -59,6 +68,7 @@ import com.example.domain.PeriodComparisonSummary
 import com.example.domain.SpendingAnomalyAlert
 import com.example.domain.TagStat
 import com.example.domain.WeekdayWeekendSummary
+import com.example.ui.components.LumaAnimatedProgressBar
 import com.example.ui.components.LumaAnomalyAlertCard
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
@@ -68,8 +78,10 @@ import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaSpendingCalendarHeatmap
 import com.example.ui.components.LumaWeekdayWeekendCard
+import com.example.ui.components.RollingMoneyText
 import com.example.ui.components.formatMoney
 import com.example.ui.components.lumaLiquidGlass
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.sheets.CategoryOrTagDrillDownSheet
 import com.example.ui.sheets.RefundOffsetDialog
 import com.example.ui.theme.LocalLumaColors
@@ -292,72 +304,82 @@ fun StatsScreen(
                         }
                     }
 
-                    if (showFullRows && allPeriodCategories.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            item(key = "filter_cat_all") {
-                                val sel = filterCategoryId == null
-                                FilterPillChip(
-                                    label = "全部分类",
-                                    selected = sel,
-                                    accentColor = luma.fabContainer,
-                                    selectedTextColor = luma.fabContent,
-                                    onClick = {
-                                        filterCategoryId = null
-                                        selectedSliceId = null
+                    AnimatedVisibility(
+                        visible = showFullRows,
+                        enter = expandVertically(
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+                        ) + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column {
+                            if (allPeriodCategories.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    item(key = "filter_cat_all") {
+                                        val sel = filterCategoryId == null
+                                        FilterPillChip(
+                                            label = "全部分类",
+                                            selected = sel,
+                                            accentColor = luma.fabContainer,
+                                            selectedTextColor = luma.fabContent,
+                                            onClick = {
+                                                filterCategoryId = null
+                                                selectedSliceId = null
+                                            }
+                                        )
                                     }
-                                )
+                                    items(allPeriodCategories, key = { "filter_cat_${it.id}" }) { cat ->
+                                        val sel = filterCategoryId == cat.id
+                                        FilterPillChip(
+                                            label = cat.name,
+                                            selected = sel,
+                                            accentColor = cat.color,
+                                            selectedTextColor = Color.White,
+                                            onClick = {
+                                                filterCategoryId = if (sel) null else cat.id
+                                                selectedSliceId = null
+                                                // Smart UX: picking a specific category while in category mode automatically switches to Tag breakdown so you see its #午餐/#外卖 composition!
+                                                if (!sel && tagStats.isNotEmpty()) {
+                                                    compositionModeIdx = 1
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("stats_filter_cat_${cat.id}")
+                                        )
+                                    }
+                                }
                             }
-                            items(allPeriodCategories, key = { "filter_cat_${it.id}" }) { cat ->
-                                val sel = filterCategoryId == cat.id
-                                FilterPillChip(
-                                    label = cat.name,
-                                    selected = sel,
-                                    accentColor = cat.color,
-                                    selectedTextColor = Color.White,
-                                    onClick = {
-                                        filterCategoryId = if (sel) null else cat.id
-                                        selectedSliceId = null
-                                        // Smart UX: picking a specific category while in category mode automatically switches to Tag breakdown so you see its #午餐/#外卖 composition!
-                                        if (!sel && tagStats.isNotEmpty()) {
-                                            compositionModeIdx = 1
-                                        }
-                                    },
-                                    modifier = Modifier.testTag("stats_filter_cat_${cat.id}")
-                                )
-                            }
-                        }
-                    }
 
-                    if (showFullRows && tagStats.isNotEmpty()) {
-                        Spacer(Modifier.height(8.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            item(key = "filter_tag_all") {
-                                val sel = filterTag == null
-                                FilterPillChip(
-                                    label = "全部标签",
-                                    selected = sel,
-                                    accentColor = luma.champagne,
-                                    selectedTextColor = Color.White,
-                                    onClick = {
-                                        filterTag = null
-                                        selectedSliceId = null
+                            if (tagStats.isNotEmpty()) {
+                                Spacer(Modifier.height(8.dp))
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    item(key = "filter_tag_all") {
+                                        val sel = filterTag == null
+                                        FilterPillChip(
+                                            label = "全部标签",
+                                            selected = sel,
+                                            accentColor = luma.champagne,
+                                            selectedTextColor = Color.White,
+                                            onClick = {
+                                                filterTag = null
+                                                selectedSliceId = null
+                                            }
+                                        )
                                     }
-                                )
-                            }
-                            items(tagStats, key = { "filter_tag_${it.tag}" }) { item ->
-                                val sel = filterTag == item.tag
-                                FilterPillChip(
-                                    label = "#${item.tag}",
-                                    selected = sel,
-                                    accentColor = luma.champagne,
-                                    selectedTextColor = Color.White,
-                                    onClick = {
-                                        filterTag = if (sel) null else item.tag
-                                        selectedSliceId = null
-                                    },
-                                    modifier = Modifier.testTag("stats_filter_tag_${item.tag}")
-                                )
+                                    items(tagStats, key = { "filter_tag_${it.tag}" }) { item ->
+                                        val sel = filterTag == item.tag
+                                        FilterPillChip(
+                                            label = "#${item.tag}",
+                                            selected = sel,
+                                            accentColor = luma.champagne,
+                                            selectedTextColor = Color.White,
+                                            onClick = {
+                                                filterTag = if (sel) null else item.tag
+                                                selectedSliceId = null
+                                            },
+                                            modifier = Modifier.testTag("stats_filter_tag_${item.tag}")
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -385,10 +407,10 @@ fun StatsScreen(
                             color = luma.textSecondary
                         )
                         Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = formatMoney(comparison.currentTotal, state.prefs.privacyMask),
-                            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
+                        RollingMoneyText(
+                            amount = comparison.currentTotal,
+                            privacyMask = state.prefs.privacyMask,
+                            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = if (flowTypeIdx == 0) luma.textPrimary else luma.incomeGreen
                         )
                     }
@@ -429,7 +451,7 @@ fun StatsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
                             text = when {
                                 compositionModeIdx == 1 && flowTypeIdx == 0 -> "标签花销组分分布"
@@ -438,12 +460,16 @@ fun StatsScreen(
                                 else -> "分类收入结构分布"
                             },
                             style = MaterialTheme.typography.titleMedium,
-                            color = luma.textPrimary
+                            color = luma.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = if (compositionModeIdx == 1) "按 #吃饭 / #午餐 / #外卖 等多维标签拆分" else "可直接在环上滑动触摸查看占比",
                             style = MaterialTheme.typography.labelSmall,
-                            color = luma.textSecondary
+                            color = luma.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     LumaSegmentedControl(
@@ -482,12 +508,16 @@ fun StatsScreen(
                     Text(
                         text = if (compositionModeIdx == 1) "标签花销排行（点行下钻查账单）" else "分类排行（点击下钻查明细）",
                         style = MaterialTheme.typography.titleMedium,
-                        color = luma.textPrimary
+                        color = luma.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
                     Text(
                         text = "共 ${filteredPeriodTxs.count { it.type == targetType }} 笔",
                         style = MaterialTheme.typography.labelSmall,
-                        color = luma.textSecondary
+                        color = luma.textSecondary,
+                        maxLines = 1
                     )
                 }
                 Spacer(Modifier.height(12.dp))
@@ -502,13 +532,15 @@ fun StatsScreen(
                         activeCompositionStats.forEach { stat ->
                             val highlighted = selectedSliceId == stat.category.id
                             val pctFrac = (stat.sharePct / 100f).coerceIn(0f, 1f)
+                            val rowInteraction = remember(stat.category.id) { MutableInteractionSource() }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("stats_category_row_${stat.category.id}")
+                                    .lumaTactilePress(rowInteraction, pressedScale = 0.985f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (highlighted) stat.category.color.copy(alpha = 0.12f) else Color.Transparent)
-                                    .clickable {
+                                    .clickable(interactionSource = rowInteraction, indication = null) {
                                         selectedSliceId = stat.category.id
                                         handleSliceDrillDown(stat.category.id)
                                     }
@@ -528,45 +560,49 @@ fun StatsScreen(
                                         Icon(stat.category.icon, contentDescription = null, tint = stat.category.color, modifier = Modifier.size(18.dp))
                                     }
                                     Spacer(Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Text(
                                                 text = "${stat.category.name} · ${stat.txCount}笔",
                                                 style = MaterialTheme.typography.titleMedium,
-                                                color = luma.textPrimary
+                                                color = luma.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
                                             stat.momDeltaPct?.let { delta ->
                                                 val sign = if (delta >= 0) "↑" else "↓"
                                                 Text(
                                                     text = "$sign${String.format(Locale.US, "%.0f", abs(delta))}%",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = if (flowTypeIdx == 0 && delta > 20) luma.expenseCoral else luma.textTertiary
+                                                    color = if (flowTypeIdx == 0 && delta > 20) luma.expenseCoral else luma.textTertiary,
+                                                    maxLines = 1
                                                 )
                                             }
                                         }
                                         Text(
                                             text = "占比 ${String.format(Locale.US, "%.1f", stat.sharePct)}% · 点击管理全部账单",
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = luma.textSecondary
+                                            color = luma.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     Text(
                                         text = formatMoney(stat.amount, state.prefs.privacyMask),
                                         style = LumaMoneySmallStyle,
-                                        color = luma.textPrimary
+                                        color = luma.textPrimary,
+                                        maxLines = 1
                                     )
                                     Spacer(Modifier.width(4.dp))
                                     Icon(LumaIcons.ChevronRight, contentDescription = "下钻查看", tint = luma.textTertiary, modifier = Modifier.size(16.dp))
                                 }
                                 Spacer(Modifier.height(6.dp))
-                                LinearProgressIndicator(
-                                    progress = { pctFrac },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(6.dp)
-                                        .clip(RoundedCornerShape(4.dp)),
+                                LumaAnimatedProgressBar(
+                                    progress = pctFrac,
                                     color = stat.category.color,
-                                    trackColor = luma.hairline
+                                    trackColor = luma.hairline,
+                                    height = 6.dp
                                 )
                             }
                         }
