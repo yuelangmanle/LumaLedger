@@ -479,15 +479,20 @@ class PaymentAccessibilityService : AccessibilityService() {
     @Volatile
     private var latestGestureConfig: CustomGestureConfig = CustomGestureConfig()
 
-    // Mode 2: Zero-volume-drift hardware volume key interception state
+    // Mode 2: Zero-volume-drift hardware volume key interception state (with full long-press volume ramping!)
     private var lastVolTriggerFiredMs: Long = 0L
     private var volDownPendingReplay: Runnable? = null
     private var volUpPendingReplay: Runnable? = null
     private var volLongPressRunnable: Runnable? = null
+    private var volContinuousRepeatRunnable: Runnable? = null
+    private var volRepeatDirection: Int = 0
+    private var volDownPressed: Boolean = false
+    private var volUpPressed: Boolean = false
     private var volDownConsumed: Boolean = false
     private var volUpConsumed: Boolean = false
     private var volDownFirstTapMs: Long = 0L
     private var volUpFirstTapMs: Long = 0L
+    private var lastPassiveContentScanMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -510,8 +515,7 @@ class PaymentAccessibilityService : AccessibilityService() {
         )
         edgeOverlayManager = overlay
 
-        // Live-observe user preferences so edge strip / corner hotzone / shield changes apply immediately
-        // AND show a 3-second labeled area preview whenever a hotzone is toggled ON, OFF, or moved!
+        // Live-observe user preferences so side edge strip & shield changes apply immediately
         val store = LocalSecureStore(applicationContext)
         prefsObserverJob?.cancel()
         prefsObserverJob = serviceScope.launch {
@@ -523,26 +527,22 @@ class PaymentAccessibilityService : AccessibilityService() {
                     com.example.ai.PpOcrOnnxEngine.updateConfig(prefs.localOcrTuning)
                 }
                 val prev = latestGestureConfig
-                latestGestureConfig = prefs.gestureConfig
-                val edgeTurnedOn = !isFirst && !prev.edgeStripEnabled && prefs.gestureConfig.edgeStripEnabled
-                val edgeTurnedOff = !isFirst && prev.edgeStripEnabled && !prefs.gestureConfig.edgeStripEnabled
-                val cornerTurnedOn = !isFirst && prev.cornerHotzoneMode == CornerHotzoneMode.OFF &&
-                    prefs.gestureConfig.cornerHotzoneMode != CornerHotzoneMode.OFF
-                val cornerTurnedOff = !isFirst && prev.cornerHotzoneMode != CornerHotzoneMode.OFF &&
-                    prefs.gestureConfig.cornerHotzoneMode == CornerHotzoneMode.OFF
+                val sanitized = prefs.gestureConfig.copy(cornerHotzoneMode = CornerHotzoneMode.OFF)
+                latestGestureConfig = sanitized
+                val edgeTurnedOn = !isFirst && !prev.edgeStripEnabled && sanitized.edgeStripEnabled
+                val edgeTurnedOff = !isFirst && prev.edgeStripEnabled && !sanitized.edgeStripEnabled
                 val movedHotzone = !isFirst && (
-                    edgeTurnedOn || cornerTurnedOn ||
-                        prev.edgeSide != prefs.gestureConfig.edgeSide ||
-                        prev.edgeVerticalFraction != prefs.gestureConfig.edgeVerticalFraction ||
-                        prev.edgeHeightDp != prefs.gestureConfig.edgeHeightDp ||
-                        prev.cornerHotzoneMode != prefs.gestureConfig.cornerHotzoneMode
+                    edgeTurnedOn ||
+                        prev.edgeSide != sanitized.edgeSide ||
+                        prev.edgeVerticalFraction != sanitized.edgeVerticalFraction ||
+                        prev.edgeHeightDp != sanitized.edgeHeightDp
                     )
                 isFirst = false
                 overlay.updateConfig(
-                    config = prefs.gestureConfig,
+                    config = sanitized,
                     showBriefCalibrationPulse = movedHotzone,
                     edgeJustTurnedOff = edgeTurnedOff,
-                    cornerJustTurnedOff = cornerTurnedOff
+                    cornerJustTurnedOff = false
                 )
                 updateEdgeVisibilityForPackage(resolveLiveForegroundPackage())
             }
@@ -571,8 +571,9 @@ class PaymentAccessibilityService : AccessibilityService() {
                 if (keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
-                        if (event.repeatCount > 0) return true // Suppress OS repeat volume change while holding!
+                        if (event.repeatCount > 0) return true // Suppress OS repeat volume change while holding for capture
                         if (now - lastVolTriggerFiredMs < 1_200L) return true
+                        volDownPressed = true
                         volDownConsumed = false
                         volLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
                         val task = Runnable {
@@ -586,9 +587,10 @@ class PaymentAccessibilityService : AccessibilityService() {
                         true // Consume immediately -> ZERO system volume bar!
                     }
                     KeyEvent.ACTION_UP -> {
+                        volDownPressed = false
                         volLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
                         volLongPressRunnable = null
-                        if (!volDownConsumed) {
+                        if (!volDownConsumed && !event.isCanceled) {
                             // Short tap -> replay 1 normal volume down step cleanly
                             replaySingleVolumeStep(AudioManager.ADJUST_LOWER)
                         }
@@ -603,13 +605,21 @@ class PaymentAccessibilityService : AccessibilityService() {
                 if (keyCode != KeyEvent.KEYCODE_VOLUME_DOWN) return false
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
-                        if (event.repeatCount > 0) return true
+                        // Holding Volume Down smoothly transitions into native continuous volume-down ramping!
+                        if (event.repeatCount > 0) {
+                            if (volDownPressed && !volDownConsumed && volContinuousRepeatRunnable == null) {
+                                volDownPendingReplay?.let { mainHandler.removeCallbacks(it) }
+                                volDownPendingReplay = null
+                                volDownFirstTapMs = 0L
+                                startContinuousVolumeRamp(AudioManager.ADJUST_LOWER)
+                            }
+                            return true
+                        }
                         if (now - lastVolTriggerFiredMs < 1_200L) return true
-                        if (volDownPendingReplay != null && now - volDownFirstTapMs in 35L..340L) {
+                        volDownPressed = true
+                        if (volDownPendingReplay != null && now - volDownFirstTapMs in 35L..320L) {
                             // Second tap arrived in time -> cancel pending volume replay & fire capture with ZERO volume change!
-                            volDownPendingReplay?.let { mainHandler.removeCallbacks(it) }
-                            volDownPendingReplay = null
-                            volDownFirstTapMs = 0L
+                            cancelAllPendingVolumeReplays()
                             volDownConsumed = true
                             lastVolTriggerFiredMs = now
                             vibrateGentleConfirmation()
@@ -622,25 +632,57 @@ class PaymentAccessibilityService : AccessibilityService() {
                             val replay = Runnable {
                                 volDownPendingReplay = null
                                 volDownFirstTapMs = 0L
-                                replaySingleVolumeStep(AudioManager.ADJUST_LOWER)
+                                if (volDownPressed) {
+                                    // Still held after 240ms -> user wants continuous volume-down hold!
+                                    startContinuousVolumeRamp(AudioManager.ADJUST_LOWER)
+                                } else if (!volDownConsumed) {
+                                    replaySingleVolumeStep(AudioManager.ADJUST_LOWER)
+                                }
                             }
                             volDownPendingReplay = replay
-                            mainHandler.postDelayed(replay, 320L)
+                            mainHandler.postDelayed(replay, VOLUME_HOLD_RAMP_DELAY_MS)
                             true
                         }
                     }
-                    KeyEvent.ACTION_UP -> true
+                    KeyEvent.ACTION_UP -> {
+                        volDownPressed = false
+                        stopContinuousVolumeRamp()
+                        true
+                    }
                     else -> true
                 }
             }
 
             VolumeKeyTriggerMode.VOLUME_CHORD -> {
+                val isDownKey = keyCode == KeyEvent.KEYCODE_VOLUME_DOWN
+                val direction = if (isDownKey) AudioManager.ADJUST_LOWER else AudioManager.ADJUST_RAISE
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> {
-                        if (event.repeatCount > 0) return true
+                        // Holding a single key past the short chord window seamlessly ramps volume continuously!
+                        if (event.repeatCount > 0) {
+                            val singleKeyHeld = if (isDownKey) (volDownPressed && !volUpPressed && !volDownConsumed)
+                            else (volUpPressed && !volDownPressed && !volUpConsumed)
+                            if (singleKeyHeld && volContinuousRepeatRunnable == null) {
+                                if (isDownKey) {
+                                    volDownPendingReplay?.let { mainHandler.removeCallbacks(it) }
+                                    volDownPendingReplay = null
+                                    volDownFirstTapMs = 0L
+                                } else {
+                                    volUpPendingReplay?.let { mainHandler.removeCallbacks(it) }
+                                    volUpPendingReplay = null
+                                    volUpFirstTapMs = 0L
+                                }
+                                startContinuousVolumeRamp(direction)
+                            }
+                            return true
+                        }
                         if (now - lastVolTriggerFiredMs < 1_200L) return true
-                        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                            if (volUpPendingReplay != null && now - volUpFirstTapMs in 0L..220L) {
+                        if (isDownKey) {
+                            volDownPressed = true
+                            volDownConsumed = false
+                            val chordMatched = (volUpPressed && volContinuousRepeatRunnable == null) ||
+                                (volUpPendingReplay != null && now - volUpFirstTapMs in 0L..VOLUME_CHORD_WINDOW_MS)
+                            if (chordMatched) {
                                 cancelAllPendingVolumeReplays()
                                 lastVolTriggerFiredMs = now
                                 vibrateGentleConfirmation()
@@ -652,13 +694,22 @@ class PaymentAccessibilityService : AccessibilityService() {
                             val replay = Runnable {
                                 volDownPendingReplay = null
                                 volDownFirstTapMs = 0L
-                                replaySingleVolumeStep(AudioManager.ADJUST_LOWER)
+                                if (volDownPressed && !volUpPressed && !volDownConsumed) {
+                                    // Still holding Volume Down alone -> start smooth continuous volume-down ramp!
+                                    startContinuousVolumeRamp(AudioManager.ADJUST_LOWER)
+                                } else if (!volDownConsumed) {
+                                    replaySingleVolumeStep(AudioManager.ADJUST_LOWER)
+                                }
                             }
                             volDownPendingReplay = replay
-                            mainHandler.postDelayed(replay, 180L)
+                            mainHandler.postDelayed(replay, VOLUME_CHORD_HOLD_DELAY_MS)
                             true
                         } else {
-                            if (volDownPendingReplay != null && now - volDownFirstTapMs in 0L..220L) {
+                            volUpPressed = true
+                            volUpConsumed = false
+                            val chordMatched = (volDownPressed && volContinuousRepeatRunnable == null) ||
+                                (volDownPendingReplay != null && now - volDownFirstTapMs in 0L..VOLUME_CHORD_WINDOW_MS)
+                            if (chordMatched) {
                                 cancelAllPendingVolumeReplays()
                                 lastVolTriggerFiredMs = now
                                 vibrateGentleConfirmation()
@@ -670,14 +721,35 @@ class PaymentAccessibilityService : AccessibilityService() {
                             val replay = Runnable {
                                 volUpPendingReplay = null
                                 volUpFirstTapMs = 0L
-                                replaySingleVolumeStep(AudioManager.ADJUST_RAISE)
+                                if (volUpPressed && !volDownPressed && !volUpConsumed) {
+                                    // Still holding Volume Up alone -> start smooth continuous volume-up ramp!
+                                    startContinuousVolumeRamp(AudioManager.ADJUST_RAISE)
+                                } else if (!volUpConsumed) {
+                                    replaySingleVolumeStep(AudioManager.ADJUST_RAISE)
+                                }
                             }
                             volUpPendingReplay = replay
-                            mainHandler.postDelayed(replay, 180L)
+                            mainHandler.postDelayed(replay, VOLUME_CHORD_HOLD_DELAY_MS)
                             true
                         }
                     }
-                    KeyEvent.ACTION_UP -> true
+                    KeyEvent.ACTION_UP -> {
+                        if (isDownKey) {
+                            volDownPressed = false
+                            if (volRepeatDirection == AudioManager.ADJUST_LOWER) {
+                                stopContinuousVolumeRamp()
+                            }
+                        } else {
+                            volUpPressed = false
+                            if (volRepeatDirection == AudioManager.ADJUST_RAISE) {
+                                stopContinuousVolumeRamp()
+                            }
+                        }
+                        if (!volDownPressed && !volUpPressed) {
+                            stopContinuousVolumeRamp()
+                        }
+                        true
+                    }
                     else -> true
                 }
             }
@@ -686,7 +758,38 @@ class PaymentAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun startContinuousVolumeRamp(direction: Int) {
+        stopContinuousVolumeRamp()
+        volRepeatDirection = direction
+        // Fire immediate first step so hold-to-ramp feels responsive right away
+        replaySingleVolumeStep(direction)
+        val ticker = object : Runnable {
+            override fun run() {
+                val stillHeld = when (direction) {
+                    AudioManager.ADJUST_LOWER -> volDownPressed
+                    AudioManager.ADJUST_RAISE -> volUpPressed
+                    else -> false
+                }
+                if (!stillHeld) {
+                    stopContinuousVolumeRamp()
+                    return
+                }
+                replaySingleVolumeStep(direction)
+                mainHandler.postDelayed(this, VOLUME_REPEAT_INTERVAL_MS)
+            }
+        }
+        volContinuousRepeatRunnable = ticker
+        mainHandler.postDelayed(ticker, VOLUME_REPEAT_INTERVAL_MS)
+    }
+
+    private fun stopContinuousVolumeRamp() {
+        volContinuousRepeatRunnable?.let { mainHandler.removeCallbacks(it) }
+        volContinuousRepeatRunnable = null
+        volRepeatDirection = 0
+    }
+
     private fun cancelAllPendingVolumeReplays() {
+        stopContinuousVolumeRamp()
         volDownPendingReplay?.let { mainHandler.removeCallbacks(it) }
         volUpPendingReplay?.let { mainHandler.removeCallbacks(it) }
         volLongPressRunnable?.let { mainHandler.removeCallbacks(it) }
@@ -785,10 +888,30 @@ class PaymentAccessibilityService : AccessibilityService() {
             type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
         ) return
 
+        // Battery guard 1: Never walk accessibility trees when screen is off / non-interactive
+        val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        if (pm != null && !pm.isInteractive) return
+
+        // Battery guard 2: Throttle rapid scroll/feed TYPE_WINDOW_CONTENT_CHANGED events to >= 1.4s cooldown
+        // while keeping instant response on real page transitions (TYPE_WINDOW_STATE_CHANGED).
+        val now = System.currentTimeMillis()
+        if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED &&
+            now - lastPassiveContentScanMs < MIN_PASSIVE_CONTENT_SCAN_MS
+        ) {
+            return
+        }
+
+        val debounceDelay = if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            DEBOUNCE_STATE_CHANGE_MS
+        } else {
+            DEBOUNCE_CONTENT_CHANGE_MS
+        }
+
         // Debounce rapid layout updates during payment animation
         pendingCaptureJob?.cancel()
         pendingCaptureJob = serviceScope.launch {
-            delay(DEBOUNCE_MS)
+            delay(debounceDelay)
+            lastPassiveContentScanMs = System.currentTimeMillis()
             val snapshot = collectVisibleTextsSafely()
             if (snapshot.size < 2) return@launch
             // Passively remember e-commerce checkout product title/amount for 90s cross-app calibration
@@ -800,6 +923,7 @@ class PaymentAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        cancelAllPendingVolumeReplays()
         pendingCaptureJob?.cancel()
     }
 
@@ -937,7 +1061,11 @@ class PaymentAccessibilityService : AccessibilityService() {
 
                             // Stage 3: Cloud Vision / Hybrid LLM escalation when enabled
                             if (prefs.receiptCloudVisionFallbackEnabled && stillUncertainOrNoisy) {
-                                edgeOverlayManager?.showScanningIsland("云端高清识图校准中…")
+                                NotificationHelper.showParsingProgressIsland(
+                                    applicationContext,
+                                    "云端高清识图校准中",
+                                    "融合控件树与截屏精准提取…"
+                                )
                                 val cloudRes = CloudReceiptEnhancer.enhanceScreenshotForCrossAppCapture(
                                     bitmap = bmp,
                                     ocrRawText = mergedGrounding,
@@ -1056,6 +1184,19 @@ class PaymentAccessibilityService : AccessibilityService() {
                         val updated = if (chosenAccountHint.isNotBlank()) {
                             record.copy(accountHint = chosenAccountHint)
                         } else record
+                        // Teach 0ms Self-Learning Memory whenever user refines category or account on the island!
+                        val changedCategory = chosenCatId != record.categoryId
+                        val changedAccount = chosenAccountHint.isNotBlank() && chosenAccountHint != record.accountHint
+                        if ((changedCategory || changedAccount) && record.merchant.isNotBlank()) {
+                            runCatching {
+                                LocalSecureStore(applicationContext).recordLearnedCorrection(
+                                    sourceText = record.merchant,
+                                    correctedType = record.type,
+                                    correctedCategoryId = chosenCatId,
+                                    correctedAccountHint = chosenAccountHint
+                                )
+                            }
+                        }
                         bookCapturedRecord(updated, chosenCatId, stageLabel, silentWithUndo = false)
                     }
                 },
@@ -1444,7 +1585,13 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "PaymentA11yService"
-        private const val DEBOUNCE_MS = 380L
+        private const val DEBOUNCE_STATE_CHANGE_MS = 340L
+        private const val DEBOUNCE_CONTENT_CHANGE_MS = 580L
+        private const val MIN_PASSIVE_CONTENT_SCAN_MS = 1_400L
+        const val VOLUME_CHORD_WINDOW_MS = 210L
+        const val VOLUME_CHORD_HOLD_DELAY_MS = 195L
+        const val VOLUME_HOLD_RAMP_DELAY_MS = 240L
+        const val VOLUME_REPEAT_INTERVAL_MS = 85L
         private const val MAX_TREE_DEPTH = 14
         private const val MAX_CAPTURED_NODES = 140
 
@@ -1507,13 +1654,13 @@ class PaymentAccessibilityService : AccessibilityService() {
         /**
          * Triggers an immediate 3-second glowing Champagne-Gold visual preview of active hotzones on screen.
          */
-        fun previewHotzonesNow(previewEdge: Boolean = true, previewCorner: Boolean = true): Boolean {
+        fun previewHotzonesNow(previewEdge: Boolean = true, previewCorner: Boolean = false): Boolean {
             val svc = activeInstanceRef?.get() ?: return false
             val cfg = svc.latestGestureConfig
             svc.edgeOverlayManager?.showHotzonePreviewNow(
                 config = cfg,
                 previewEdge = previewEdge && cfg.edgeStripEnabled,
-                previewCorner = previewCorner && cfg.cornerHotzoneMode != CornerHotzoneMode.OFF
+                previewCorner = false
             )
             return true
         }

@@ -76,33 +76,25 @@ class CrossAppEdgeOverlayManager(
         edgeJustTurnedOff: Boolean = false,
         cornerJustTurnedOff: Boolean = false
     ) {
-        val prev = currentConfig
-        currentConfig = config
+        val sanitized = config.copy(cornerHotzoneMode = CornerHotzoneMode.OFF)
+        currentConfig = sanitized
         mainHandler.post {
-            if (!isTemporarilyHidden) {
-                if (config.edgeStripEnabled) {
-                    attachOrUpdateEdgeStripInternal(config)
-                } else {
-                    removeEdgeStripInternal()
-                }
-                if (config.cornerHotzoneMode != CornerHotzoneMode.OFF) {
-                    attachOrUpdateCornerHotzoneInternal(config)
-                } else {
-                    removeCornerHotzoneInternal()
-                }
+            // Top-corner hotzone has been permanently removed so it never blocks top-right buttons (e.g. Pinduoduo Share).
+            removeCornerHotzoneInternal()
+            if (!isTemporarilyHidden && sanitized.edgeStripEnabled) {
+                attachOrUpdateEdgeStripInternal(sanitized)
             } else {
                 removeEdgeStripInternal()
-                removeCornerHotzoneInternal()
             }
 
-            if (showBriefCalibrationPulse || edgeJustTurnedOff || cornerJustTurnedOff) {
+            if (showBriefCalibrationPulse || edgeJustTurnedOff) {
                 showHotzonePreviewInternal(
-                    config = config,
-                    previewEdge = config.edgeStripEnabled || edgeJustTurnedOff,
-                    previewCorner = config.cornerHotzoneMode != CornerHotzoneMode.OFF || cornerJustTurnedOff,
-                    edgeOffHint = edgeJustTurnedOff && !config.edgeStripEnabled,
-                    cornerOffHint = cornerJustTurnedOff && config.cornerHotzoneMode == CornerHotzoneMode.OFF,
-                    previousCornerMode = prev.cornerHotzoneMode
+                    config = sanitized,
+                    previewEdge = sanitized.edgeStripEnabled || edgeJustTurnedOff,
+                    previewCorner = false,
+                    edgeOffHint = edgeJustTurnedOff && !sanitized.edgeStripEnabled,
+                    cornerOffHint = false,
+                    previousCornerMode = CornerHotzoneMode.OFF
                 )
             }
         }
@@ -111,16 +103,16 @@ class CrossAppEdgeOverlayManager(
     fun showHotzonePreviewNow(
         config: CustomGestureConfig = currentConfig,
         previewEdge: Boolean = config.edgeStripEnabled,
-        previewCorner: Boolean = config.cornerHotzoneMode != CornerHotzoneMode.OFF
+        previewCorner: Boolean = false
     ) {
         mainHandler.post {
             showHotzonePreviewInternal(
-                config = config,
+                config = config.copy(cornerHotzoneMode = CornerHotzoneMode.OFF),
                 previewEdge = previewEdge,
-                previewCorner = previewCorner,
+                previewCorner = false,
                 edgeOffHint = false,
                 cornerOffHint = false,
-                previousCornerMode = config.cornerHotzoneMode
+                previousCornerMode = CornerHotzoneMode.OFF
             )
         }
     }
@@ -129,16 +121,11 @@ class CrossAppEdgeOverlayManager(
         if (isTemporarilyHidden == hidden) return
         isTemporarilyHidden = hidden
         mainHandler.post {
+            removeCornerHotzoneInternal()
             if (hidden) {
                 removeEdgeStripInternal()
-                removeCornerHotzoneInternal()
-            } else {
-                if (currentConfig.edgeStripEnabled) {
-                    attachOrUpdateEdgeStripInternal(currentConfig)
-                }
-                if (currentConfig.cornerHotzoneMode != CornerHotzoneMode.OFF) {
-                    attachOrUpdateCornerHotzoneInternal(currentConfig)
-                }
+            } else if (currentConfig.edgeStripEnabled) {
+                attachOrUpdateEdgeStripInternal(currentConfig)
             }
         }
     }

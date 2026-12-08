@@ -7,4 +7,4 @@
     android:canRetrieveWindowContent="true"
     android:canTakeScreenshot="true"
     android:description="@string/auto_accessibility_service_desc"
-    android:notificationTimeout="250" />
+    android:notificationTimeout="450" />

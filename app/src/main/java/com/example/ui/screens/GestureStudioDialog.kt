@@ -680,11 +680,11 @@ fun GestureStudioDialog(
                         HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
                         Spacer(Modifier.height(10.dp))
 
-                        // Mode 2: Hardware Volume Key Trigger (2x2 clean grid, zero-volume-drift)
-                        Text("方式 2 · 实体音量键触发（零音量条干扰 · 最稳）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                        // Mode 2: Hardware Volume Key Trigger (2x2 clean grid, zero-volume-drift + continuous hold-to-adjust preserved)
+                        Text("方式 2 · 实体音量键触发（保留长按连调音量 · 零误触）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.height(3.dp))
                         Text(
-                            text = "已开启系统级硬件按键事件过滤（canRequestFilterKeyEvents），触发时全程阻断系统音量条；若从旧版升级后仍弹音量条，请在「系统无障碍」中将光羽开关重新关闭再打开一次即可生效。",
+                            text = "触发补记时全程阻断音量条；「同时按上下键」与「双击音量减」现已完整保留单键长按连续快速调节音量！若从旧版升级后仍弹音量条，请在系统无障碍中关闭再重开光羽开关。",
                             style = MaterialTheme.typography.labelSmall,
                             color = luma.textSecondary
                         )
@@ -711,7 +711,7 @@ fun GestureStudioDialog(
                                             horizontalAlignment = Alignment.Start
                                         ) {
                                             Text(
-                                                text = if (mode == VolumeKeyTriggerMode.LONG_PRESS_DOWN) "${mode.label}（推荐）" else mode.label,
+                                                text = if (mode == VolumeKeyTriggerMode.VOLUME_CHORD) "${mode.label}（推荐）" else mode.label,
                                                 style = MaterialTheme.typography.labelMedium,
                                                 color = if (selected) luma.fabContent else luma.textPrimary,
                                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
@@ -719,9 +719,9 @@ fun GestureStudioDialog(
                                             )
                                             Text(
                                                 text = when (mode) {
-                                                    VolumeKeyTriggerMode.LONG_PRESS_DOWN -> "按住 0.4 秒 · 零音量条"
-                                                    VolumeKeyTriggerMode.DOUBLE_PRESS_DOWN -> "0.32 秒内连按 2 次"
-                                                    VolumeKeyTriggerMode.VOLUME_CHORD -> "同时轻按音量上+下"
+                                                    VolumeKeyTriggerMode.LONG_PRESS_DOWN -> "按住 0.4 秒 · 仅短按降音量"
+                                                    VolumeKeyTriggerMode.DOUBLE_PRESS_DOWN -> "连按 2 次 · 保留长按连调"
+                                                    VolumeKeyTriggerMode.VOLUME_CHORD -> "上+下轻按 · 保留长按连调"
                                                     VolumeKeyTriggerMode.OFF -> "暂不监听音量键"
                                                 },
                                                 style = MaterialTheme.typography.labelSmall,
@@ -772,14 +772,14 @@ fun GestureStudioDialog(
                         HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
                         Spacer(Modifier.height(10.dp))
 
-                        // Mode 4: Quick Settings Tile Direct In-Place Capture
+                        // Mode 3: Quick Settings Tile Direct In-Place Capture
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("方式 4 · 下拉控制中心磁贴直接原地补记", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("方式 3 · 下拉控制中心磁贴直接原地补记", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                                 Text(
                                     text = "在系统控制中心添加「光羽补记当前页」磁贴，点击自动收起通知栏并识别原页面",
                                     style = MaterialTheme.typography.labelSmall,
@@ -792,6 +792,29 @@ fun GestureStudioDialog(
                                     onSetEdgeStripConfig(null, null, null, null, null, null, null, null, enabled, null)
                                 },
                                 modifier = Modifier.testTag("switch_qs_tile_direct_capture")
+                            )
+                        }
+
+                        Spacer(Modifier.height(10.dp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(luma.subtleFill)
+                                .border(0.6.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 11.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "三阶智能识别 · 先无障碍控件树直读，后截屏兜底",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.textPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "① 触发补记后先用无障碍 5ms 直读页面文字控件（不截屏、零错字、极省电）；② 仅在拼多多/小程序等防抓取画布页才静默内存截屏走内置 PP-OCRv5（绝不存相册）；③ 你在确认胶囊中修改过的分类或账户会自动写入 0ms 自学习记忆，越用越准。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.textSecondary
                             )
                         }
 

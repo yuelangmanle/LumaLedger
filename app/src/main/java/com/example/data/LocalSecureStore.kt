@@ -232,7 +232,7 @@ class LocalSecureStore(private val context: Context) {
                     edgeLongPressCapture = prefs[Keys.EDGE_LONG_PRESS_CAPTURE] ?: defaultGesture.edgeLongPressCapture,
                     edgeSwipeDownCapture = prefs[Keys.EDGE_SWIPE_DOWN_CAPTURE] ?: defaultGesture.edgeSwipeDownCapture,
                     volumeKeyTriggerMode = VolumeKeyTriggerMode.fromKey(prefs[Keys.VOLUME_KEY_TRIGGER_MODE]),
-                    cornerHotzoneMode = CornerHotzoneMode.fromKey(prefs[Keys.CORNER_HOTZONE_MODE]),
+                    cornerHotzoneMode = CornerHotzoneMode.OFF,
                     qsTileDirectCapture = prefs[Keys.QS_TILE_DIRECT_CAPTURE] ?: defaultGesture.qsTileDirectCapture,
                     captureResultMode = GestureCaptureResultMode.fromKey(prefs[Keys.CAPTURE_RESULT_MODE])
                 ),

@@ -2,6 +2,20 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [3.2.0] - Build 15 (2026-12)
+
+### Lingering Top-Corner Hotzone Eliminated & Clean 1–2–3 Trigger Numbering
+- **Permanent Corner Hotzone Removal**: Force-disabled legacy saved `cornerHotzoneMode` (`TOP_RIGHT`/`TOP_LEFT`) in both `LocalSecureStore` and `CrossAppEdgeOverlayManager`, immediately detaching any stale top-right overlay so buttons like Pinduoduo's top-right Share icon are never blocked or accidentally long-pressed.
+- **Clean 3-Trigger Numbering**: Renumbered「下拉控制中心磁贴」from `方式 4` to `方式 3` so all three cross-app capture methods (`方式 1 / 方式 2 / 方式 3`) align cleanly.
+
+### Native Long-Press Continuous Volume Ramping Preserved
+- **Full Hold-to-Ramp Volume Recovery**: Rebuilt `PaymentAccessibilityService.onKeyEvent` so **`同时按上下键（推荐）`** and **`双击音量减`** detect single-key holds (`> 195–240ms` or `repeatCount > 0`) and seamlessly trigger smooth `85ms` continuous `AudioManager` volume ramping until key release — completely preserving native long-press fast volume adjustment while still blocking the volume bar when the bookkeeping shortcut fires.
+
+### Battery Optimization, High-Contrast Segmented Control & Self-Learning Polish
+- **Major Battery Drain Reduction**: Removed the continuous 120Hz `rememberInfiniteTransition` GPU shimmer on `LumaAuroraHeroCard` (replaced with zero-idle `drawWithCache` metallic sheen), raised Accessibility `notificationTimeout` from `250ms` to `450ms`, added a screen-off `PowerManager.isInteractive` guard, and throttled passive scroll `TYPE_WINDOW_CONTENT_CHANGED` tree walks to `>= 1.4s` cooldown while keeping instant detection on page transitions.
+- **High-Contrast `LumaSegmentedControl`**: Upgraded the recessed track and sculpted obsidian/ivory active thumb so toggles like「故障自动顺延 / 多模型轮番调用」pop unmistakably in both Light and Dark mode.
+- **In-Island 0ms Self-Learning Memory**: Tweaking a category or account on the quick-confirm capsule now immediately saves a `LearnedCorrectionRule` for that merchant so future captures become smarter automatically, paired with a clear 3-stage capture guide (Accessibility tree first -> silent memory screenshot OCR fallback -> optional cloud refinement).
+
 ## [3.1.0] - Build 14 (2026-12)
 
 ### Real Xiaomi HyperOS 3/4 Super Island & Android 16 System Live Updates

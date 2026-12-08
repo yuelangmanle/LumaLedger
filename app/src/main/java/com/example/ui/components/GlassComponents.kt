@@ -369,21 +369,13 @@ fun LumaAuroraHeroCard(
 ) {
     val luma = LocalLumaColors.current
     val shape = RoundedCornerShape(24.dp)
-    val sheenTransition = rememberInfiniteTransition(label = "hero_satin_sheen")
-    val sheenDrift by sheenTransition.animateFloat(
-        initialValue = -0.12f,
-        targetValue = 0.14f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 8400, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "hero_sheen_drift"
-    )
-    val surfaceBrush = Brush.linearGradient(
-        colors = listOf(luma.heroStart, luma.heroEnd),
-        start = Offset(0f, 0f),
-        end = Offset(900f, 700f)
-    )
+    val surfaceBrush = remember(luma.heroStart, luma.heroEnd) {
+        Brush.linearGradient(
+            colors = listOf(luma.heroStart, luma.heroEnd),
+            start = Offset(0f, 0f),
+            end = Offset(900f, 700f)
+        )
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -395,31 +387,36 @@ fun LumaAuroraHeroCard(
             )
             .clip(shape)
             .background(surfaceBrush)
-            .drawBehind {
-                val shiftX = size.width * sheenDrift
-                drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = 0.065f),
-                            Color.Transparent
-                        ),
-                        start = Offset(shiftX, size.height * 0.18f),
-                        end = Offset(size.width + shiftX, size.height * 0.85f)
+            .drawWithCache {
+                val sheenBrush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color.White.copy(alpha = 0.068f),
+                        Color.Transparent
                     ),
-                    start = Offset(-size.width * 0.12f + shiftX, size.height * 0.14f),
-                    end = Offset(size.width * 1.12f + shiftX, size.height * 0.80f),
-                    strokeWidth = size.height * 0.42f
+                    start = Offset(0f, size.height * 0.16f),
+                    end = Offset(size.width, size.height * 0.84f)
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(accentPrimary.copy(alpha = 0.24f), Color.Transparent),
-                        center = Offset(size.width * (0.90f + sheenDrift * 0.18f), size.height * 0.10f),
-                        radius = size.width * 0.58f
-                    ),
-                    radius = size.width * 0.58f,
-                    center = Offset(size.width * (0.90f + sheenDrift * 0.18f), size.height * 0.10f)
+                val glowCenter = Offset(size.width * 0.90f, size.height * 0.10f)
+                val glowRadius = (size.width * 0.58f).coerceAtLeast(1f)
+                val glowBrush = Brush.radialGradient(
+                    colors = listOf(accentPrimary.copy(alpha = 0.24f), Color.Transparent),
+                    center = glowCenter,
+                    radius = glowRadius
                 )
+                onDrawBehind {
+                    drawLine(
+                        brush = sheenBrush,
+                        start = Offset(-size.width * 0.12f, size.height * 0.14f),
+                        end = Offset(size.width * 1.12f, size.height * 0.80f),
+                        strokeWidth = size.height * 0.42f
+                    )
+                    drawCircle(
+                        brush = glowBrush,
+                        radius = glowRadius,
+                        center = glowCenter
+                    )
+                }
             }
             .border(
                 width = 0.85.dp,
@@ -504,17 +501,20 @@ fun LumaSegmentedControl(
         label = "seg_stretch"
     )
 
+    val trackColor = if (luma.isDark) {
+        Color.White.copy(alpha = 0.09f)
+    } else {
+        Color(0xFFE7E3DA).copy(alpha = 0.88f)
+    }
+    val thumbShape = RoundedCornerShape(13.dp)
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
-            .lumaLiquidGlass(
-                shape = shape,
-                elevation = 2.dp,
-                tintAlpha = if (luma.isDark) 0.58f else 0.52f,
-                borderWidth = 0.65.dp,
-                highlightBias = if (count > 1) animatedPos / (count - 1) else 0.5f
-            )
+            .clip(shape)
+            .background(trackColor)
+            .border(0.75.dp, luma.glassBorderSubtle, shape)
             .padding(3.dp)
     ) {
         val segmentWidthPx = with(density) { (maxWidth / count).toPx().coerceAtLeast(1f) }
@@ -551,20 +551,28 @@ fun LumaSegmentedControl(
                     )
                 }
         ) {
+            // High-contrast sculpted Obsidian / Ivory active pill (unmistakable in both Light & Dark mode!)
             Box(
                 modifier = Modifier
                     .offset { IntOffset((animatedPos * segmentWidthPx).roundToInt(), 0) }
                     .width(segmentWidth)
                     .fillMaxHeight()
-                    .lumaLiquidGlass(
-                        shape = RoundedCornerShape(13.dp),
+                    .graphicsLayer {
+                        scaleX = lensStretch
+                        scaleY = if (isDragging) 1.03f else 1f
+                    }
+                    .shadow(
                         elevation = 4.dp,
-                        tintAlpha = if (luma.isDark) 0.52f else 0.92f,
-                        borderWidth = 0.8.dp,
-                        stretchX = lensStretch,
-                        stretchY = if (isDragging) 1.03f else 1f,
-                        highlightBias = if (count > 1) animatedPos / (count - 1) else 0.5f,
-                        isActiveLens = true
+                        shape = thumbShape,
+                        ambientColor = Color.Black.copy(alpha = 0.22f),
+                        spotColor = Color.Black.copy(alpha = 0.22f)
+                    )
+                    .clip(thumbShape)
+                    .background(luma.fabContainer)
+                    .border(
+                        width = 0.75.dp,
+                        color = if (luma.isDark) Color.White.copy(alpha = 0.25f) else luma.champagne.copy(alpha = 0.42f),
+                        shape = thumbShape
                     )
             )
             Row(modifier = Modifier.fillMaxSize()) {
@@ -575,7 +583,7 @@ fun LumaSegmentedControl(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(13.dp))
+                            .clip(thumbShape)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null
@@ -591,7 +599,7 @@ fun LumaSegmentedControl(
                             text = label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (proximity > 0.5f) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (proximity > 0.5f) luma.textPrimary else luma.textSecondary,
+                            color = if (proximity > 0.5f) luma.fabContent else luma.textSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.graphicsLayer {
