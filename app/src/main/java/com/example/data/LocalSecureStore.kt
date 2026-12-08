@@ -166,6 +166,7 @@ class LocalSecureStore(private val context: Context) {
         val EDGE_SIDE = stringPreferencesKey("edge_side")
         val EDGE_VERTICAL_FRACTION = floatPreferencesKey("edge_vertical_fraction")
         val EDGE_HEIGHT_DP = intPreferencesKey("edge_height_dp")
+        val EDGE_WIDTH_DP = intPreferencesKey("edge_width_dp")
         val EDGE_LONG_PRESS_CAPTURE = booleanPreferencesKey("edge_long_press_capture")
         val EDGE_SWIPE_DOWN_CAPTURE = booleanPreferencesKey("edge_swipe_down_capture")
         val VOLUME_KEY_TRIGGER_MODE = stringPreferencesKey("volume_key_trigger_mode")
@@ -228,7 +229,8 @@ class LocalSecureStore(private val context: Context) {
                     edgeStripEnabled = prefs[Keys.EDGE_STRIP_ENABLED] ?: defaultGesture.edgeStripEnabled,
                     edgeSide = EdgeSide.fromKey(prefs[Keys.EDGE_SIDE]),
                     edgeVerticalFraction = (prefs[Keys.EDGE_VERTICAL_FRACTION] ?: defaultGesture.edgeVerticalFraction).coerceIn(0.10f, 0.72f),
-                    edgeHeightDp = (prefs[Keys.EDGE_HEIGHT_DP] ?: defaultGesture.edgeHeightDp).coerceIn(88, 260),
+                    edgeHeightDp = (prefs[Keys.EDGE_HEIGHT_DP] ?: defaultGesture.edgeHeightDp).coerceIn(88, 280),
+                    edgeWidthDp = (prefs[Keys.EDGE_WIDTH_DP] ?: defaultGesture.edgeWidthDp).coerceIn(18, 48),
                     edgeLongPressCapture = prefs[Keys.EDGE_LONG_PRESS_CAPTURE] ?: defaultGesture.edgeLongPressCapture,
                     edgeSwipeDownCapture = prefs[Keys.EDGE_SWIPE_DOWN_CAPTURE] ?: defaultGesture.edgeSwipeDownCapture,
                     volumeKeyTriggerMode = VolumeKeyTriggerMode.fromKey(prefs[Keys.VOLUME_KEY_TRIGGER_MODE]),
@@ -305,10 +307,22 @@ class LocalSecureStore(private val context: Context) {
 
     suspend fun saveCloudModelPool(config: CloudModelPoolConfig) {
         val cleanRoutes = config.routeIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(16)
+        val cleanUses = JSONObject().apply {
+            config.usesPerRoute.forEach { (k, v) ->
+                if (k in cleanRoutes && v > 1) put(k, v.coerceIn(1, 20))
+            }
+        }
+        val cleanVision = JSONObject().apply {
+            config.visionOverrides.forEach { (k, v) ->
+                if (k in cleanRoutes) put(k, v)
+            }
+        }
         val json = JSONObject().apply {
             put("enabled", config.enabled)
             put("strategy", config.strategy.name)
             put("routeIds", JSONArray(cleanRoutes))
+            put("usesPerRoute", cleanUses)
+            put("visionOverrides", cleanVision)
         }.toString()
         context.lumaDataStore.edit { it[Keys.CLOUD_MODEL_POOL_JSON] = json }
     }
@@ -326,10 +340,29 @@ class LocalSecureStore(private val context: Context) {
                     }
                 }
             }.distinct()
+            val usesMap = mutableMapOf<String, Int>()
+            obj.optJSONObject("usesPerRoute")?.let { uObj ->
+                val keys = uObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = uObj.optInt(k, 1).coerceIn(1, 20)
+                    if (v > 1) usesMap[k] = v
+                }
+            }
+            val visionMap = mutableMapOf<String, Boolean>()
+            obj.optJSONObject("visionOverrides")?.let { vObj ->
+                val keys = vObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    visionMap[k] = vObj.optBoolean(k, false)
+                }
+            }
             CloudModelPoolConfig(
                 enabled = obj.optBoolean("enabled", false),
                 strategy = CloudPoolStrategy.fromKey(obj.optString("strategy", CloudPoolStrategy.FAILOVER.name)),
-                routeIds = routes
+                routeIds = routes,
+                usesPerRoute = usesMap,
+                visionOverrides = visionMap
             )
         }.getOrDefault(CloudModelPoolConfig())
     }
@@ -576,6 +609,7 @@ class LocalSecureStore(private val context: Context) {
         side: EdgeSide? = null,
         verticalFraction: Float? = null,
         heightDp: Int? = null,
+        widthDp: Int? = null,
         longPressCapture: Boolean? = null,
         swipeDownCapture: Boolean? = null,
         volumeKeyMode: VolumeKeyTriggerMode? = null,
@@ -587,7 +621,8 @@ class LocalSecureStore(private val context: Context) {
             enabled?.let { prefs[Keys.EDGE_STRIP_ENABLED] = it }
             side?.let { prefs[Keys.EDGE_SIDE] = it.name }
             verticalFraction?.let { prefs[Keys.EDGE_VERTICAL_FRACTION] = it.coerceIn(0.10f, 0.72f) }
-            heightDp?.let { prefs[Keys.EDGE_HEIGHT_DP] = it.coerceIn(88, 260) }
+            heightDp?.let { prefs[Keys.EDGE_HEIGHT_DP] = it.coerceIn(88, 280) }
+            widthDp?.let { prefs[Keys.EDGE_WIDTH_DP] = it.coerceIn(18, 48) }
             longPressCapture?.let { prefs[Keys.EDGE_LONG_PRESS_CAPTURE] = it }
             swipeDownCapture?.let { prefs[Keys.EDGE_SWIPE_DOWN_CAPTURE] = it }
             volumeKeyMode?.let { prefs[Keys.VOLUME_KEY_TRIGGER_MODE] = it.name }

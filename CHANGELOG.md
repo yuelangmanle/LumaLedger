@@ -2,6 +2,26 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [3.3.0] - Build 16 (2026-12)
+
+### Side Edge Strip Direct-Capture Upgrade & Tunable Hotzone Geometry
+- **Zero Accidental Gesture Pad**: Completely detached the legacy Stroke Pad (`光羽手势画板`) from the side edge strip; downward flick, inward flick, and `0.24s` hold on the side strip now all reliably trigger direct in-place bookkeeping with `900ms` anti-bounce protection.
+- **Adjustable Hotzone Range (`位置 / 长度 / 感应宽度`)**: Added live sliders for vertical position (`12%–70%`), strip length (`96–280dp`), and touch width (`18–48dp`) with instant real-size Champagne Gold edge preview overlays showing exact dimensions.
+
+### Major Page Recognition Accuracy Fixes (Pinduoduo / E-Commerce Orders)
+- **Split-Decimal Stitching (`¥7` + `.6` -> `¥7.60`)**: Fixed spatial row clustering and split-span merging so styled decimal prices like `实付: ¥` + `7` + `.6` + `(免运费)` never truncate to `¥7.00`.
+- **Masked Phone Number Exclusion**: Fixed `FundingAccountResolver` so recipient phone numbers like `199****1241` are stripped prior to card-tail detection and never misclassified as bank card `尾号1241`.
+- **Logistics & Order-Chrome Filtering**: Expanded noise filters across both 2D OCR and Accessibility node parsers to exclude logistics trajectories (`物流轨迹`, `您的快件离开…`, `转运中心`), recipient addresses, `7天价保`, `品牌认证`, and action buttons, accurately extracting the store/product name.
+
+### Interactive Super Island Capsule: On-the-Fly Model/Mode Switching & Inline Edit
+- **Quick Re-Scan Mode/Model Switcher**: Added compact `离线OCR` / `✦ 云端视觉` / `⇄ 换模型` pills right inside the expanded confirmation island to re-recognize the cached screen with another engine or the next multimodal cloud model without dismissing the capsule.
+- **In-Capsule Inline Editing (`✎ 编辑`)**: Tap `✎ 编辑` directly on the expanded island to edit Expense/Income/Refund direction, merchant/note, and amount in place (dynamically toggling window focus & IME) before booking and teaching 0ms self-learning memory.
+
+### Multi-Model Pool: Multimodal Auto-Skip, Per-Model Quotas & Group Drag Reordering
+- **Multimodal vs. Pure-Text Badges & Vision Auto-Skip**: Each model in the pool displays a tappable `✦ 视觉多模态` or `Aa 纯文本` capability badge (supporting manual calibration), and visual recognition tasks strictly skip pure-text models automatically.
+- **Per-Model Rotation Quota (`用 N 次切换`)**: Configure how many consecutive calls each model handles (`1–20` uses) before rotating to the next model in Round-Robin mode.
+- **Long-Press & Multi-Select Group Drag-to-Reorder**: Replaced static up/down arrows with spring-animated long-press dragging and a `多选拖动` mode allowing multi-selected models to be dragged together as a stacked deck or sent to top/bottom with tactile haptic feedback.
+
 ## [3.2.0] - Build 15 (2026-12)
 
 ### Lingering Top-Corner Hotzone Eliminated & Clean 1–2–3 Trigger Numbering

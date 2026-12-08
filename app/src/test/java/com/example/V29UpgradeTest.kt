@@ -528,15 +528,14 @@ class V29UpgradeTest {
         assertEquals(listOf("sensenova-6.8-flash-lite", "sensenova-6.8-flash", "deepseek-chat"), secondRun.map { it.modelName })
         assertEquals(listOf("sensenova-6.8-flash", "deepseek-chat", "sensenova-6.8-flash-lite"), thirdRun.map { it.modelName })
 
-        // 3. requireVision = true lifts vision-capable models ahead of text-only models
+        // 3. requireVision = true automatically skips pure-text models (deepseek-chat) and keeps vision models in order
         val visionOrder = com.example.ai.CloudModelPoolScheduler.buildAttemptOrder(
             pool = failoverPool,
             profiles = profiles,
             primaryProfile = null,
             requireVision = true
         )
-        assertEquals("sensenova-6.8-flash-lite", visionOrder.first().modelName)
-        assertEquals("deepseek-chat", visionOrder.last().modelName)
+        assertEquals(listOf("sensenova-6.8-flash-lite", "sensenova-6.8-flash"), visionOrder.map { it.modelName })
     }
 
     @Test

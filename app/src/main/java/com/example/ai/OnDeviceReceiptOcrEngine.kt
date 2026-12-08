@@ -352,9 +352,11 @@ object ReceiptOcrTextParser {
     private val OCR_DECIMAL_COMMA_FIX_REGEX = Regex("""(\d+)\s*[,，]\s*(\d{2})(?!\d)""")
     private val OCR_Y_CURRENCY_FIX_REGEX = Regex("""(^|[\s:：+-])([YyҰ])\s*(?=\d{1,5}(?:[.,·，。]\d{1,2})|\d{1,3}(?:\s*元|\s*$))""")
     private val CURRENCY_SPACE_FIX_REGEX = Regex("""([+-]?)\s*([¥￥])\s+(\d)""")
-    private val SPLIT_PREFIX_TOKEN_REGEX = Regex("""^[+-]?[¥￥]?$""")
-    private val SPLIT_INT_TOKEN_REGEX = Regex("""^[+-]?(?:[¥￥])?\d{1,6}(?:,\d{3})*\.?$""")
-    private val SPLIT_DEC_TOKEN_REGEX = Regex("""^\.?\d{1,2}元?$""")
+    private val SPLIT_PREFIX_TOKEN_REGEX = Regex("""^(?:实付(?:款|金额)?\s*[:：]?\s*)?[+-]?[¥￥]?$""")
+    private val SPLIT_INT_TOKEN_REGEX = Regex("""^(?:(?:实付(?:款|金额)?|合计|应付|总计)\s*[:：]?\s*)?[+-]?(?:[¥￥])?\d{1,6}(?:,\d{3})*\.?$""")
+    private val SPLIT_DEC_TOKEN_REGEX = Regex("""^\.\d{1,2}(?:\s*[（(][^）)]{1,10}[）)]|\s*元)?$""")
+    private val SPLIT_TRAILING_INT_REGEX = Regex(""".*(?:¥|￥|实付(?:款|金额)?\s*[:：]?\s*)\d{1,6}$""")
+    private val MASKED_PHONE_OR_ADDR_REGEX = Regex("""(?:1[3-9]\d\*{3,4}\d{4}|^.{0,10}(?:省|市|区|县|镇|乡|街道|幼儿园|小学|中学|大学|小区|大厦|号楼|转运中心|分拨中心).*)""")
     private val OCR_HOMOGLYPH_FIXES = listOf(
         "实付教" to "实付款",
         "实忖款" to "实付款",
@@ -383,12 +385,12 @@ object ReceiptOcrTextParser {
         """(?:订单(?:编)?号|退款(?:编)?号|售后单号|交易单号)\s*[：:]*\s*([A-Za-z0-9\-]{8,32})"""
     )
 
-    private val DISCOUNT_OR_ORIG_NOISE_REGEX = Regex("""(?:立减|优惠|折扣|满减|抵扣|原价|红包|省|减免|运费险|配送费|包装费|找零|抹零|余额|积分|单价|数量)""")
+    private val DISCOUNT_OR_ORIG_NOISE_REGEX = Regex("""(?:立减|优惠|折扣|满减|抵扣|原价|红包|省|减免|运费险|配送费|包装费|找零|抹零|余额|积分|单价|数量|补贴后共优惠|券后|已拼|已抢)""")
     private val STATUS_BAR_NOISE_REGEX = Regex("""^(?:\d{1,2}:\d{2}|[45]G|Wi-?Fi|HD|VoLTE|\d{1,3}%|\d+(?:\.\d+)?\s*[KMG]B/s|中国移动|中国联通|中国电信)$""", RegexOption.IGNORE_CASE)
     private val FULL_DATETIME_EXTRACT_REGEX = Regex("""(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号]?(?:\s+(\d{1,2}):(\d{2}))?""")
     private val MONTH_DAY_DATETIME_REGEX = Regex("""(?<!\d)(\d{1,2})[-/月](\d{1,2})[日号]?\s+(\d{1,2}):(\d{2})""")
     private val RELATIVE_DAY_TIME_REGEX = Regex("""(今天|昨天|前天)\s*(\d{1,2}):(\d{2})""")
-    private val LOGISTICS_TIME_REGEX = Regex("""^\d+\s*(?:小时|分钟|天)前.*""")
+    private val LOGISTICS_TIME_REGEX = Regex("""^(?:\d+\s*(?:小时|分钟|天)前|(?:今天|昨天|前天|刚刚)\s*\d{1,2}:\d{2}).*""")
     private val QUANTITY_SPEC_ONLY_REGEX = Regex("""^(?:[xX×]\s*\d+|共\s*\d+\s*件(?:\s*商品)?)$""")
 
     private val REFUND_DETAIL_MARKERS = listOf(
@@ -414,24 +416,31 @@ object ReceiptOcrTextParser {
         "极兔速递", "顺丰速运", "申通快递", "中国邮政", "京东物流", "德邦快递", "菜鸟驿站",
         "圆通", "中通", "韵达", "极兔", "顺丰", "申通", "邮政", "查看物流", "确认收货",
         "删除订单", "售后详情", "钱款去向", "再来一单", "去评价", "申请售后", "联系卖家",
+        "联系商家", "分享商品", "申请退款", "再次拼单", "商品快照", "发生交易争议", "可作为判断依据",
+        "物流轨迹", "您的快件", "快件离开", "转运中心", "分拨中心", "已发往", "预计明天送达",
+        "预计今日送达", "预计送达", "7天价保", "品牌认证", "官方认证", "补贴后共优惠", "免运费",
         "联系客服", "官方客服", "延长收货", "催发货", "修改地址", "退换无忧", "退货包运费",
-        "极速退款", "假一赔十", "正品险", "7天无理由", "七天无理由", "坏果包赔", "免拼卡",
+        "退货包运费保障中", "极速退款", "假一赔十", "正品险", "7天无理由", "7天无理由退货",
+        "七天无理由", "坏果包赔", "免拼卡", "已包邮", "保税仓发货", "收藏的商品", "限购1件",
         "已收到货", "未收到货", "退货退款", "仅退款", "撤销申请", "修改申请", "平台介入",
         "协商历史", "退款详情", "退款原因", "退款编号", "申请时间", "申请金额", "退款金额",
-        "退款去向", "售后进度", "物流单号", "退货物流"
+        "退款去向", "售后进度", "物流单号", "退货物流", "猜你喜欢", "为你推荐"
     )
 
     private val UI_NOISE_LINES = listOf(
         "删除订单", "售后详情", "钱款去向", "再来一单", "查看物流", "确认收货", "评价", "待收货",
         "待发货", "待付款", "待分享", "待评价", "交易成功", "交易关闭", "已取消", "退款成功",
         "退款中", "已退款", "支付成功", "付款成功", "收款成功", "免运费", "退货包运费",
+        "退货包运费保障中", "7天价保", "7天无理由退货", "品牌认证", "分享商品", "联系商家",
+        "申请退款", "再次拼单", "商品快照", "发生交易争议", "可作为判断依据", "物流轨迹",
+        "您的快件", "转运中心", "已发往", "预计明天送达", "预计今日送达", "运输中",
         "退换无忧", "联系客服", "官方客服", "全部订单", "我的订单", "复制", "详情", "展开",
-        "收起", "开发票", "申请售后", "查看账单", "订单编号", "退款编号", "下单时间", "申请时间",
+        "收起", "开发票", "申请售后", "查看账单", "订单编号", "订单号", "退款编号", "下单时间", "申请时间",
         "退款时间", "付款时间", "支付时间", "交易时间", "支付方式", "付款方式", "商户单号",
         "交易单号", "当前状态", "收货地址", "账单详情", "退款详情", "完成", "返回商家",
         "账单分类", "对此订单有疑惑", "常见问题", "查看往来记录", "标签和备注", "记一笔",
         "收款方备注", "全部交易类型", "统计", "筛选", "收支明细", "账单", "欢迎光临",
-        "谢谢惠顾", "请保管好小票", "全部", "今日快递"
+        "谢谢惠顾", "请保管好小票", "全部", "今日快递", "补贴后共优惠"
     )
 
     private val BILL_DETAIL_MARKERS = listOf(
@@ -835,6 +844,7 @@ object ReceiptOcrTextParser {
         if (STATUS_BAR_NOISE_REGEX.matches(t)) return true
         if (LOGISTICS_TIME_REGEX.matches(t)) return true
         if (QUANTITY_SPEC_ONLY_REGEX.matches(t)) return true
+        if (MASKED_PHONE_OR_ADDR_REGEX.containsMatchIn(t)) return true
         if (ECOMMERCE_CHROME_AND_LOGISTICS_NOISE.any { kw -> t == kw || t.contains(kw) }) return true
         return false
     }
@@ -964,6 +974,7 @@ object ReceiptOcrTextParser {
                 val curText = cur.text.trim()
                 val looksLikeAmountPrefix = SPLIT_PREFIX_TOKEN_REGEX.matches(curText) ||
                     SPLIT_INT_TOKEN_REGEX.matches(curText) ||
+                    SPLIT_TRAILING_INT_REGEX.matches(curText) ||
                     HERO_AMOUNT_REGEX.matches(curText)
                 if (!looksLikeAmountPrefix) break
 
@@ -973,20 +984,20 @@ object ReceiptOcrTextParser {
                     val maxH = max(cur.height, next.height)
                     val verticalOverlap = min(cur.bottom, next.bottom) - max(cur.top, next.top)
                     val baselineDelta = abs(cur.bottom - next.bottom)
-                    if (verticalOverlap < -maxH * 0.12f && baselineDelta > maxH * 0.45f) continue
+                    if (verticalOverlap < -maxH * 0.16f && baselineDelta > maxH * 0.55f) continue
 
                     val nextText = next.text.trim()
 
                     // Case 1: `next` sits immediately to the RIGHT of `cur`
                     val gapRight = next.left - cur.right
-                    val rightAdjacent = gapRight >= -min(cur.width, next.width) * 0.25f && gapRight <= maxH * 1.45f
+                    val rightAdjacent = gapRight >= -min(cur.width, next.width) * 0.25f && gapRight <= maxH * 1.65f
                     val canMergeRight = rightAdjacent && when {
                         SPLIT_PREFIX_TOKEN_REGEX.matches(curText) &&
                             (SPLIT_INT_TOKEN_REGEX.matches(nextText) || HERO_AMOUNT_REGEX.matches(nextText)) -> true
-                        SPLIT_INT_TOKEN_REGEX.matches(curText) &&
+                        (SPLIT_INT_TOKEN_REGEX.matches(curText) || SPLIT_TRAILING_INT_REGEX.matches(curText)) &&
                             (nextText.startsWith(".") || curText.endsWith(".")) &&
                             SPLIT_DEC_TOKEN_REGEX.matches(nextText) -> true
-                        SPLIT_INT_TOKEN_REGEX.matches(curText) && nextText == "元" -> true
+                        (SPLIT_INT_TOKEN_REGEX.matches(curText) || SPLIT_TRAILING_INT_REGEX.matches(curText)) && nextText == "元" -> true
                         else -> false
                     }
                     if (canMergeRight) {
@@ -1126,13 +1137,16 @@ object ReceiptOcrTextParser {
             val top = ordered.minOf { it.top }
             val bottom = ordered.maxOf { it.bottom }
             val maxH = ordered.maxOf { it.height }
+            val rawJoined = ordered.joinToString(" ") { it.text }
+            // Stitch split-price spaces inside a clustered row (e.g. "实付: ¥ 7 .6 (免运费)" -> "实付: ¥7.6 (免运费)")
+            val normalizedJoined = normalizeOcrToken(rawJoined)
             SpatialRow(
                 lines = ordered,
                 top = top,
                 bottom = bottom,
                 maxHeight = maxH,
                 centerY = (top + bottom) * 0.5f,
-                combinedText = ordered.joinToString(" ") { it.text }
+                combinedText = normalizedJoined
             )
         }
     }
@@ -1153,9 +1167,12 @@ object ReceiptOcrTextParser {
             val (key, value) = pair
             if (value.isBlank()) continue
 
-            if (merchant.isBlank() && KV_MERCHANT_KEYS.any { key.contains(it) }) {
+            if (merchant.isBlank() &&
+                KV_MERCHANT_KEYS.any { key == it || (it.length >= 3 && key.contains(it)) } &&
+                listOf("快照", "分享", "金额", "总价", "数量", "优惠", "运费", "争议").none { key.contains(it) }
+            ) {
                 val cleaned = value.replace(TRAILING_ARROW_REGEX, "").trim()
-                if (cleaned.length in 2..32 && UI_NOISE_LINES.none { cleaned == it }) {
+                if (cleaned.length in 2..32 && isValidMerchantCandidate(cleaned)) {
                     merchant = cleaned.take(22)
                 }
             }
@@ -1276,9 +1293,12 @@ object ReceiptOcrTextParser {
         if (DISCOUNT_OR_ORIG_NOISE_REGEX.containsMatchIn(line)) return false
         if (LOGISTICS_TIME_REGEX.matches(line)) return false
         if (QUANTITY_SPEC_ONLY_REGEX.matches(line)) return false
+        if (MASKED_PHONE_OR_ADDR_REGEX.containsMatchIn(line)) return false
         if (line.startsWith("实付") || line.startsWith("合计") || line.startsWith("总计")) return false
         if (line.contains("5G") || line.contains("KB/s")) return false
         if (TIME_PREFIX_LINE_REGEX.matches(line)) return false
+        if (RELATIVE_DAY_TIME_REGEX.containsMatchIn(line) && line.length <= 16) return false
+        if (DATE_TIME_STRIP_REGEX.matches(line.trim())) return false
         if (KV_MERCHANT_KEYS.any { line == it } || KV_ACCOUNT_KEYS.any { line == it } || KV_TIME_KEYS.any { line == it }) return false
         return true
     }

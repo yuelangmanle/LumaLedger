@@ -355,9 +355,12 @@ class LumaAiRepository(
                 profiles = prefs.apiProfiles,
                 primaryProfile = if (explicitPool) null else primaryProfile,
                 requireVision = requireVision,
-                advanceCursor = true
+                advanceCursor = true,
+                strictVisionOnly = requireVision
             )
             if (scheduled.isNotEmpty()) return scheduled
+            // If strict vision filtering skipped every pure-text model in the pool, do NOT send images to text-only models!
+            if (explicitPool && requireVision) return emptyList()
         }
         if (primaryProfile != null && primaryProfile.engineType == AiEngineType.CUSTOM_CLOUD_API) {
             return listOf(primaryProfile)
@@ -366,7 +369,7 @@ class LumaAiRepository(
         val allCustom = prefs.apiProfiles
             .filter { !it.isBuiltIn && it.engineType == AiEngineType.CUSTOM_CLOUD_API && it.baseUrl.isNotBlank() }
         return if (requireVision) {
-            allCustom.sortedByDescending { it.modelSupportsVision(it.modelName) }
+            allCustom.filter { it.modelSupportsVision(it.modelName) }
         } else {
             allCustom
         }
@@ -1228,8 +1231,9 @@ class LumaAiRepository(
         if (candidates.isEmpty()) {
             return AiParseResult(
                 drafts = ocrResult?.drafts.orEmpty(),
-                engineLabel = "${ocrResult?.templateLabel ?: "离线 2D OCR"}（模型池为空）",
-                requiresFirebaseNotice = false
+                engineLabel = "${ocrResult?.templateLabel ?: "离线 2D OCR"}（已跳过纯文本模型）",
+                requiresFirebaseNotice = false,
+                infoBanner = "模型池内暂未包含视觉多模态模型（视觉识别已自动跳过纯文本模型），已使用离线 2D OCR 完成识别。"
             )
         }
         var scaled: Bitmap? = null

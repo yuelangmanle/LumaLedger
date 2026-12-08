@@ -1297,6 +1297,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         side: EdgeSide? = null,
         verticalFraction: Float? = null,
         heightDp: Int? = null,
+        widthDp: Int? = null,
         longPressCapture: Boolean? = null,
         swipeDownCapture: Boolean? = null,
         volumeKeyMode: VolumeKeyTriggerMode? = null,
@@ -1309,6 +1310,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             side = side,
             verticalFraction = verticalFraction,
             heightDp = heightDp,
+            widthDp = widthDp,
             longPressCapture = longPressCapture,
             swipeDownCapture = swipeDownCapture,
             volumeKeyMode = volumeKeyMode,
@@ -1317,18 +1319,16 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             resultMode = resultMode
         )
         when {
-            enabled == true -> showToast("已开启侧边防冲突隐形热区（无悬浮球，沿边下滑即原地补记）")
-            enabled == false -> showToast("已关闭跨应用侧边隐形热区")
-            side != null -> showToast("热区已切换至${side.label}，边缘将高亮预览位置 1.8 秒")
-            verticalFraction != null -> showToast("已调整热区高度，边缘将高亮预览位置 1.8 秒")
+            enabled == true -> showToast("已开启侧边防冲突隐形补记条（下滑/向内轻滑/长按原地补记）")
+            enabled == false -> showToast("已关闭跨应用侧边补记条")
+            side != null -> showToast("热区已切换至${side.label}，边缘将高亮预览位置")
             swipeDownCapture != null -> showToast(
-                if (swipeDownCapture) "已开启沿侧边热区向下轻滑直接原地补记" else "已关闭侧边下滑补记"
+                if (swipeDownCapture) "已开启侧边轻滑（下滑/向内滑）直接原地补记" else "已关闭侧边滑动补记"
             )
             longPressCapture != null -> showToast(
                 if (longPressCapture) "已开启长按侧边热区原地补记" else "已关闭长按侧边热区补记"
             )
             volumeKeyMode != null -> showToast("实体音量键触发已设为「${volumeKeyMode.label}」")
-            cornerHotzoneMode != null -> showToast("顶角隐形热区已设为「${cornerHotzoneMode.label}」")
             qsTileDirectCapture != null -> showToast(
                 if (qsTileDirectCapture) "快捷磁贴点击将直接原地识别当前页" else "快捷磁贴点击将呼出自由手势画板"
             )

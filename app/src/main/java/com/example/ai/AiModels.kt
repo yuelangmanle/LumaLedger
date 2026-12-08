@@ -91,17 +91,27 @@ data class ApiProfile(
         fun inferModelSupportsVision(modelId: String): Boolean {
             val lower = modelId.lowercase().trim()
             if (lower.isEmpty()) return false
-            // Image-generation / embedding / audio utility models are NOT chat vision models
-            if (listOf("u1.6", "cogview", "cogvideo", "dall-e", "embedding", "rerank", "tts", "whisper").any { lower.contains(it) }) {
+            // Image-generation / embedding / audio / pure-text-only utility models are NOT chat vision models
+            if (listOf(
+                    "u1.6", "cogview", "cogvideo", "dall-e", "embedding", "rerank", "tts", "whisper",
+                    "deepseek-chat", "deepseek-reasoner", "deepseek-r1", "deepseek-v3", "deepseek-flash",
+                    "glm-4.5-air", "glm-4-air", "glm-4-flash", "glm-4-plus", "glm-4-long",
+                    "legal", "coder", "code"
+                ).any { lower.contains(it) }
+            ) {
+                return false
+            }
+            // Exact pure-text GLM bases (e.g. glm-4.6, glm-4.5, glm-5, glm-5.3 without 'v')
+            if (Regex("""^glm-\d+(?:\.\d+)?(?:-air|-flash|-flashx|-plus|-turbo)?(?::free)?$""").matches(lower)) {
                 return false
             }
             return listOf(
-                "-vl", "_vl", "vl-", "vision", "gpt-4o", "gpt-4.1", "gpt-4-turbo",
+                "-vl", "_vl", "vl-", "vision", "omni", "gpt-4o", "gpt-4.1", "gpt-4-turbo",
                 "o1", "o3", "o4", "gemini-", "claude-3", "claude-4", "claude-sonnet-4",
-                // SenseNova (商汤日日新) multimodal flagship & hosted vision models
-                "sensenova-6.8", "sensenova-v6", "sensenova-5.5", "deepseek-flash", "kimi-k3", "kimi-k2.5",
-                // Zhipu AI / BigModel (智谱) GLM-5 & GLM-4V multimodal vision models
-                "glm-5.4", "glm-5.3", "glm-5v", "glm-4.6v", "glm-4.5v", "glm-4.1v", "glm-4v",
+                // SenseNova (商汤日日新) multimodal flagship & vision models
+                "sensenova-6.8", "sensenova-v6", "sensenova-5.5", "sensechat-vision", "kimi-k2.5",
+                // Zhipu AI / BigModel (智谱) GLM-V multimodal vision models
+                "glm-5v", "glm-4.6v", "glm-4.5v", "glm-4.1v", "glm-4v",
                 // Other mainstream vision models
                 "pixtral", "llava", "minicpm-v", "internvl",
                 "step-1v", "step-1o", "qvq", "qwen2.5-vl", "qwen3-vl", "qwen-vl",
@@ -128,7 +138,7 @@ data class ScenarioRouting(
 
 enum class CloudPoolStrategy(val label: String, val subtitle: String) {
     FAILOVER("故障自动顺延", "优先调用首位模型，遇到 429 限流、超时或报错时自动切到下一个"),
-    ROUND_ROBIN("多模型轮番调用", "每次调用自动轮换池内下一个模型均摊配额，若报错仍自动顺延");
+    ROUND_ROBIN("多模型轮番调用", "支持为每个模型设置连续调用次数，用满次数自动切换下一个，报错仍自动顺延");
 
     companion object {
         fun fromKey(raw: String?): CloudPoolStrategy =
@@ -140,11 +150,26 @@ enum class CloudPoolStrategy(val label: String, val subtitle: String) {
 data class CloudModelPoolConfig(
     val enabled: Boolean = false,
     val strategy: CloudPoolStrategy = CloudPoolStrategy.FAILOVER,
-    val routeIds: List<String> = emptyList()
-)
+    val routeIds: List<String> = emptyList(),
+    val usesPerRoute: Map<String, Int> = emptyMap(),
+    val visionOverrides: Map<String, Boolean> = emptyMap()
+) {
+    fun usesFor(routeId: String): Int = (usesPerRoute[routeId] ?: 1).coerceIn(1, 20)
+
+    fun isVisionFor(routeId: String, profile: ApiProfile?): Boolean {
+        visionOverrides[routeId]?.let { return it }
+        if (profile != null) {
+            return profile.modelSupportsVision(profile.modelName)
+        }
+        val modelId = ApiProfile.extractCloudModelRoute(routeId)?.second ?: routeId
+        return ApiProfile.inferModelSupportsVision(modelId)
+    }
+}
 
 /**
- * Pure-Kotlin deterministic scheduler for Cloud Multi-Model Failover & Round-Robin pools.
+ * Pure-Kotlin deterministic scheduler for Cloud Multi-Model Failover & Weighted Round-Robin pools.
+ * - Supports per-model consecutive-use quotas (`usesPerRoute`, e.g., use Model A 3x then advance to Model B 2x).
+ * - Automatically skips pure-text models when `requireVision = true` (strict vision filtering).
  */
 object CloudModelPoolScheduler {
     private val roundRobinCursor = java.util.concurrent.atomic.AtomicInteger(0)
@@ -153,54 +178,90 @@ object CloudModelPoolScheduler {
         roundRobinCursor.set(0)
     }
 
-    fun resolveRouteToProfile(routeId: String, profiles: List<ApiProfile>): ApiProfile? {
+    fun resolveRouteToProfile(
+        routeId: String,
+        profiles: List<ApiProfile>,
+        pool: CloudModelPoolConfig? = null
+    ): ApiProfile? {
         val cloudPair = ApiProfile.extractCloudModelRoute(routeId)
         if (cloudPair != null) {
             val (providerId, modelId) = cloudPair
             val provider = profiles.firstOrNull { it.id == providerId && it.engineType == AiEngineType.CUSTOM_CLOUD_API }
                 ?: return null
+            val supportsVis = pool?.visionOverrides?.get(routeId) ?: provider.modelSupportsVision(modelId)
             return provider.copy(
                 modelName = modelId,
-                supportsVision = provider.modelSupportsVision(modelId)
+                supportsVision = supportsVis
             )
         }
         val direct = profiles.firstOrNull { it.id == routeId && it.engineType == AiEngineType.CUSTOM_CLOUD_API }
             ?: return null
-        return direct
+        val supportsVis = pool?.visionOverrides?.get(routeId) ?: direct.modelSupportsVision(direct.modelName)
+        return direct.copy(supportsVision = supportsVis)
     }
 
     /**
      * Builds the ordered list of cloud models to attempt for a single AI request:
      * - Resolves valid `cloud_model::<providerId>::<modelId>` entries from [pool].
-     * - In `ROUND_ROBIN` mode, rotates the starting index on each call while retaining the full tail for automatic failover.
-     * - In `FAILOVER` mode, preserves user priority order (putting [primaryProfile] first when supplied).
-     * - When [requireVision] is true, vision-capable candidates are ordered ahead of text-only candidates.
+     * - When [requireVision] is true, STRICTLY skips text-only models so vision calls never hit pure-text LLMs.
+     * - In `ROUND_ROBIN` mode, expands each candidate by its configured `usesPerRoute` quota (e.g. 3 turns for A,
+     *   2 turns for B) so each model runs N times before rotating to the next, while still retaining all other
+     *   candidates as the failover tail!
+     * - In `FAILOVER` mode, preserves user drag-sorted priority order (putting [primaryProfile] first when supplied).
      */
     fun buildAttemptOrder(
         pool: CloudModelPoolConfig,
         profiles: List<ApiProfile>,
         primaryProfile: ApiProfile? = null,
         requireVision: Boolean = false,
-        advanceCursor: Boolean = true
+        advanceCursor: Boolean = true,
+        strictVisionOnly: Boolean = requireVision
     ): List<ApiProfile> {
-        val resolvedPool = pool.routeIds.mapNotNull { resolveRouteToProfile(it, profiles) }
-        val deduped = LinkedHashMap<String, ApiProfile>()
+        data class WeightedCandidate(
+            val routeId: String,
+            val profile: ApiProfile,
+            val isVision: Boolean,
+            val uses: Int
+        )
 
-        fun putIfAbsent(p: ApiProfile) {
-            val key = "${p.id}::${p.modelName.trim()}"
-            if (key !in deduped && p.baseUrl.isNotBlank() && p.modelName.isNotBlank()) {
-                deduped[key] = p
+        val resolvedPool = pool.routeIds.mapNotNull { rId ->
+            val p = resolveRouteToProfile(rId, profiles, pool) ?: return@mapNotNull null
+            val vis = pool.isVisionFor(rId, p)
+            WeightedCandidate(
+                routeId = rId,
+                profile = p.copy(supportsVision = vis),
+                isVision = vis,
+                uses = pool.usesFor(rId)
+            )
+        }
+        val deduped = LinkedHashMap<String, WeightedCandidate>()
+
+        fun putIfAbsent(cand: WeightedCandidate) {
+            val key = "${cand.profile.id}::${cand.profile.modelName.trim()}"
+            if (key !in deduped && cand.profile.baseUrl.isNotBlank() && cand.profile.modelName.isNotBlank()) {
+                deduped[key] = cand
             }
+        }
+
+        fun primaryAsCandidate(p: ApiProfile): WeightedCandidate {
+            val rId = ApiProfile.cloudModelRouteId(p.id, p.modelName)
+            val vis = pool.isVisionFor(rId, p)
+            return WeightedCandidate(
+                routeId = rId,
+                profile = p.copy(supportsVision = vis),
+                isVision = vis,
+                uses = pool.usesFor(rId)
+            )
         }
 
         if (pool.strategy == CloudPoolStrategy.ROUND_ROBIN && resolvedPool.isNotEmpty()) {
             resolvedPool.forEach(::putIfAbsent)
             if (primaryProfile != null && primaryProfile.engineType == AiEngineType.CUSTOM_CLOUD_API) {
-                putIfAbsent(primaryProfile)
+                putIfAbsent(primaryAsCandidate(primaryProfile))
             }
         } else {
             if (primaryProfile != null && primaryProfile.engineType == AiEngineType.CUSTOM_CLOUD_API) {
-                putIfAbsent(primaryProfile)
+                putIfAbsent(primaryAsCandidate(primaryProfile))
             }
             resolvedPool.forEach(::putIfAbsent)
         }
@@ -208,23 +269,39 @@ object CloudModelPoolScheduler {
         val ordered = deduped.values.toList()
         if (ordered.isEmpty()) return emptyList()
 
-        val visionSorted = if (requireVision) {
-            val visionOnly = ordered.filter { it.modelSupportsVision(it.modelName) }
-            val textOnly = ordered.filterNot { it.modelSupportsVision(it.modelName) }
-            if (visionOnly.isNotEmpty()) visionOnly + textOnly else ordered
+        val filtered = if (requireVision) {
+            val visionOnly = ordered.filter { it.isVision }
+            if (strictVisionOnly) {
+                visionOnly
+            } else if (visionOnly.isNotEmpty()) {
+                visionOnly + ordered.filterNot { it.isVision }
+            } else {
+                ordered
+            }
         } else {
             ordered
         }
+        if (filtered.isEmpty()) return emptyList()
 
-        if (pool.strategy == CloudPoolStrategy.ROUND_ROBIN && visionSorted.size > 1) {
-            val idx = if (advanceCursor) {
-                (roundRobinCursor.getAndIncrement() and 0x7FFFFFFF) % visionSorted.size
-            } else {
-                (roundRobinCursor.get() and 0x7FFFFFFF) % visionSorted.size
+        if (pool.strategy == CloudPoolStrategy.ROUND_ROBIN && filtered.size > 1) {
+            // Build weighted slot table: e.g. [idx 0 x uses0, idx 1 x uses1, ...]
+            val slots = ArrayList<Int>()
+            filtered.forEachIndexed { candIdx, cand ->
+                repeat(cand.uses.coerceIn(1, 20)) {
+                    slots.add(candIdx)
+                }
             }
-            return visionSorted.drop(idx) + visionSorted.take(idx)
+            val totalSlots = slots.size.coerceAtLeast(1)
+            val step = if (advanceCursor) {
+                roundRobinCursor.getAndIncrement() and 0x7FFFFFFF
+            } else {
+                roundRobinCursor.get() and 0x7FFFFFFF
+            }
+            val startCandIdx = slots[step % totalSlots]
+            val rotated = filtered.drop(startCandIdx) + filtered.take(startCandIdx)
+            return rotated.map { it.profile }
         }
-        return visionSorted
+        return filtered.map { it.profile }
     }
 }
 

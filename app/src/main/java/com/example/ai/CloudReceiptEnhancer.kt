@@ -161,64 +161,120 @@ object CloudReceiptEnhancer {
     }
 
     /**
+     * Resolves all available multimodal (vision-capable) cloud candidates, honoring the Multi-Model Pool
+     * while automatically skipping pure-text models.
+     */
+    fun resolveVisionCandidatesForCrossApp(
+        prefs: UserPreferencesState,
+        advanceCursor: Boolean = true
+    ): List<ApiProfile> {
+        val pool = prefs.cloudModelPool
+        if (pool.enabled && pool.routeIds.isNotEmpty()) {
+            val fromPool = CloudModelPoolScheduler.buildAttemptOrder(
+                pool = pool,
+                profiles = prefs.apiProfiles,
+                primaryProfile = null,
+                requireVision = true,
+                advanceCursor = advanceCursor,
+                strictVisionOnly = true
+            )
+            if (fromPool.isNotEmpty()) return fromPool
+        }
+        // Otherwise collect all vision-capable models across custom providers, preferring fast non-thinking models first
+        val collected = mutableListOf<ApiProfile>()
+        val seen = HashSet<String>()
+        for (p in prefs.apiProfiles) {
+            if (p.isBuiltIn || p.engineType != AiEngineType.CUSTOM_CLOUD_API || p.baseUrl.isBlank()) continue
+            val visionList = p.effectiveModels.filter { p.modelSupportsVision(it) }
+            val ordered = visionList.sortedByDescending { m ->
+                val l = m.lowercase(Locale.US)
+                when {
+                    l.contains("flash-lite") || l.contains("glm-4.5v") || l.contains("glm-4.6v") ||
+                        l.contains("glm-5v") || l.contains("4v-flash") || l.contains("vl-plus") -> 2
+                    l.contains("flash") || l.contains("turbo") -> 1
+                    else -> 0
+                }
+            }
+            for (vm in ordered) {
+                val key = "${p.id}::$vm"
+                if (seen.add(key)) {
+                    collected.add(p.copy(modelName = vm, supportsVision = true))
+                }
+            }
+        }
+        return collected
+    }
+
+    /**
      * Lightweight cloud vision / hybrid LLM escalation for cross-app silent screenshot fallback capture.
-     * Enforces an 8.5s timeout so the user never gets stuck waiting on a slow network.
+     * - Automatically uses the Multi-Model Pool when enabled, strictly skipping pure-text models for vision calls.
+     * - Supports [forceIgnoreToggle] & [preferredCandidateOffset] for Dynamic Island 1-tap "云端视觉重识 / 换模型重识".
      */
     suspend fun enhanceScreenshotForCrossAppCapture(
         bitmap: Bitmap,
         ocrRawText: String,
         sourceAppLabel: String,
         prefs: UserPreferencesState,
-        secureStore: LocalSecureStore
+        secureStore: LocalSecureStore,
+        forceIgnoreToggle: Boolean = false,
+        preferredCandidateOffset: Int? = null
     ): Pair<List<ParsedTransactionDraft>, String>? {
-        if (!prefs.receiptCloudVisionFallbackEnabled) return null
+        if (!forceIgnoreToggle && !prefs.receiptCloudVisionFallbackEnabled) return null
 
-        val visionProfile = prefs.apiProfiles.firstOrNull { p ->
-            !p.isBuiltIn && p.engineType == AiEngineType.CUSTOM_CLOUD_API &&
-                p.effectiveModels.any { p.modelSupportsVision(it) }
-        }?.let { p ->
-            val visionList = p.effectiveModels.filter { p.modelSupportsVision(it) }
-            // Prefer fast non-thinking vision models first for instant cross-app capture (e.g. flash-lite / 4.5v / 4.6v / 5v-turbo)
-            val preferredVm = visionList.firstOrNull { m ->
-                val l = m.lowercase(Locale.US)
-                l.contains("flash-lite") || l.contains("deepseek-flash") || l.contains("glm-4.5v") ||
-                    l.contains("glm-4.6v") || l.contains("glm-5v") || l.contains("4v-flash") || l.contains("vl-plus")
-            } ?: visionList.first()
-            p.copy(modelName = preferredVm, supportsVision = true)
-        }
-
-        val textProfile = if (visionProfile == null && ocrRawText.trim().length >= 6) {
-            prefs.apiProfiles.firstOrNull { p ->
-                !p.isBuiltIn && p.engineType == AiEngineType.CUSTOM_CLOUD_API && p.baseUrl.isNotBlank()
-            }
-        } else null
-
-        val chosen = visionProfile ?: textProfile ?: return null
-        val isVision = visionProfile != null
-        val apiKey = secureStore.decryptSecret(chosen.encryptedApiKey)
-        val catGuide = FinanceCatalog.allCategories.joinToString(",") { "${it.id}(${it.name})" }
-        val userPrompt = buildReceiptUserPrompt(
-            catGuide = catGuide,
-            captionHint = "跨应用当前页补记（来源应用：$sourceAppLabel）",
-            ocrGrounding = ocrRawText.take(1400),
-            isTextOnlyHybrid = !isVision
+        val visionCandidates = resolveVisionCandidatesForCrossApp(
+            prefs = prefs,
+            advanceCursor = preferredCandidateOffset == null
         )
-
-        val client = OpenAiCompatibleClient()
-        return withTimeoutOrNull(14_000L) {
-            runCatching {
-                val raw = client.completeJson(
-                    baseUrl = chosen.baseUrl,
-                    modelName = chosen.modelName,
-                    apiKey = apiKey,
-                    systemPrompt = RECEIPT_SYSTEM_PROMPT,
-                    userPrompt = userPrompt,
-                    bitmap = if (isVision) bitmap else null
-                )
-                val drafts = parseCloudDraftsJson(raw).filter { !it.isRefundedOrder }
-                if (drafts.isEmpty()) null
-                else drafts to (if (isVision) "云端高清视觉" else "云端语义校准")
-            }.getOrNull()
+        val rotatedVision = if (visionCandidates.isNotEmpty() && preferredCandidateOffset != null) {
+            val shift = ((preferredCandidateOffset % visionCandidates.size) + visionCandidates.size) % visionCandidates.size
+            visionCandidates.drop(shift) + visionCandidates.take(shift)
+        } else {
+            visionCandidates
         }
+
+        val candidates: List<Pair<ApiProfile, Boolean>> = if (rotatedVision.isNotEmpty()) {
+            rotatedVision.take(3).map { it to true }
+        } else if (ocrRawText.trim().length >= 6) {
+            val textOnly = prefs.apiProfiles
+                .filter { !it.isBuiltIn && it.engineType == AiEngineType.CUSTOM_CLOUD_API && it.baseUrl.isNotBlank() }
+                .take(2)
+            textOnly.map { it to false }
+        } else {
+            emptyList()
+        }
+        if (candidates.isEmpty()) return null
+
+        val catGuide = FinanceCatalog.allCategories.joinToString(",") { "${it.id}(${it.name})" }
+        val client = OpenAiCompatibleClient()
+
+        for ((chosen, isVision) in candidates) {
+            val apiKey = secureStore.decryptSecret(chosen.encryptedApiKey)
+            val userPrompt = buildReceiptUserPrompt(
+                catGuide = catGuide,
+                captionHint = "跨应用当前页补记（来源应用：$sourceAppLabel）",
+                ocrGrounding = ocrRawText.take(1400),
+                isTextOnlyHybrid = !isVision
+            )
+            val attempt = withTimeoutOrNull(14_000L) {
+                runCatching {
+                    val raw = client.completeJson(
+                        baseUrl = chosen.baseUrl,
+                        modelName = chosen.modelName,
+                        apiKey = apiKey,
+                        systemPrompt = RECEIPT_SYSTEM_PROMPT,
+                        userPrompt = userPrompt,
+                        bitmap = if (isVision) bitmap else null
+                    )
+                    val drafts = parseCloudDraftsJson(raw).filter { !it.isRefundedOrder }
+                    if (drafts.isEmpty()) null
+                    else {
+                        val tag = if (isVision) "云端视觉 · ${chosen.modelName}" else "云端语义 · ${chosen.modelName}"
+                        drafts to tag
+                    }
+                }.getOrNull()
+            }
+            if (attempt != null) return attempt
+        }
+        return null
     }
 }

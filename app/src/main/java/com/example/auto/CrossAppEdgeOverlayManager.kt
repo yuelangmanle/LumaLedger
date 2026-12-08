@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
 import android.text.TextUtils
 import android.util.Log
 import android.util.TypedValue
@@ -25,6 +26,9 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -34,6 +38,15 @@ import com.example.data.FinanceCatalog
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
+
+/**
+ * On-the-fly recognition engine / model switch modes available directly inside the expanded Super Island.
+ */
+enum class IslandRescanMode(val label: String) {
+    OFFLINE_OCR("离线OCR"),
+    CLOUD_VISION("云端视觉"),
+    NEXT_MODEL("换模型")
+}
 
 /**
  * Ball-free cross-app system overlay & Camera-Cutout-Aware HyperOS 3 Super Island manager hosted
@@ -195,6 +208,16 @@ class CrossAppEdgeOverlayManager(
 
     fun dismissIsland() {
         mainHandler.post { dismissIslandInternal() }
+    }
+
+    /**
+     * Temporarily hides/restores the active island view without detaching or losing edit state
+     * so lazy screen captures during in-capsule re-scan never include the island itself.
+     */
+    fun setIslandInvisibleForScreenshot(invisible: Boolean) {
+        mainHandler.post {
+            islandView?.visibility = if (invisible) View.INVISIBLE else View.VISIBLE
+        }
     }
 
     /**
@@ -443,8 +466,10 @@ class CrossAppEdgeOverlayManager(
 
     /**
      * Unified Luma Super Island Confirmation Capsule anchored cleanly around the camera cutout.
-     * Features real app icon badge, balanced typography, 1-tap category cycling, 1-tap account cycling,
-     * smart tag pills, refund/calibration status strip, tactile actions, and silky swipe-up/side collapse.
+     * v3.3.0 upgrades:
+     * - Quick in-capsule mode/model switcher (`离线OCR` / `云端视觉` / `换模型`) to re-recognize without dismissing.
+     * - Inline editor (`编辑`) to refine type, merchant/note, and amount right inside the floating capsule.
+     * - 1-tap category & account cycling, tactile actions, and silky swipe-up collapse.
      */
     fun showFloatingConfirmCard(
         record: ParsedNotificationRecord,
@@ -452,15 +477,19 @@ class CrossAppEdgeOverlayManager(
         darkTheme: Boolean,
         extraHint: String = "",
         accountOptions: List<String> = emptyList(),
-        onConfirm: (finalCategoryId: String, finalAccountHint: String) -> Unit,
+        canRescan: Boolean = false,
+        onRescanRequested: ((IslandRescanMode, (ParsedNotificationRecord?, String, String?) -> Unit) -> Unit)? = null,
+        onConfirm: (finalRecord: ParsedNotificationRecord, finalCategoryId: String, finalAccountHint: String) -> Unit,
         onDismiss: () -> Unit,
         onAddFailed: (() -> Unit)? = null
     ) {
         mainHandler.post {
             dismissIslandInternal()
             val dm = context.resources.displayMetrics
+            var currentRecord = record
+            var currentStageLabel = stageLabel
             var chosenCategoryId = record.categoryId
-            val candidateCategories = (if (record.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories).take(12)
+            var candidateCategories = (if (record.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories).take(12)
             var catIndex = candidateCategories.indexOfFirst { it.id == chosenCategoryId }.coerceAtLeast(0)
 
             val normalizedAccounts = buildList {
@@ -468,17 +497,22 @@ class CrossAppEdgeOverlayManager(
                 if (initial.isNotBlank()) add(initial)
                 accountOptions.map { it.trim() }.filter { it.isNotBlank() }.forEach { if (it !in this) add(it) }
                 listOf("微信", "支付宝", "储蓄卡", "信用卡", "现金").forEach { if (it !in this) add(it) }
-            }.take(8)
+            }.toMutableList()
             var acctIndex = 0
             var chosenAccountHint = normalizedAccounts.firstOrNull().orEmpty()
+            var isEditing = false
+            var isRescanning = false
 
             val islandBg = Color.parseColor("#FA08090C")
             val islandBorder = Color.parseColor("#44E5C898")
             val textPrimary = Color.parseColor("#F8F6F2")
             val textSecondary = Color.parseColor("#9BA2B0")
-            val isPositive = record.type == "INCOME" || record.type == "REFUND"
-            val accentColor = if (isPositive) Color.parseColor("#4ADE80") else Color.parseColor("#E5C898")
-            val amountColor = if (isPositive) Color.parseColor("#4ADE80") else Color.parseColor("#FFFFFF")
+
+            fun accentForType(type: String): Int =
+                if (type == "INCOME" || type == "REFUND") Color.parseColor("#4ADE80") else Color.parseColor("#E5C898")
+
+            fun amountColorForType(type: String): Int =
+                if (type == "INCOME" || type == "REFUND") Color.parseColor("#4ADE80") else Color.parseColor("#FFFFFF")
 
             val card = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -490,6 +524,51 @@ class CrossAppEdgeOverlayManager(
                     setStroke(dp(1), islandBorder)
                 }
                 elevation = dp(22).toFloat()
+            }
+
+            val cardWidth = (dm.widthPixels - dp(20)).coerceAtMost(dp(404))
+            val windowParams = buildIslandWindowParams(cardWidth, resolveExpandedIslandTopY())
+
+            fun scheduleAutoDismiss(timeoutMs: Long = 18_000L) {
+                autoDismissIslandRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (isEditing || isRescanning) {
+                    autoDismissIslandRunnable = null
+                    return
+                }
+                val dismissTask = Runnable {
+                    animateIslandExit(card) {
+                        dismissIslandInternal()
+                        onDismiss()
+                    }
+                }
+                autoDismissIslandRunnable = dismissTask
+                mainHandler.postDelayed(dismissTask, timeoutMs)
+            }
+
+            fun hideIme(target: View) {
+                runCatching {
+                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                    imm?.hideSoftInputFromWindow(target.windowToken, 0)
+                }
+            }
+
+            fun setWindowFocusable(focusable: Boolean) {
+                val flags = windowParams.flags
+                windowParams.flags = if (focusable) {
+                    flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                } else {
+                    flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                }
+                windowParams.softInputMode = if (focusable) {
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+                } else {
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                }
+                runCatching {
+                    if (islandView === card) {
+                        windowManager.updateViewLayout(card, windowParams)
+                    }
+                }
             }
 
             // Row 1: App Icon Badge + Clean Merchant/Meta + Hero Tabular Amount
@@ -516,7 +595,7 @@ class CrossAppEdgeOverlayManager(
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
             val merchantText = TextView(context).apply {
-                text = record.merchant.ifBlank { "识别账单" }
+                text = currentRecord.merchant.ifBlank { "识别账单" }
                 setTextColor(textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -524,9 +603,6 @@ class CrossAppEdgeOverlayManager(
                 ellipsize = TextUtils.TruncateAt.END
             }
             val eyebrow = TextView(context).apply {
-                val badge = if (record.type == "REFUND") "退款冲抵" else stageLabel
-                val tagsPart = record.tags.take(2).joinToString(" ") { "#$it" }
-                text = if (tagsPart.isNotBlank()) "$badge · $tagsPart" else "${chosenAccountHint.ifBlank { record.sourceApp }} · $badge"
                 setTextColor(textSecondary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 maxLines = 1
@@ -536,10 +612,7 @@ class CrossAppEdgeOverlayManager(
             metaCol.addView(merchantText)
             metaCol.addView(eyebrow)
 
-            val signStr = if (isPositive) "+" else "-"
             val amountText = TextView(context).apply {
-                text = String.format(Locale.US, "%s¥%.2f", signStr, record.amount)
-                setTextColor(amountColor)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 20.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 fontFeatureSettings = "tnum"
@@ -551,28 +624,141 @@ class CrossAppEdgeOverlayManager(
             topRow.addView(amountText)
             card.addView(topRow)
 
-            // Optional refund-link or cross-app calibration hint pill
-            if (extraHint.isNotBlank()) {
-                val hintView = TextView(context).apply {
-                    text = "✦ $extraHint"
-                    setTextColor(Color.parseColor("#86EFAC"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                    setPadding(dp(10), dp(5), dp(10), dp(5))
-                    background = GradientDrawable().apply {
-                        cornerRadius = dp(12).toFloat()
-                        setColor(Color.parseColor("#184ADE80"))
-                    }
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        topMargin = dp(8)
-                    }
+            // Optional refund-link or calibration hint pill
+            val hintView = TextView(context).apply {
+                visibility = if (extraHint.isNotBlank()) View.VISIBLE else View.GONE
+                text = if (extraHint.isNotBlank()) "✦ $extraHint" else ""
+                setTextColor(Color.parseColor("#86EFAC"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#184ADE80"))
                 }
-                card.addView(hintView)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(8)
+                }
             }
+            card.addView(hintView)
+
+            // Live status banner for mode/model re-scan feedback
+            val statusBanner = TextView(context).apply {
+                visibility = View.GONE
+                setTextColor(Color.parseColor("#F3DFBA"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#1EE5C898"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(8)
+                }
+            }
+            card.addView(statusBanner)
+
+            // Row 1.5: Quick Mode / Model Switch & Inline Edit Action Bar
+            val quickToolsScroll = HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(9)
+                }
+            }
+            val quickToolsRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            quickToolsScroll.addView(quickToolsRow)
+            card.addView(quickToolsScroll)
+
+            // Inline Edit Panel (expandable on demand without leaving the current app)
+            val editPanel = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor("#16FFFFFF"))
+                    setStroke(dp(1), Color.parseColor("#33E5C898"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(9)
+                }
+            }
+
+            val typeToggleRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(8)
+                }
+            }
+            val typeOptions = listOf("EXPENSE" to "支出", "INCOME" to "收入", "REFUND" to "退款")
+            val typeButtons = mutableMapOf<String, TextView>()
+
+            val editFieldsRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val merchantInput = EditText(context).apply {
+                setText(currentRecord.merchant)
+                hint = "商户 / 备注"
+                setHintTextColor(Color.parseColor("#6E7685"))
+                setTextColor(textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                isSingleLine = true
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(11).toFloat()
+                    setColor(Color.parseColor("#CC111318"))
+                    setStroke(dp(1), Color.parseColor("#30FFFFFF"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.45f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            val amountInput = EditText(context).apply {
+                setText(String.format(Locale.US, "%.2f", currentRecord.amount))
+                hint = "金额"
+                setHintTextColor(Color.parseColor("#6E7685"))
+                setTextColor(Color.parseColor("#E5C898"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                fontFeatureSettings = "tnum"
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                isSingleLine = true
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(11).toFloat()
+                    setColor(Color.parseColor("#CC111318"))
+                    setStroke(dp(1), Color.parseColor("#44E5C898"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            editFieldsRow.addView(merchantInput)
+            editFieldsRow.addView(amountInput)
+            editPanel.addView(typeToggleRow)
+            editPanel.addView(editFieldsRow)
+            card.addView(editPanel)
 
             // Subtle hairline divider
             val hairline = View(context).apply {
@@ -594,8 +780,6 @@ class CrossAppEdgeOverlayManager(
             }
 
             val categoryChip = TextView(context).apply {
-                val catName = FinanceCatalog.findCategory(chosenCategoryId).name
-                text = "$catName ↻"
                 gravity = Gravity.CENTER_VERTICAL
                 setTextColor(Color.parseColor("#E5C898"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -614,18 +798,9 @@ class CrossAppEdgeOverlayManager(
                 ).apply {
                     marginEnd = dp(6)
                 }
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    if (candidateCategories.isNotEmpty()) {
-                        catIndex = (catIndex + 1) % candidateCategories.size
-                        chosenCategoryId = candidateCategories[catIndex].id
-                        text = "${candidateCategories[catIndex].name} ↻"
-                    }
-                }
             }
 
             val accountChip = TextView(context).apply {
-                text = "${chosenAccountHint.take(5).ifBlank { "账户" }} ↻"
                 gravity = Gravity.CENTER_VERTICAL
                 setTextColor(Color.parseColor("#93C5FD"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
@@ -643,14 +818,6 @@ class CrossAppEdgeOverlayManager(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply {
                     marginEnd = dp(6)
-                }
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    if (normalizedAccounts.isNotEmpty()) {
-                        acctIndex = (acctIndex + 1) % normalizedAccounts.size
-                        chosenAccountHint = normalizedAccounts[acctIndex]
-                        text = "${chosenAccountHint.take(5)} ↻"
-                    }
                 }
             }
 
@@ -674,32 +841,273 @@ class CrossAppEdgeOverlayManager(
                 ).apply {
                     marginEnd = dp(6)
                 }
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    animateIslandExit(card) {
-                        dismissIslandInternal()
-                        onDismiss()
-                    }
-                }
             }
 
             val confirmBtn = TextView(context).apply {
-                text = if (record.type == "REFUND") "冲抵" else "入账"
                 gravity = Gravity.CENTER
                 setTextColor(Color.parseColor("#0A0B0E"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(dp(15), dp(7), dp(15), dp(7))
-                background = GradientDrawable().apply {
+            }
+
+            fun refreshTypeChips() {
+                typeButtons.forEach { (typeKey, btn) ->
+                    val selected = currentRecord.type == typeKey
+                    btn.setTextColor(if (selected) Color.parseColor("#0A0B0E") else textSecondary)
+                    btn.background = GradientDrawable().apply {
+                        cornerRadius = dp(11).toFloat()
+                        setColor(if (selected) accentForType(typeKey) else Color.parseColor("#18FFFFFF"))
+                    }
+                }
+            }
+
+            fun refreshCardDisplay(syncInputs: Boolean = false) {
+                val isPositive = currentRecord.type == "INCOME" || currentRecord.type == "REFUND"
+                val signStr = if (isPositive) "+" else "-"
+                val accentColor = accentForType(currentRecord.type)
+                merchantText.text = currentRecord.merchant.ifBlank { "识别账单" }
+                val badge = if (currentRecord.type == "REFUND") "退款冲抵" else currentStageLabel
+                val tagsPart = currentRecord.tags.take(2).joinToString(" ") { "#$it" }
+                eyebrow.text = if (tagsPart.isNotBlank()) "$badge · $tagsPart" else "${chosenAccountHint.ifBlank { currentRecord.sourceApp }} · $badge"
+                amountText.text = String.format(Locale.US, "%s¥%.2f", signStr, currentRecord.amount)
+                amountText.setTextColor(amountColorForType(currentRecord.type))
+
+                candidateCategories = (if (currentRecord.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories).take(12)
+                if (candidateCategories.none { it.id == chosenCategoryId }) {
+                    chosenCategoryId = candidateCategories.firstOrNull()?.id ?: chosenCategoryId
+                }
+                catIndex = candidateCategories.indexOfFirst { it.id == chosenCategoryId }.coerceAtLeast(0)
+                categoryChip.text = "${FinanceCatalog.findCategory(chosenCategoryId).name} ↻"
+                accountChip.text = "${chosenAccountHint.take(5).ifBlank { "账户" }} ↻"
+
+                confirmBtn.text = if (currentRecord.type == "REFUND") "冲抵" else "入账"
+                confirmBtn.background = GradientDrawable().apply {
                     cornerRadius = dp(16).toFloat()
                     setColor(accentColor)
                 }
-                setOnClickListener {
-                    performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-                    animateIslandExit(card) {
-                        dismissIslandInternal()
-                        onConfirm(chosenCategoryId, chosenAccountHint)
+                refreshTypeChips()
+                if (syncInputs) {
+                    merchantInput.setText(currentRecord.merchant)
+                    amountInput.setText(String.format(Locale.US, "%.2f", currentRecord.amount))
+                }
+            }
+
+            fun commitEditsToRecord() {
+                val editedMerchant = merchantInput.text?.toString()?.trim().orEmpty()
+                val editedAmount = amountInput.text?.toString()?.replace(",", "")?.trim()?.toDoubleOrNull()
+                currentRecord = currentRecord.copy(
+                    merchant = if (editedMerchant.isNotBlank()) editedMerchant else currentRecord.merchant,
+                    amount = if (editedAmount != null && editedAmount > 0.0 && editedAmount <= 999_999.99) editedAmount else currentRecord.amount,
+                    categoryId = chosenCategoryId,
+                    accountHint = chosenAccountHint
+                )
+            }
+
+            typeOptions.forEach { (typeKey, label) ->
+                val btn = TextView(context).apply {
+                    text = label
+                    gravity = Gravity.CENTER
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setPadding(dp(12), dp(5), dp(12), dp(5))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginEnd = dp(6)
                     }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        val newCat = when (typeKey) {
+                            "INCOME" -> FinanceCatalog.incomeCategories.firstOrNull()?.id ?: chosenCategoryId
+                            "REFUND" -> "reimburse_in"
+                            else -> FinanceCatalog.guessCategory(currentRecord.merchant, "EXPENSE").id
+                        }
+                        currentRecord = currentRecord.copy(type = typeKey, categoryId = newCat)
+                        chosenCategoryId = newCat
+                        refreshCardDisplay(syncInputs = false)
+                    }
+                }
+                typeButtons[typeKey] = btn
+                typeToggleRow.addView(btn)
+            }
+
+            fun buildQuickToolPill(
+                label: String,
+                textColorHex: String,
+                bgHex: String,
+                strokeHex: String,
+                onTap: () -> Unit
+            ): TextView = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor(textColorHex))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(10), dp(5), dp(10), dp(5))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(13).toFloat()
+                    setColor(Color.parseColor(bgHex))
+                    setStroke(dp(1), Color.parseColor(strokeHex))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginEnd = dp(6)
+                }
+                setOnClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onTap()
+                }
+            }
+
+            val rescanPills = mutableListOf<TextView>()
+
+            fun triggerRescan(mode: IslandRescanMode) {
+                val callback = onRescanRequested ?: return
+                if (isRescanning) return
+                isRescanning = true
+                autoDismissIslandRunnable?.let { mainHandler.removeCallbacks(it) }
+                statusBanner.visibility = View.VISIBLE
+                statusBanner.setTextColor(Color.parseColor("#F3DFBA"))
+                statusBanner.text = "✦ 正在切换「${mode.label}」重新识别当前页…"
+                rescanPills.forEach { it.alpha = 0.45f }
+                callback(mode) { newRecord, newStage, errMsg ->
+                    mainHandler.post {
+                        if (islandView !== card) return@post
+                        isRescanning = false
+                        rescanPills.forEach { it.alpha = 1f }
+                        if (newRecord != null && newRecord.amount > 0.0) {
+                            currentRecord = newRecord
+                            currentStageLabel = newStage
+                            chosenCategoryId = newRecord.categoryId
+                            val nextAcct = newRecord.accountHint.trim()
+                            if (nextAcct.isNotBlank()) {
+                                if (nextAcct !in normalizedAccounts) {
+                                    normalizedAccounts.add(0, nextAcct)
+                                }
+                                acctIndex = normalizedAccounts.indexOf(nextAcct).coerceAtLeast(0)
+                                chosenAccountHint = nextAcct
+                            }
+                            refreshCardDisplay(syncInputs = true)
+                            statusBanner.visibility = View.VISIBLE
+                            statusBanner.setTextColor(Color.parseColor("#86EFAC"))
+                            statusBanner.text = "✓ 已用「$newStage」重新识别完成"
+                            // Subtle tactile flash on amount to highlight updated result
+                            amountText.scaleX = 0.90f
+                            amountText.scaleY = 0.90f
+                            amountText.animate().scaleX(1f).scaleY(1f).setDuration(220L).setInterpolator(luxurySpring).start()
+                        } else {
+                            statusBanner.visibility = View.VISIBLE
+                            statusBanner.setTextColor(Color.parseColor("#FCA5A5"))
+                            statusBanner.text = errMsg?.ifBlank { null } ?: "「${mode.label}」暂未识别出更优结果，保留当前账单"
+                        }
+                        scheduleAutoDismiss(20_000L)
+                    }
+                }
+            }
+
+            if (canRescan && onRescanRequested != null) {
+                val ocrPill = buildQuickToolPill("离线OCR", "#CBD5E1", "#1AFFFFFF", "#2EFFFFFF") {
+                    triggerRescan(IslandRescanMode.OFFLINE_OCR)
+                }
+                val cloudPill = buildQuickToolPill("✦ 云端视觉", "#E5C898", "#20E5C898", "#44E5C898") {
+                    triggerRescan(IslandRescanMode.CLOUD_VISION)
+                }
+                val nextModelPill = buildQuickToolPill("⇄ 换模型", "#93C5FD", "#1A60A5FA", "#3860A5FA") {
+                    triggerRescan(IslandRescanMode.NEXT_MODEL)
+                }
+                rescanPills.addAll(listOf(ocrPill, cloudPill, nextModelPill))
+                quickToolsRow.addView(ocrPill)
+                quickToolsRow.addView(cloudPill)
+                quickToolsRow.addView(nextModelPill)
+            }
+
+            lateinit var editPill: TextView
+            editPill = buildQuickToolPill("✎ 编辑", "#F8F6F2", "#22FFFFFF", "#3AFFFFFF") {
+                isEditing = !isEditing
+                if (isEditing) {
+                    autoDismissIslandRunnable?.let { mainHandler.removeCallbacks(it) }
+                    merchantInput.setText(currentRecord.merchant)
+                    amountInput.setText(String.format(Locale.US, "%.2f", currentRecord.amount))
+                    editPanel.visibility = View.VISIBLE
+                    editPill.text = "✓ 完成编辑"
+                    editPill.setTextColor(Color.parseColor("#0A0B0E"))
+                    editPill.background = GradientDrawable().apply {
+                        cornerRadius = dp(13).toFloat()
+                        setColor(Color.parseColor("#E5C898"))
+                    }
+                    setWindowFocusable(true)
+                    amountInput.requestFocus()
+                    amountInput.setSelection(amountInput.text?.length ?: 0)
+                    mainHandler.postDelayed({
+                        runCatching {
+                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                            imm?.showSoftInput(amountInput, InputMethodManager.SHOW_IMPLICIT)
+                        }
+                    }, 90L)
+                } else {
+                    commitEditsToRecord()
+                    hideIme(amountInput)
+                    setWindowFocusable(false)
+                    editPanel.visibility = View.GONE
+                    editPill.text = "✎ 编辑"
+                    editPill.setTextColor(Color.parseColor("#F8F6F2"))
+                    editPill.background = GradientDrawable().apply {
+                        cornerRadius = dp(13).toFloat()
+                        setColor(Color.parseColor("#22FFFFFF"))
+                        setStroke(dp(1), Color.parseColor("#3AFFFFFF"))
+                    }
+                    refreshCardDisplay(syncInputs = false)
+                    scheduleAutoDismiss(20_000L)
+                }
+            }
+            quickToolsRow.addView(editPill)
+
+            categoryChip.setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if (candidateCategories.isNotEmpty()) {
+                    catIndex = (catIndex + 1) % candidateCategories.size
+                    chosenCategoryId = candidateCategories[catIndex].id
+                    categoryChip.text = "${candidateCategories[catIndex].name} ↻"
+                }
+                scheduleAutoDismiss(18_000L)
+            }
+
+            accountChip.setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                if (normalizedAccounts.isNotEmpty()) {
+                    acctIndex = (acctIndex + 1) % normalizedAccounts.size
+                    chosenAccountHint = normalizedAccounts[acctIndex]
+                    accountChip.text = "${chosenAccountHint.take(5)} ↻"
+                }
+                scheduleAutoDismiss(18_000L)
+            }
+
+            cancelBtn.setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                hideIme(amountInput)
+                animateIslandExit(card) {
+                    dismissIslandInternal()
+                    onDismiss()
+                }
+            }
+
+            confirmBtn.setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                if (isEditing) {
+                    commitEditsToRecord()
+                    hideIme(amountInput)
+                }
+                val finalRecord = currentRecord.copy(
+                    categoryId = chosenCategoryId,
+                    accountHint = chosenAccountHint.ifBlank { currentRecord.accountHint }
+                )
+                animateIslandExit(card) {
+                    dismissIslandInternal()
+                    onConfirm(finalRecord, chosenCategoryId, chosenAccountHint)
                 }
             }
 
@@ -710,23 +1118,17 @@ class CrossAppEdgeOverlayManager(
             bottomRow.addView(confirmBtn)
             card.addView(bottomRow)
 
-            attachSwipeUpToDismiss(card) { onDismiss() }
-
-            val cardWidth = (dm.widthPixels - dp(20)).coerceAtMost(dp(404))
-            val params = buildIslandWindowParams(cardWidth, resolveExpandedIslandTopY())
+            refreshCardDisplay(syncInputs = true)
+            attachSwipeUpToDismiss(card) {
+                hideIme(amountInput)
+                onDismiss()
+            }
 
             runCatching {
-                windowManager.addView(card, params)
+                windowManager.addView(card, windowParams)
                 islandView = card
                 animateIslandEnter(card, isCompact = false)
-                val dismissTask = Runnable {
-                    animateIslandExit(card) {
-                        dismissIslandInternal()
-                        onDismiss()
-                    }
-                }
-                autoDismissIslandRunnable = dismissTask
-                mainHandler.postDelayed(dismissTask, 15_000L)
+                scheduleAutoDismiss(18_000L)
             }.onFailure { err ->
                 Log.e(TAG, "showFloatingConfirmCard addView failed: ${err.message}", err)
                 onAddFailed?.invoke()
@@ -856,8 +1258,12 @@ class CrossAppEdgeOverlayManager(
 
         if (previewEdge) {
             val isRight = config.edgeSide == EdgeSide.RIGHT
-            val stripHeightPx = dp(config.edgeHeightDp.coerceIn(96, 260))
-            val yOffsetPx = (dm.heightPixels * config.edgeVerticalFraction.coerceIn(0.10f, 0.72f)).toInt()
+            val widthDp = config.edgeWidthDp.coerceIn(18, 48)
+            val heightDp = config.edgeHeightDp.coerceIn(96, 280)
+            val stripWidthPx = dp(widthDp)
+            val stripHeightPx = dp(heightDp)
+            val verticalFrac = config.edgeVerticalFraction.coerceIn(0.10f, 0.72f)
+            val yOffsetPx = (dm.heightPixels * verticalFrac).toInt()
             val fillHex = if (edgeOffHint) "#994A4E59" else "#D9C8A267"
             val strokeHex = if (edgeOffHint) "#CC9CA3AF" else "#FFF3DFBA"
 
@@ -873,12 +1279,16 @@ class CrossAppEdgeOverlayManager(
                     setColor(Color.parseColor(fillHex))
                     setStroke(dp(2), Color.parseColor(strokeHex))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(28), stripHeightPx)
+                layoutParams = LinearLayout.LayoutParams(stripWidthPx, stripHeightPx)
             }
 
+            val dimLabel = "${widthDp}×${heightDp}dp · ${(verticalFrac * 100).toInt()}%"
             val callout = TextView(context).apply {
-                text = if (edgeOffHint) "侧边热区已关闭" else "◀ 侧边热区 (28dp)\n下滑或长按 0.26s 补记"
-                if (!isRight && !edgeOffHint) text = "侧边热区 (28dp) ▶\n下滑或长按 0.26s 补记"
+                text = when {
+                    edgeOffHint -> "侧边补记热区已关闭"
+                    isRight -> "◀ 侧边补记条 ($dimLabel)\n下滑 / 向内轻滑 / 长按 0.24s 补记"
+                    else -> "侧边补记条 ($dimLabel) ▶\n下滑 / 向内轻滑 / 长按 0.24s 补记"
+                }
                 setTextColor(Color.parseColor("#FFF9F0"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -1031,8 +1441,8 @@ class CrossAppEdgeOverlayManager(
     private fun attachOrUpdateEdgeStripInternal(config: CustomGestureConfig) {
         removeEdgeStripInternal()
         val dm = context.resources.displayMetrics
-        val stripWidthPx = dp(28) // Generous 28dp touch strip with systemGestureExclusionRects
-        val stripHeightPx = dp(config.edgeHeightDp.coerceIn(110, 260))
+        val stripWidthPx = dp(config.edgeWidthDp.coerceIn(18, 48))
+        val stripHeightPx = dp(config.edgeHeightDp.coerceIn(96, 280))
         val yOffsetPx = (dm.heightPixels * config.edgeVerticalFraction.coerceIn(0.10f, 0.72f)).toInt()
         val isRight = config.edgeSide == EdgeSide.RIGHT
 
@@ -1041,7 +1451,6 @@ class CrossAppEdgeOverlayManager(
             isRightEdge = isRight,
             longPressEnabled = config.edgeLongPressCapture,
             swipeDownCaptureEnabled = config.edgeSwipeDownCapture,
-            onInwardSwipe = onSwipeOpenPad,
             onDirectCapture = onDirectCapture
         )
 
@@ -1128,21 +1537,20 @@ class CrossAppEdgeOverlayManager(
         private val isRightEdge: Boolean,
         private val longPressEnabled: Boolean,
         private val swipeDownCaptureEnabled: Boolean,
-        private val onInwardSwipe: () -> Unit,
         private val onDirectCapture: () -> Unit
     ) : View(context) {
 
         private val handler = Handler(Looper.getMainLooper())
         private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
         private val dm = context.resources.displayMetrics
-        private val verticalSwipeThresholdPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 18f, dm)
-        private val inwardSwipeThresholdPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 46f, dm)
+        private val verticalSwipeThresholdPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 16f, dm)
+        private val inwardSwipeThresholdPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 22f, dm)
         private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#42E5C898")
+            color = Color.parseColor("#52E5C898")
             style = Paint.Style.FILL
         }
         private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#66E5C898")
+            color = Color.parseColor("#A6E5C898")
             style = Paint.Style.FILL
         }
         private val handleRect = RectF()
@@ -1151,14 +1559,23 @@ class CrossAppEdgeOverlayManager(
         private var downRawX = 0f
         private var downRawY = 0f
         private var gestureFired = false
+        private var lastFiredAtMs = 0L
+
+        private fun fireCaptureOnce() {
+            val now = System.currentTimeMillis()
+            if (gestureFired || now - lastFiredAtMs < 900L) return
+            gestureFired = true
+            lastFiredAtMs = now
+            handler.removeCallbacks(longPressRunnable)
+            isTouching = false
+            invalidate()
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            onDirectCapture()
+        }
 
         private val longPressRunnable = Runnable {
             if (!gestureFired && longPressEnabled) {
-                gestureFired = true
-                isTouching = false
-                invalidate()
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                onDirectCapture()
+                fireCaptureOnce()
             }
         }
 
@@ -1177,8 +1594,8 @@ class CrossAppEdgeOverlayManager(
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
-            val barW = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, if (isTouching) 5f else 3f, dm)
-            val barH = (h * 0.42f).coerceAtMost(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 52f, dm))
+            val barW = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, if (isTouching) 5.5f else 3.2f, dm)
+            val barH = (h * 0.46f).coerceAtMost(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 64f, dm))
             val top = (h - barH) / 2f
             val left = if (isRightEdge) w - barW - TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, dm)
             else TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.5f, dm)
@@ -1195,7 +1612,7 @@ class CrossAppEdgeOverlayManager(
                     isTouching = true
                     invalidate()
                     if (longPressEnabled) {
-                        handler.postDelayed(longPressRunnable, 260L)
+                        handler.postDelayed(longPressRunnable, 240L)
                     }
                     return true
                 }
@@ -1207,28 +1624,17 @@ class CrossAppEdgeOverlayManager(
                         handler.removeCallbacks(longPressRunnable)
                     }
                     if (!gestureFired) {
-                        // Priority 1: Downward or slightly diagonal-down flick along the edge -> IN-PLACE direct capture
-                        if (swipeDownCaptureEnabled &&
-                            dy >= verticalSwipeThresholdPx &&
-                            dy > abs(dx) * 0.80f
-                        ) {
-                            gestureFired = true
-                            handler.removeCallbacks(longPressRunnable)
-                            isTouching = false
-                            invalidate()
-                            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            onDirectCapture()
-                            return true
-                        }
-                        // Priority 2: Deliberate horizontal inward swipe -> optional Stroke Pad
                         val inwardDelta = if (isRightEdge) -dx else dx
-                        if (inwardDelta >= inwardSwipeThresholdPx && inwardDelta > abs(dy) * 1.65f) {
-                            gestureFired = true
-                            handler.removeCallbacks(longPressRunnable)
-                            isTouching = false
-                            invalidate()
-                            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            onInwardSwipe()
+                        // Both downward/diagonal flick AND inward flick along the side strip directly trigger in-place bookkeeping
+                        // (Gesture Pad has been permanently detached from the side edge strip to eliminate accidental popups!)
+                        val triggeredDown = swipeDownCaptureEnabled &&
+                            dy >= verticalSwipeThresholdPx &&
+                            dy > abs(dx) * 0.65f
+                        val triggeredInward = swipeDownCaptureEnabled &&
+                            inwardDelta >= inwardSwipeThresholdPx
+                        if (triggeredDown || triggeredInward) {
+                            fireCaptureOnce()
+                            return true
                         }
                     }
                     return true

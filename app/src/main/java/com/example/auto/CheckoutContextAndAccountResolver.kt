@@ -212,7 +212,9 @@ object FundingAccountResolver {
     private val BANK_CARD_WITH_TAIL_REGEX = Regex(
         """([\u4e00-\u9fa5]{0,6}(?:银行|招行|工行|建行|农行|中行|交行|邮储|中信|广发|浦发|民生|兴业|光大|平安|华夏|储蓄卡|借记卡|信用卡|银行卡)[\u4e00-\u9fa5]{0,4})\s*[（(]?\s*(?:尾号)?\s*(\d{4})(?!\d)\s*[）)]?"""
     )
-    private val TAIL_ONLY_REGEX = Regex("""(?:尾号|卡号|\*\*|\*{4})\s*(\d{4})(?!\d)""")
+    private val MASKED_PHONE_REGEX = Regex("""(?<!\d)1[3-9]\d\*{3,4}\d{4}(?!\d)""")
+    private val EXPLICIT_TAIL_REGEX = Regex("""(?:尾号|卡号)\s*[：:]*\s*(\d{4})(?!\d)""")
+    private val MASKED_CARD_TAIL_REGEX = Regex("""(?:银行|卡|储蓄|信用|支付方式|付款方式).{0,10}(?:\*{2,4})\s*(\d{4})(?!\d)""")
     private val NAMED_CHANNELS = listOf(
         "花呗", "余额宝", "零钱通", "微信零钱", "零钱", "京东白条", "白条",
         "抖音月付", "美团月付", "先用后付", "云闪付", "信用卡", "储蓄卡"
@@ -238,7 +240,9 @@ object FundingAccountResolver {
 
     fun extractFundingHint(rawText: String): String? {
         if (rawText.isBlank()) return null
-        for (m in BANK_CARD_WITH_TAIL_REGEX.findAll(rawText)) {
+        // Remove masked Chinese mobile numbers (e.g. "199****1241") so they NEVER masquerade as card tail "尾号1241"!
+        val sanitized = MASKED_PHONE_REGEX.replace(rawText, " ")
+        for (m in BANK_CARD_WITH_TAIL_REGEX.findAll(sanitized)) {
             val label = m.groupValues[1].trim()
             val tail = m.groupValues[2].trim()
             if (label.isNotBlank() &&
@@ -247,13 +251,17 @@ object FundingAccountResolver {
                 return "$label($tail)"
             }
         }
-        TAIL_ONLY_REGEX.find(rawText)?.let { m ->
+        EXPLICIT_TAIL_REGEX.find(sanitized)?.let { m ->
             val tail = m.groupValues[1]
             return "尾号$tail"
         }
-        NAMED_CHANNELS.firstOrNull { rawText.contains(it) }?.let { return it }
+        MASKED_CARD_TAIL_REGEX.find(sanitized)?.let { m ->
+            val tail = m.groupValues[1]
+            return "尾号$tail"
+        }
+        NAMED_CHANNELS.firstOrNull { sanitized.contains(it) }?.let { return it }
         for (group in BANK_SYNONYM_GROUPS) {
-            val hit = group.firstOrNull { rawText.contains(it, ignoreCase = true) }
+            val hit = group.firstOrNull { sanitized.contains(it, ignoreCase = true) }
             if (hit != null) return hit
         }
         return null

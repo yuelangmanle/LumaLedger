@@ -100,10 +100,11 @@ data class CustomGestureConfig(
     val edgeStripEnabled: Boolean = true,
     val edgeSide: EdgeSide = EdgeSide.RIGHT,
     val edgeVerticalFraction: Float = 0.34f,
-    val edgeHeightDp: Int = 148,
+    val edgeHeightDp: Int = 156,
+    val edgeWidthDp: Int = 32,
     val edgeLongPressCapture: Boolean = true,
     val edgeSwipeDownCapture: Boolean = true,
-    val volumeKeyTriggerMode: VolumeKeyTriggerMode = VolumeKeyTriggerMode.LONG_PRESS_DOWN,
+    val volumeKeyTriggerMode: VolumeKeyTriggerMode = VolumeKeyTriggerMode.VOLUME_CHORD,
     val cornerHotzoneMode: CornerHotzoneMode = CornerHotzoneMode.OFF,
     val qsTileDirectCapture: Boolean = true,
     val captureResultMode: GestureCaptureResultMode = GestureCaptureResultMode.CONFIRM_CARD

@@ -88,6 +88,7 @@ import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.ModelRoutePickerDialog
+import com.example.ui.components.MultiModelPoolCard
 import com.example.ui.components.lumaTactilePress
 import com.example.ui.components.resolveRouteDisplayInfo
 import com.example.ui.theme.LocalLumaColors
@@ -921,178 +922,14 @@ fun AiEngineHubDialog(
                                 }
                             }
 
-                            // Cloud Multi-Model Failover & Round-Robin Pool Card
+                            // Cloud Multi-Model Failover & Weighted Round-Robin Pool Card (Drag & Multi-Select Reorder + Multimodal Badges)
                             item(key = "cloud_model_pool_card") {
-                                val pool = state.prefs.cloudModelPool
-                                LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                            Text(
-                                                text = "云端多模型轮询 / 故障顺延池",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = luma.textPrimary,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            Text(
-                                                text = "选择多个云端模型协同工作：支持按顺序轮番调用分摊限额，或在单个模型出现 429 限流/超时/报错时自动切到下一个模型。",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = luma.textSecondary
-                                            )
-                                        }
-                                        Switch(
-                                            checked = pool.enabled,
-                                            onCheckedChange = { enabled ->
-                                                onUpdateCloudModelPool(pool.copy(enabled = enabled))
-                                            },
-                                            modifier = Modifier.testTag("switch_cloud_model_pool_enabled")
-                                        )
-                                    }
-
-                                    Spacer(Modifier.height(10.dp))
-                                    LumaSegmentedControl(
-                                        items = CloudPoolStrategy.entries.map { it.label },
-                                        selectedIndex = CloudPoolStrategy.entries.indexOf(pool.strategy).coerceAtLeast(0),
-                                        onSelect = { idx ->
-                                            val next = CloudPoolStrategy.entries.getOrElse(idx) { CloudPoolStrategy.FAILOVER }
-                                            onUpdateCloudModelPool(pool.copy(strategy = next))
-                                        }
-                                    )
-                                    Spacer(Modifier.height(6.dp))
-                                    Text(
-                                        text = pool.strategy.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = luma.champagne
-                                    )
-
-                                    Spacer(Modifier.height(10.dp))
-                                    if (pool.routeIds.isEmpty()) {
-                                        Text(
-                                            text = "池内暂无候选模型。点击下方按钮，可从不同服务商自由挑选多个模型组成高可用队列。",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = luma.textTertiary
-                                        )
-                                    } else {
-                                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                            pool.routeIds.forEachIndexed { idx, rId ->
-                                                val info = resolveRouteDisplayInfo(rId, state.prefs)
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .clip(RoundedCornerShape(13.dp))
-                                                        .background(luma.subtleFill)
-                                                        .border(0.65.dp, luma.glassBorderSubtle, RoundedCornerShape(13.dp))
-                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(22.dp)
-                                                            .clip(CircleShape)
-                                                            .background(luma.champagne.copy(alpha = 0.18f)),
-                                                        contentAlignment = Alignment.Center
-                                                    ) {
-                                                        Text(
-                                                            text = "${idx + 1}",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = luma.champagne,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                    }
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = info.modelLabel,
-                                                            style = MaterialTheme.typography.labelMedium,
-                                                            color = luma.textPrimary,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = info.providerTag,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = luma.textTertiary,
-                                                            maxLines = 1
-                                                        )
-                                                    }
-                                                    if (idx > 0) {
-                                                        Text(
-                                                            text = "↑",
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            color = luma.textSecondary,
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(7.dp))
-                                                                .background(luma.glassSurface)
-                                                                .clickable {
-                                                                    val mutable = pool.routeIds.toMutableList()
-                                                                    val item = mutable.removeAt(idx)
-                                                                    mutable.add(idx - 1, item)
-                                                                    onUpdateCloudModelPool(pool.copy(routeIds = mutable))
-                                                                }
-                                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                                        )
-                                                    }
-                                                    if (idx < pool.routeIds.lastIndex) {
-                                                        Text(
-                                                            text = "↓",
-                                                            style = MaterialTheme.typography.labelLarge,
-                                                            color = luma.textSecondary,
-                                                            modifier = Modifier
-                                                                .clip(RoundedCornerShape(7.dp))
-                                                                .background(luma.glassSurface)
-                                                                .clickable {
-                                                                    val mutable = pool.routeIds.toMutableList()
-                                                                    val item = mutable.removeAt(idx)
-                                                                    mutable.add(idx + 1, item)
-                                                                    onUpdateCloudModelPool(pool.copy(routeIds = mutable))
-                                                                }
-                                                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                                        )
-                                                    }
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Close,
-                                                        contentDescription = "移出模型池",
-                                                        tint = luma.expenseCoral,
-                                                        modifier = Modifier
-                                                            .size(20.dp)
-                                                            .clickable {
-                                                                onUpdateCloudModelPool(pool.copy(routeIds = pool.routeIds - rId))
-                                                            }
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        LumaFrostedButton(
-                                            text = "添加模型到池",
-                                            icon = Icons.Rounded.Add,
-                                            horizontalPadding = 8.dp,
-                                            onClick = { showPoolAddPicker = true },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("btn_add_model_to_cloud_pool")
-                                        )
-                                        if (pool.routeIds.isNotEmpty()) {
-                                            LumaPrimaryButton(
-                                                text = "全场景启用池",
-                                                onClick = onApplyCloudPoolToAllScenarios,
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("btn_apply_pool_all_scenarios")
-                                            )
-                                        }
-                                    }
-                                }
+                                MultiModelPoolCard(
+                                    prefs = state.prefs,
+                                    onUpdateCloudModelPool = onUpdateCloudModelPool,
+                                    onOpenAddPicker = { showPoolAddPicker = true },
+                                    onApplyPoolToAllScenarios = onApplyCloudPoolToAllScenarios
+                                )
                             }
 
                             item {

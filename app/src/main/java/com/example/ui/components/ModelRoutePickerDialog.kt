@@ -355,9 +355,9 @@ fun ModelRoutePickerDialog(
                                 providerKey = provider.id,
                                 providerName = provider.name,
                                 modelName = mid,
-                                subtitle = if (isVis) "${provider.name} · 支持文字与高清识图" else "${provider.name} · 纯文本大模型",
+                                subtitle = if (isVis) "${provider.name} · 支持文字与高清视觉识图" else "${provider.name} · 纯文本大模型（视觉场景自动跳过）",
                                 supportsVision = isVis,
-                                badge = if (isVis) "识图" else ""
+                                badge = if (isVis) "多模态" else "纯文本"
                             )
                         )
                     }
@@ -590,7 +590,8 @@ fun ModelRoutePickerDialog(
                                             )
                                             if (entry.badge.isNotBlank()) {
                                                 val badgeColor = when (entry.badge) {
-                                                    "识图" -> luma.incomeGreen
+                                                    "多模态", "识图" -> luma.incomeGreen
+                                                    "纯文本" -> luma.textTertiary
                                                     "推荐" -> luma.aiViolet
                                                     else -> luma.champagne
                                                 }

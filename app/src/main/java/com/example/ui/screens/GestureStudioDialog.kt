@@ -360,13 +360,14 @@ fun GestureStudioDialog(
         side: EdgeSide?,
         verticalFraction: Float?,
         heightDp: Int?,
+        widthDp: Int?,
         longPressCapture: Boolean?,
         swipeDownCapture: Boolean?,
         volumeKeyMode: VolumeKeyTriggerMode?,
         cornerHotzoneMode: CornerHotzoneMode?,
         qsTileDirectCapture: Boolean?,
         resultMode: GestureCaptureResultMode?
-    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _ -> },
     onOpenStrokePad: () -> Unit
 ) {
     val luma = LocalLumaColors.current
@@ -561,16 +562,16 @@ fun GestureStudioDialog(
                         HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
                         Spacer(Modifier.height(10.dp))
 
-                        // Mode 1: Anti-Conflict Edge Strip (Vertical DOWN Swipe / Long Press)
+                        // Mode 1: Optimized Ball-Free Edge Strip (Down/Inward Flick or Long-Press Direct Capture + Tunable Hotzone)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text("方式 1 · 侧边防冲突隐形条（沿边下滑/长按补记）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
+                                Text("方式 1 · 侧边防误触补记条（滑动 / 长按原地补记）", style = MaterialTheme.typography.bodyMedium, color = luma.textPrimary, fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    text = "28dp 宽防误触贴边条（含微弱香槟金边缘丝线，轻滑 18dp 或长按 0.26 秒即触发）；切换开关自动亮起 3 秒定位框",
+                                    text = "已彻底取消误弹手势画板！现在向内轻滑、沿边下滑或长按边缘 0.24 秒均直接触发原地补记，并支持自由调节热区宽高与上下位置。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.textSecondary
                                 )
@@ -578,14 +579,14 @@ fun GestureStudioDialog(
                             Switch(
                                 checked = config.edgeStripEnabled,
                                 onCheckedChange = { enabled ->
-                                    onSetEdgeStripConfig(enabled, null, null, null, null, null, null, null, null, null)
+                                    onSetEdgeStripConfig(enabled, null, null, null, null, null, null, null, null, null, null)
                                 },
                                 modifier = Modifier.testTag("switch_edge_strip_enabled")
                             )
                         }
 
                         if (config.edgeStripEnabled) {
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -598,7 +599,7 @@ fun GestureStudioDialog(
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(if (selected) luma.fabContainer else luma.subtleFill)
                                             .clickable {
-                                                onSetEdgeStripConfig(null, side, null, null, null, null, null, null, null, null)
+                                                onSetEdgeStripConfig(null, side, null, null, null, null, null, null, null, null, null)
                                             }
                                             .padding(vertical = 8.dp),
                                         contentAlignment = Alignment.Center
@@ -612,50 +613,110 @@ fun GestureStudioDialog(
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(6.dp))
-                            val posPresets = listOf(0.22f to "偏上 22%", 0.36f to "居中 36%", 0.54f to "偏下 54%")
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+
+                            Spacer(Modifier.height(10.dp))
+                            // Tunable Hotzone Range Card (Vertical Position + Length + Touch Width with Live Edge Preview)
+                            var sliderFraction by remember(config.edgeVerticalFraction) { mutableStateOf(config.edgeVerticalFraction) }
+                            var sliderHeightDp by remember(config.edgeHeightDp) { mutableStateOf(config.edgeHeightDp.toFloat()) }
+                            var sliderWidthDp by remember(config.edgeWidthDp) { mutableStateOf(config.edgeWidthDp.toFloat()) }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(luma.subtleFill)
+                                    .border(0.65.dp, luma.glassBorderSubtle, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                posPresets.forEach { (fraction, label) ->
-                                    val selected = abs(config.edgeVerticalFraction - fraction) < 0.06f
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (selected) luma.champagne.copy(alpha = 0.18f) else luma.subtleFill)
-                                            .border(
-                                                0.6.dp,
-                                                if (selected) luma.champagne.copy(alpha = 0.5f) else Color.Transparent,
-                                                RoundedCornerShape(10.dp)
-                                            )
-                                            .clickable {
-                                                onSetEdgeStripConfig(null, null, fraction, null, null, null, null, null, null, null)
-                                            }
-                                            .padding(vertical = 7.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (selected) luma.champagne else luma.textSecondary,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
-                                        )
-                                    }
+                                Text(
+                                    text = "热区范围精细调节（拖动滑块，屏幕边缘实时高亮预览）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = luma.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+
+                                // 1. Vertical Position
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("上下位置", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                                    Text(
+                                        text = "${(sliderFraction * 100f).toInt()}%",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.champagne,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
+                                androidx.compose.material3.Slider(
+                                    value = sliderFraction,
+                                    onValueChange = { sliderFraction = it },
+                                    onValueChangeFinished = {
+                                        onSetEdgeStripConfig(null, null, sliderFraction, null, null, null, null, null, null, null, null)
+                                    },
+                                    valueRange = 0.12f..0.70f,
+                                    modifier = Modifier.testTag("slider_edge_vertical_position")
+                                )
+
+                                // 2. Strip Length (Height)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("热区长度（上下可触范围）", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                                    Text(
+                                        text = "${sliderHeightDp.toInt()} dp",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.champagne,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                androidx.compose.material3.Slider(
+                                    value = sliderHeightDp,
+                                    onValueChange = { sliderHeightDp = it },
+                                    onValueChangeFinished = {
+                                        onSetEdgeStripConfig(null, null, null, sliderHeightDp.toInt(), null, null, null, null, null, null, null)
+                                    },
+                                    valueRange = 96f..280f,
+                                    modifier = Modifier.testTag("slider_edge_height_dp")
+                                )
+
+                                // 3. Strip Touch Width
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("热区感应宽度（调宽更稳、不易漏触）", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                                    Text(
+                                        text = "${sliderWidthDp.toInt()} dp",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.champagne,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                androidx.compose.material3.Slider(
+                                    value = sliderWidthDp,
+                                    onValueChange = { sliderWidthDp = it },
+                                    onValueChangeFinished = {
+                                        onSetEdgeStripConfig(null, null, null, null, sliderWidthDp.toInt(), null, null, null, null, null, null)
+                                    },
+                                    valueRange = 18f..48f,
+                                    modifier = Modifier.testTag("slider_edge_width_dp")
+                                )
                             }
+
                             Spacer(Modifier.height(8.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("沿边向下轻滑直接补记（推荐）", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                                Text("向内轻滑 / 沿边下滑直接原地补记（推荐）", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
                                 Switch(
                                     checked = config.edgeSwipeDownCapture,
                                     onCheckedChange = { v ->
-                                        onSetEdgeStripConfig(null, null, null, null, null, v, null, null, null, null)
+                                        onSetEdgeStripConfig(null, null, null, null, null, null, v, null, null, null, null)
                                     },
                                     modifier = Modifier.testTag("switch_edge_swipe_down_capture")
                                 )
@@ -665,11 +726,11 @@ fun GestureStudioDialog(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("同时支持长按边缘 0.36 秒补记", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                                Text("同时支持长按边缘 0.24 秒原地补记", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
                                 Switch(
                                     checked = config.edgeLongPressCapture,
                                     onCheckedChange = { v ->
-                                        onSetEdgeStripConfig(null, null, null, null, v, null, null, null, null, null)
+                                        onSetEdgeStripConfig(null, null, null, null, null, v, null, null, null, null, null)
                                     },
                                     modifier = Modifier.testTag("switch_edge_long_press_capture")
                                 )
@@ -704,7 +765,7 @@ fun GestureStudioDialog(
                                                 .clip(RoundedCornerShape(12.dp))
                                                 .background(if (selected) luma.fabContainer else luma.subtleFill)
                                                 .clickable {
-                                                    onSetEdgeStripConfig(null, null, null, null, null, null, mode, null, null, null)
+                                                    onSetEdgeStripConfig(null, null, null, null, null, null, null, mode, null, null, null)
                                                 }
                                                 .padding(vertical = 8.dp, horizontal = 10.dp)
                                                 .testTag("vol_mode_${mode.name.lowercase()}"),
@@ -789,7 +850,7 @@ fun GestureStudioDialog(
                             Switch(
                                 checked = config.qsTileDirectCapture,
                                 onCheckedChange = { enabled ->
-                                    onSetEdgeStripConfig(null, null, null, null, null, null, null, null, enabled, null)
+                                    onSetEdgeStripConfig(null, null, null, null, null, null, null, null, null, enabled, null)
                                 },
                                 modifier = Modifier.testTag("switch_qs_tile_direct_capture")
                             )
@@ -841,7 +902,7 @@ fun GestureStudioDialog(
                                             RoundedCornerShape(14.dp)
                                         )
                                         .clickable {
-                                            onSetEdgeStripConfig(null, null, null, null, null, null, null, null, null, mode)
+                                            onSetEdgeStripConfig(null, null, null, null, null, null, null, null, null, null, mode)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 10.dp)
                                         .testTag("capture_mode_${mode.name.lowercase()}"),
