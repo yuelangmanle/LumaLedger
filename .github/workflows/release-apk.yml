@@ -26,7 +26,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
@@ -52,6 +52,13 @@ jobs:
             EXISTING=$(git ls-remote --tags origin "refs/tags/${TAG}")
             if [ -n "$EXISTING" ]; then
               echo "Tag ${TAG} already exists on origin; skipping duplicate branch release."
+              {
+                echo "### ⏭️ 跳过重复打包：Release \`${TAG}\` 已存在"
+                echo ""
+                echo "当前 \`app/build.gradle.kts\` 中的 \`versionName\` 为 \`${APP_VER}\`，GitHub 仓库已存在同名标签 \`${TAG}\`。"
+                echo "- 如需发布新版本安装包，请将 \`versionName\` 递增后再推送；"
+                echo "- 或点击右上角 **Run workflow** 手动触发重打，也可以在 **Android CI** 工作流中直接下载最新 Debug APK。"
+              } >> "$GITHUB_STEP_SUMMARY"
               SHOULD_RELEASE="false"
             else
               echo "Tag ${TAG} does not exist yet; will build and publish Release ${TAG}."
@@ -83,7 +90,7 @@ jobs:
 
       - name: Setup Gradle
         if: steps.meta.outputs.should_release == 'true'
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Prepare optional Firebase config & signing keystores
         if: steps.meta.outputs.should_release == 'true'
@@ -117,9 +124,9 @@ jobs:
             echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
           fi
 
-      - name: Run CoreLogicUnitTest before release
+      - name: Run Core & OCR Unit Tests before release
         if: steps.meta.outputs.should_release == 'true'
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.CoreLogicUnitTest" --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.CoreLogicUnitTest" --tests "com.example.V29UpgradeTest" --stacktrace
 
       - name: Build APK (Release if keystore configured, else installable Debug APK)
         if: steps.meta.outputs.should_release == 'true'
