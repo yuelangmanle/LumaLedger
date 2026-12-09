@@ -68,51 +68,51 @@ object LumaMotionSpecs {
  */
 fun Modifier.lumaLiquidGlass(
     shape: Shape = RoundedCornerShape(26.dp),
-    elevation: Dp = 10.dp,
+    elevation: Dp = 12.dp,
     highlightBias: Float = 0.5f,
     tintAlpha: Float? = null,
-    borderWidth: Dp = 0.9.dp,
+    borderWidth: Dp = 1.25.dp,
     stretchX: Float = 1f,
     stretchY: Float = 1f,
     isActiveLens: Boolean = false
 ): Modifier = composed {
     val luma = LocalLumaColors.current
     val resolvedAlpha = tintAlpha ?: when {
-        luma.isDark && isActiveLens -> 0.44f
-        luma.isDark -> 0.74f
-        isActiveLens -> 0.78f
-        else -> 0.82f
+        luma.isDark && isActiveLens -> 0.42f
+        luma.isDark -> 0.62f
+        isActiveLens -> 0.66f
+        else -> 0.68f
     }
     val bias = highlightBias.coerceIn(0f, 1f)
 
     val fillBrush = remember(luma.isDark, resolvedAlpha, isActiveLens) {
         val topFill = if (luma.isDark) {
-            Color.White.copy(alpha = if (isActiveLens) 0.22f else 0.12f)
+            Color(0xFF333F56).copy(alpha = (resolvedAlpha * 0.72f).coerceIn(0.28f, 0.78f))
         } else {
-            Color.White.copy(alpha = (resolvedAlpha + 0.16f).coerceAtMost(0.97f))
+            Color.White.copy(alpha = (resolvedAlpha + 0.18f).coerceAtMost(0.92f))
         }
         val midFill = if (luma.isDark) {
-            Color(0xFF23252D).copy(alpha = resolvedAlpha)
+            Color(0xFF171E2C).copy(alpha = resolvedAlpha)
         } else {
-            Color(0xFFFEFCF9).copy(alpha = resolvedAlpha)
+            Color(0xFFF7FAFF).copy(alpha = (resolvedAlpha - 0.04f).coerceAtLeast(0.46f))
         }
         val bottomFill = if (luma.isDark) {
-            Color(0xFF14151B).copy(alpha = (resolvedAlpha + 0.08f).coerceAtMost(0.94f))
+            Color(0xFF0E131D).copy(alpha = (resolvedAlpha + 0.10f).coerceAtMost(0.90f))
         } else {
-            Color(0xFFF3EFE6).copy(alpha = (resolvedAlpha + 0.04f).coerceAtMost(0.96f))
+            Color(0xFFEDE8DF).copy(alpha = (resolvedAlpha + 0.06f).coerceAtMost(0.88f))
         }
         Brush.verticalGradient(listOf(topFill, midFill, bottomFill))
     }
 
     val sheenAlpha = if (luma.isDark) {
-        if (isActiveLens) 0.20f else 0.085f
+        if (isActiveLens) 0.28f else 0.14f
     } else {
-        if (isActiveLens) 0.64f else 0.38f
+        if (isActiveLens) 0.78f else 0.54f
     }
     val bounceAlpha = if (luma.isDark) {
-        if (isActiveLens) 0.24f else 0.15f
+        if (isActiveLens) 0.34f else 0.22f
     } else {
-        if (isActiveLens) 0.82f else 0.66f
+        if (isActiveLens) 0.94f else 0.80f
     }
     val champagneTint = luma.champagne
     val isDark = luma.isDark
@@ -120,19 +120,19 @@ fun Modifier.lumaLiquidGlass(
     val outerRimColors = remember(isDark, champagneTint, isActiveLens) {
         if (isDark) {
             listOf(
-                Color.White.copy(alpha = if (isActiveLens) 0.62f else 0.34f),
-                Color(0xFFAAD8FF).copy(alpha = if (isActiveLens) 0.26f else 0.11f),
-                Color.White.copy(alpha = 0.06f),
-                champagneTint.copy(alpha = if (isActiveLens) 0.32f else 0.16f),
-                Color.White.copy(alpha = if (isActiveLens) 0.28f else 0.14f)
+                Color.White.copy(alpha = if (isActiveLens) 0.78f else 0.48f),
+                Color(0xFF8CCBFF).copy(alpha = if (isActiveLens) 0.38f else 0.20f),
+                Color.White.copy(alpha = 0.08f),
+                champagneTint.copy(alpha = if (isActiveLens) 0.44f else 0.26f),
+                Color.White.copy(alpha = if (isActiveLens) 0.36f else 0.22f)
             )
         } else {
             listOf(
-                Color.White.copy(alpha = 0.99f),
-                Color(0xFFE7EFF6).copy(alpha = if (isActiveLens) 0.85f else 0.56f),
-                Color(0xFF171512).copy(alpha = 0.075f),
-                Color(0xFFEBDEC7).copy(alpha = if (isActiveLens) 0.72f else 0.42f),
-                Color.White.copy(alpha = if (isActiveLens) 0.90f else 0.68f)
+                Color.White.copy(alpha = 1f),
+                Color(0xFFCDE2FA).copy(alpha = if (isActiveLens) 0.90f else 0.68f),
+                Color(0xFF182235).copy(alpha = 0.12f),
+                Color(0xFFE6D1AE).copy(alpha = if (isActiveLens) 0.85f else 0.58f),
+                Color.White.copy(alpha = if (isActiveLens) 0.95f else 0.78f)
             )
         }
     }
@@ -140,15 +140,15 @@ fun Modifier.lumaLiquidGlass(
     val innerBevelColors = remember(isDark, isActiveLens) {
         if (isDark) {
             listOf(
-                Color.White.copy(alpha = if (isActiveLens) 0.20f else 0.10f),
+                Color.White.copy(alpha = if (isActiveLens) 0.28f else 0.16f),
                 Color.Transparent,
-                Color.Black.copy(alpha = 0.22f)
+                Color.Black.copy(alpha = 0.28f)
             )
         } else {
             listOf(
-                Color.White.copy(alpha = if (isActiveLens) 0.85f else 0.65f),
+                Color.White.copy(alpha = if (isActiveLens) 0.95f else 0.80f),
                 Color.Transparent,
-                Color(0xFF171512).copy(alpha = 0.045f)
+                Color(0xFF182235).copy(alpha = 0.08f)
             )
         }
     }
@@ -159,10 +159,10 @@ fun Modifier.lumaLiquidGlass(
             scaleY = stretchY
         }
         .shadow(
-            elevation = if (isDark) (elevation * 0.68f) else elevation,
+            elevation = if (isDark) (elevation * 0.85f) else (elevation * 1.15f),
             shape = shape,
             ambientColor = luma.ambientShadow,
-            spotColor = if (isDark) Color(0x66000000) else Color(0x1E141413)
+            spotColor = if (isDark) Color(0x88000000) else Color(0x33142038)
         )
         .clip(shape)
         .background(brush = fillBrush)
@@ -170,37 +170,46 @@ fun Modifier.lumaLiquidGlass(
             val w = size.width.coerceAtLeast(1f)
             val h = size.height.coerceAtLeast(1f)
             val outline = shape.createOutline(size, layoutDirection, this)
-            val strokePx = borderWidth.toPx().coerceAtLeast(1f)
-            val innerStrokePx = (strokePx * 1.4f).coerceAtLeast(1.2f)
+            val strokePx = borderWidth.toPx().coerceAtLeast(1.5f)
+            val innerStrokePx = (strokePx * 1.65f).coerceAtLeast(2.2f)
+            val ridgeStrokePx = 1.35.dp.toPx()
+            val meniscusStrokePx = 1.25.dp.toPx()
 
-            val sheenCenter = Offset(w * (0.16f + bias * 0.68f), h * 0.10f)
-            val sheenRadius = (size.maxDimension * 0.76f).coerceAtLeast(1f)
+            val sheenCenter = Offset(w * (0.16f + bias * 0.68f), h * 0.08f)
+            val sheenRadius = (size.maxDimension * 0.72f).coerceAtLeast(1f)
             val domeBrush = Brush.radialGradient(
                 colors = listOf(Color.White.copy(alpha = sheenAlpha), Color.Transparent),
                 center = sheenCenter,
                 radius = sheenRadius
             )
-            // Top horizontal Fresnel catchlight ridge
+            // Crisp diagonal glass crystal highlight band across upper-left corner
+            val crystalBandBrush = Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = if (isDark) 0.11f else 0.44f),
+                    Color.White.copy(alpha = if (isDark) 0.03f else 0.14f),
+                    Color.Transparent
+                ),
+                start = Offset(0f, 0f),
+                end = Offset(w * 0.58f, h * 0.52f)
+            )
             val topRidgeBrush = Brush.horizontalGradient(
                 colors = listOf(
                     Color.Transparent,
-                    Color.White.copy(alpha = if (isDark) 0.34f else 0.92f),
+                    Color.White.copy(alpha = if (isDark) 0.52f else 0.98f),
                     Color.Transparent
                 ),
-                startX = w * 0.08f,
-                endX = w * 0.92f
+                startX = w * 0.06f,
+                endX = w * 0.94f
             )
-            // Bottom caustic exit meniscus (internal light refraction)
             val meniscusBrush = Brush.horizontalGradient(
                 colors = listOf(
                     Color.Transparent,
-                    if (isDark) champagneTint.copy(alpha = bounceAlpha * 0.75f) else Color.White.copy(alpha = bounceAlpha),
+                    if (isDark) champagneTint.copy(alpha = bounceAlpha) else Color.White.copy(alpha = bounceAlpha),
                     Color.Transparent
                 ),
-                startX = w * 0.14f,
-                endX = w * 0.86f
+                startX = w * 0.12f,
+                endX = w * 0.88f
             )
-            // Size-adapted 135° specular & micro-chromatic outer rim
             val rimBrush = Brush.linearGradient(
                 colors = outerRimColors,
                 start = Offset.Zero,
@@ -212,18 +221,18 @@ fun Modifier.lumaLiquidGlass(
                 endY = h
             )
 
-            val topRidgeStart = Offset(w * 0.10f, strokePx * 0.85f)
-            val topRidgeEnd = Offset(w * 0.90f, strokePx * 0.85f)
-            val meniscusStart = Offset(w * 0.16f, h - strokePx * 1.15f)
-            val meniscusEnd = Offset(w * 0.84f, h - strokePx * 1.15f)
+            val topRidgeStart = Offset(w * 0.08f, strokePx * 0.85f)
+            val topRidgeEnd = Offset(w * 0.92f, strokePx * 0.85f)
+            val meniscusStart = Offset(w * 0.14f, h - strokePx * 1.05f)
+            val meniscusEnd = Offset(w * 0.86f, h - strokePx * 1.05f)
 
             onDrawWithContent {
+                drawRect(brush = crystalBandBrush)
                 drawCircle(brush = domeBrush, center = sheenCenter, radius = sheenRadius)
                 drawContent()
-                // Draw internal bevel + Fresnel catchlight + outer refractive rim OVER fill for crisp glass thickness
                 drawOutline(outline = outline, brush = innerBevelBrush, style = Stroke(width = innerStrokePx))
-                drawLine(brush = topRidgeBrush, start = topRidgeStart, end = topRidgeEnd, strokeWidth = 1.6f)
-                drawLine(brush = meniscusBrush, start = meniscusStart, end = meniscusEnd, strokeWidth = 1.8f)
+                drawLine(brush = topRidgeBrush, start = topRidgeStart, end = topRidgeEnd, strokeWidth = ridgeStrokePx)
+                drawLine(brush = meniscusBrush, start = meniscusStart, end = meniscusEnd, strokeWidth = meniscusStrokePx)
                 drawOutline(outline = outline, brush = rimBrush, style = Stroke(width = strokePx))
             }
         }
@@ -231,41 +240,42 @@ fun Modifier.lumaLiquidGlass(
 
 /**
  * Multi-Tier Ceramic Frosted Glass Material Modifier for Cards & Panels.
- * - Resting (`elevated = false`): crisp translucent floating ceramic with subtle Fresnel top ridge.
- * - Elevated (`elevated = true`): heightened optical refraction, stronger top catchlight, warm champagne
- *   edge dispersion, and deeper grounded contact shadow for unmistakable Z-axis hierarchy.
+ * - Calibrated translucent opacity (`0.66–0.78` Light / `0.56–0.68` Dark) so the atmospheric studio
+ *   backdrop visibly refracts through every floating card.
+ * - High-DPI `dp`-scaled 135° prismatic bevel, crisp top Fresnel lip, diagonal crystal sheen,
+ *   and elevated contact shadow hierarchy.
  */
 fun Modifier.lumaFrostedGlass(
     shape: Shape = RoundedCornerShape(22.dp),
-    elevation: Dp = 6.dp,
+    elevation: Dp = 8.dp,
     tintAlpha: Float? = null,
-    borderWidth: Dp = 0.8.dp,
+    borderWidth: Dp = 1.15.dp,
     elevated: Boolean = false
 ): Modifier = composed {
     val luma = LocalLumaColors.current
     val isDark = luma.isDark
     val resolvedAlpha = tintAlpha ?: when {
-        isDark && elevated -> 0.90f
-        isDark -> 0.80f
-        elevated -> 0.92f
-        else -> 0.85f
+        isDark && elevated -> 0.72f
+        isDark -> 0.58f
+        elevated -> 0.78f
+        else -> 0.66f
     }
 
     val fillBrush = remember(isDark, resolvedAlpha, elevated) {
         val topGlassTint = if (isDark) {
-            Color(if (elevated) 0xFF282A32 else 0xFF22232A).copy(alpha = (resolvedAlpha + 0.05f).coerceAtMost(0.96f))
+            Color(if (elevated) 0xFF283246 else 0xFF1F2738).copy(alpha = (resolvedAlpha + 0.10f).coerceAtMost(0.88f))
         } else {
-            Color(0xFFFFFFFF).copy(alpha = (resolvedAlpha + 0.09f).coerceAtMost(0.98f))
+            Color(0xFFFFFFFF).copy(alpha = (resolvedAlpha + 0.16f).coerceAtMost(0.90f))
         }
         val midGlassTint = if (isDark) {
-            Color(if (elevated) 0xFF1E1F25 else 0xFF1A1B20).copy(alpha = resolvedAlpha)
+            Color(if (elevated) 0xFF192030 else 0xFF141A27).copy(alpha = resolvedAlpha)
         } else {
-            Color(if (elevated) 0xFFFEFCF9 else 0xFFFDFBF7).copy(alpha = resolvedAlpha)
+            Color(if (elevated) 0xFFFAFCFF else 0xFFF7FAFE).copy(alpha = resolvedAlpha)
         }
         val bottomGlassTint = if (isDark) {
-            Color(0xFF15161A).copy(alpha = resolvedAlpha)
+            Color(0xFF0F1420).copy(alpha = (resolvedAlpha + 0.06f).coerceAtMost(0.86f))
         } else {
-            Color(0xFFF6F3EC).copy(alpha = resolvedAlpha)
+            Color(0xFFEEECE5).copy(alpha = (resolvedAlpha + 0.06f).coerceAtMost(0.84f))
         }
         Brush.verticalGradient(listOf(topGlassTint, midGlassTint, bottomGlassTint))
     }
@@ -274,31 +284,31 @@ fun Modifier.lumaFrostedGlass(
     val borderColors = remember(isDark, elevated, champagneTint) {
         if (isDark) {
             listOf(
-                Color.White.copy(alpha = if (elevated) 0.32f else 0.19f),
-                champagneTint.copy(alpha = if (elevated) 0.16f else 0.06f),
-                Color.White.copy(alpha = 0.05f),
-                Color.White.copy(alpha = if (elevated) 0.14f else 0.09f)
+                Color.White.copy(alpha = if (elevated) 0.46f else 0.30f),
+                Color(0xFF91C8FF).copy(alpha = if (elevated) 0.24f else 0.14f),
+                Color.White.copy(alpha = 0.06f),
+                champagneTint.copy(alpha = if (elevated) 0.28f else 0.16f)
             )
         } else {
             listOf(
-                Color.White.copy(alpha = 0.99f),
-                Color(0xFFECE6DA).copy(alpha = if (elevated) 0.65f else 0.35f),
-                Color(0xFF171512).copy(alpha = 0.06f),
-                Color(0xFF171512).copy(alpha = if (elevated) 0.12f else 0.095f)
+                Color.White.copy(alpha = 1f),
+                Color(0xFFD2E4F8).copy(alpha = if (elevated) 0.85f else 0.62f),
+                Color(0xFF182235).copy(alpha = if (elevated) 0.14f else 0.10f),
+                Color(0xFFE7D6B8).copy(alpha = if (elevated) 0.72f else 0.48f)
             )
         }
     }
 
     val sheenColor = if (isDark) {
-        Color.White.copy(alpha = if (elevated) 0.07f else 0.035f)
+        Color.White.copy(alpha = if (elevated) 0.11f else 0.065f)
     } else {
-        Color.White.copy(alpha = if (elevated) 0.56f else 0.34f)
+        Color.White.copy(alpha = if (elevated) 0.66f else 0.46f)
     }
 
     val effectiveElevation = if (isDark) {
-        if (elevated) elevation * 0.78f else elevation * 0.55f
+        if (elevated) elevation * 1.05f else elevation * 0.75f
     } else {
-        if (elevated) elevation * 1.25f else elevation
+        if (elevated) elevation * 1.45f else elevation * 1.15f
     }
 
     this
@@ -306,7 +316,7 @@ fun Modifier.lumaFrostedGlass(
             elevation = effectiveElevation,
             shape = shape,
             ambientColor = luma.ambientShadow,
-            spotColor = if (isDark) Color(0x66000000) else Color(0x1C141413)
+            spotColor = if (isDark) Color(0x88000000) else Color(0x30142038)
         )
         .clip(shape)
         .background(brush = fillBrush)
@@ -314,35 +324,37 @@ fun Modifier.lumaFrostedGlass(
             val w = size.width.coerceAtLeast(1f)
             val h = size.height.coerceAtLeast(1f)
             val outline = shape.createOutline(size, layoutDirection, this)
-            val strokePx = borderWidth.toPx().coerceAtLeast(1f)
+            val strokePx = borderWidth.toPx().coerceAtLeast(1.4f)
+            val topHighlightPx = 1.3.dp.toPx()
+            val bottomCausticPx = 1.15.dp.toPx()
 
             val sheenBrush = Brush.linearGradient(
-                colors = listOf(sheenColor, Color.Transparent),
+                colors = listOf(sheenColor, sheenColor.copy(alpha = sheenColor.alpha * 0.25f), Color.Transparent),
                 start = Offset.Zero,
-                end = Offset(w * 0.74f, h * 0.58f)
+                end = Offset(w * 0.68f, h * 0.56f)
             )
             val topHighlightBrush = Brush.horizontalGradient(
                 colors = listOf(
                     Color.Transparent,
-                    Color.White.copy(alpha = if (isDark) (if (elevated) 0.34f else 0.20f) else (if (elevated) 0.96f else 0.78f)),
+                    Color.White.copy(alpha = if (isDark) (if (elevated) 0.50f else 0.32f) else 0.99f),
                     Color.Transparent
                 ),
-                startX = w * 0.08f,
-                endX = w * 0.92f
+                startX = w * 0.06f,
+                endX = w * 0.94f
             )
             val bottomCausticBrush = Brush.horizontalGradient(
                 colors = listOf(
                     Color.Transparent,
-                    if (isDark) champagneTint.copy(alpha = if (elevated) 0.16f else 0.08f) else Color.White.copy(alpha = if (elevated) 0.65f else 0.40f),
+                    if (isDark) champagneTint.copy(alpha = if (elevated) 0.28f else 0.16f) else Color.White.copy(alpha = if (elevated) 0.84f else 0.62f),
                     Color.Transparent
                 ),
-                startX = w * 0.18f,
-                endX = w * 0.82f
+                startX = w * 0.14f,
+                endX = w * 0.86f
             )
             val specularBorder = Brush.linearGradient(
                 colors = borderColors,
                 start = Offset.Zero,
-                end = Offset(w * 0.55f, h)
+                end = Offset(w * 0.75f, h)
             )
 
             onDrawWithContent {
@@ -350,15 +362,15 @@ fun Modifier.lumaFrostedGlass(
                 drawContent()
                 drawLine(
                     brush = topHighlightBrush,
-                    start = Offset(w * 0.08f, strokePx * 0.8f),
-                    end = Offset(w * 0.92f, strokePx * 0.8f),
-                    strokeWidth = 1.4f
+                    start = Offset(w * 0.07f, strokePx * 0.75f),
+                    end = Offset(w * 0.93f, strokePx * 0.75f),
+                    strokeWidth = topHighlightPx
                 )
                 drawLine(
                     brush = bottomCausticBrush,
-                    start = Offset(w * 0.18f, h - strokePx),
-                    end = Offset(w * 0.82f, h - strokePx),
-                    strokeWidth = 1.3f
+                    start = Offset(w * 0.16f, h - strokePx),
+                    end = Offset(w * 0.84f, h - strokePx),
+                    strokeWidth = bottomCausticPx
                 )
                 drawOutline(outline = outline, brush = specularBorder, style = Stroke(width = strokePx))
             }

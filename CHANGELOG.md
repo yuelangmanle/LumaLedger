@@ -2,6 +2,13 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [4.1.1] - Build 19 (2026-12)
+
+### Unmistakable Apple iOS 26 Liquid Glass Visual Overhaul (Atmospheric Studio Canvas & True-Translucent Optics)
+- **Atmospheric Studio Light Canvas (`Color.kt` / `GlassComponents.kt`)**: Replaced the flat near-beige background with a cool-pearl mist canvas (`#E9EEF5` Light / `#080B12` Dark) illuminated by four soft zero-idle-cost studio light fields (glacier azure, sunlit champagne, mineral jade, iris pearl), giving translucent Liquid Glass cards real ambient color and luminance to refract.
+- **True-Translucent Glass Surfaces & `dp`-Scaled Fresnel Bevels (`LumaGlassModifiers.kt`)**: Lowered glass card opacity from near-opaque white (`0.85–0.94`) to authentic frosted translucency (`0.66–0.78` Light / `0.58–0.72` Dark), converted all sub-pixel `1.4px` optical highlights to crisp density-aware `1.15–1.35dp` 135° prismatic bevels, top Fresnel lips, and bottom caustic rims so glass edges shine unmistakably on 450–520ppi screens.
+- **Smoked-Sapphire Crystal Hero Card & Resting Liquid Glass Dock (`GlassComponents.kt` / `LedgerScreen.kt`)**: Upgraded the Obsidian Hero Card with an upper-left sapphire crystal specular lens reflection and delicate watchmaking guilloché arcs; upgraded the 5-tab Floating Dock to translucent optical glass with a sculpted mini Liquid Glass crystal droplet even at rest, and refined transaction category badges into frosted crystal medallions.
+
 ## [4.1.0] - Build 18 (2026-12)
 
 ### Liquid Glass Optical Refraction, Multi-Tier Card Depth & 120Hz Spring Gesture Physics

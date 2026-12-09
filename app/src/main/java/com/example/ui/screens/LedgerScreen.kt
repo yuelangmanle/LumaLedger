@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -1580,11 +1581,29 @@ private fun TransactionRowItem(
             }
         }
 
+        val iconShape = RoundedCornerShape(14.dp)
         Box(
             modifier = Modifier
                 .size(42.dp)
-                .clip(RoundedCornerShape(14.dp))
-                .background(cat.color.copy(alpha = 0.14f)),
+                .clip(iconShape)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            cat.color.copy(alpha = if (luma.isDark) 0.28f else 0.24f),
+                            cat.color.copy(alpha = if (luma.isDark) 0.12f else 0.09f)
+                        )
+                    )
+                )
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (luma.isDark) 0.34f else 0.88f),
+                            cat.color.copy(alpha = 0.24f)
+                        )
+                    ),
+                    shape = iconShape
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(cat.icon, contentDescription = cat.name, tint = cat.color, modifier = Modifier.size(22.dp))

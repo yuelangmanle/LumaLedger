@@ -2,27 +2,27 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Light Quiet-Luxury Porcelain & Architectural Stone Palette
-val LumaLightBackground = Color(0xFFF5F4F0)        // Warm museum porcelain
-val LumaLightSurface = Color(0xFFECEAE3)           // Recessed stone surface
-val LumaLightGlassCard = Color(0xFFFFFFFF)         // Crisp matte ceramic white
-val LumaLightGlassStrong = Color(0xF7FAF9F6)       // Elevated frosted porcelain
-val LumaLightBorderSpecular = Color(0xFFFFFFFF)    // Top subtle highlight
-val LumaLightHairline = Color(0x18171512)          // 0.5dp precision stone hairline
-val LumaLightTextPrimary = Color(0xFF141413)       // Deep editorial carbon ink
-val LumaLightTextSecondary = Color(0xFF605E58)     // Warm graphite
-val LumaLightTextTertiary = Color(0xFF949088)      // Muted sandstone
+// Light Quiet-Luxury Glacier Pearl & Sunlit Porcelain Glass Palette
+val LumaLightBackground = Color(0xFFE9EEF5)        // Luminous cool-pearl mist canvas (gives glass real light to refract)
+val LumaLightSurface = Color(0xFFE0E6EF)           // Recessed atmospheric glass stone
+val LumaLightGlassCard = Color(0xB8FFFFFF)         // Translucent frosted crystal white (~72% alpha)
+val LumaLightGlassStrong = Color(0xDCFFFFFF)       // Elevated frosted crystal dock (~86% alpha)
+val LumaLightBorderSpecular = Color(0xFFFFFFFF)    // Pure Fresnel catchlight rim
+val LumaLightHairline = Color(0x1E141B29)          // Precision stone hairline
+val LumaLightTextPrimary = Color(0xFF11141B)       // Deep obsidian editorial ink
+val LumaLightTextSecondary = Color(0xFF525A69)     // Cool architectural graphite
+val LumaLightTextTertiary = Color(0xFF838C9B)      // Muted slate mist
 
-// Dark Brushed Obsidian & Titanium Palette
-val LumaDarkBackground = Color(0xFF0D0D0F)         // Pure brushed obsidian
-val LumaDarkSurface = Color(0xFF161619)            // Matte titanium slate
-val LumaDarkGlassCard = Color(0xFF17171A)          // Elevated obsidian ceramic
-val LumaDarkGlassStrong = Color(0xF51D1D21)        // Frosted obsidian dock
-val LumaDarkBorderSpecular = Color(0x1FFFFFFF)     // Fine metallic top edge
-val LumaDarkHairline = Color(0x1CFFFFFF)           // Precision dark hairline
-val LumaDarkTextPrimary = Color(0xFFF4F2EC)        // Warm alabaster ink
-val LumaDarkTextSecondary = Color(0xFF9C9890)      // Brushed pewter
-val LumaDarkTextTertiary = Color(0xFF67645E)       // Muted basalt
+// Dark Brushed Midnight Sapphire & Smoked Obsidian Glass Palette
+val LumaDarkBackground = Color(0xFF080B12)         // Deep midnight sapphire-obsidian canvas
+val LumaDarkSurface = Color(0xFF121722)            // Recessed midnight titanium slate
+val LumaDarkGlassCard = Color(0x9E171D2B)          // Translucent smoked obsidian crystal (~62% alpha)
+val LumaDarkGlassStrong = Color(0xD8192030)        // Elevated frosted midnight dock
+val LumaDarkBorderSpecular = Color(0x38FFFFFF)     // Luminous sapphire-glass top edge
+val LumaDarkHairline = Color(0x22FFFFFF)           // Precision dark hairline
+val LumaDarkTextPrimary = Color(0xFFF5F6FA)        // Pure warm alabaster ink
+val LumaDarkTextSecondary = Color(0xFFA0A8B8)      // Brushed titanium pewter
+val LumaDarkTextTertiary = Color(0xFF6B7486)       // Muted midnight basalt
 
 // Quiet-Luxury Editorial Accents (Zero Neon / Zero AI Slop)
 val LumaObsidianInk = Color(0xFF1D2228)            // Signature light-mode primary ink
