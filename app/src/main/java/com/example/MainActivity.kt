@@ -4,7 +4,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
@@ -723,8 +722,8 @@ class MainActivity : FragmentActivity() {
         val mime = intent.type.orEmpty()
         val dataUri = intent.data
 
-        // 0. Handle Dual-Phone Near-Field Sync deep link (NFC NDEF tap or system camera QR scan)
-        if ((action == Intent.ACTION_VIEW || action == NfcAdapter.ACTION_NDEF_DISCOVERED) &&
+        // 0. Handle Dual-Phone Sync QR deep link (NFC is strictly in-app only to avoid transit/door card triggers)
+        if (action == Intent.ACTION_VIEW &&
             dataUri != null &&
             dataUri.scheme.equals("luma", ignoreCase = true) &&
             dataUri.host.equals("sync", ignoreCase = true)

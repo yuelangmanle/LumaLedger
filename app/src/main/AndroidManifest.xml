@@ -205,18 +205,11 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/json" />
             </intent-filter>
-            <!-- Dual-Phone Near-Field Sync Deep Link (System Camera QR Scan & NFC NDEF Tap-to-Pair) -->
+            <!-- Dual-Phone Near-Field Sync Deep Link (System Camera QR Scan only; NFC is strictly in-app private AID) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data
-                    android:host="sync"
-                    android:scheme="luma" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
-                <category android:name="android.intent.category.DEFAULT" />
                 <data
                     android:host="sync"
                     android:scheme="luma" />

@@ -31,11 +31,42 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 
-enum class SyncTransportMode(val label: String, val subtitle: String) {
-    NFC_LAN("NFC 碰一碰", "轻触握手 · 局域网极速传"),
-    LAN_WIFI("局域网发现", "同 Wi-Fi 自动发现附近手机"),
-    WIFI_DIRECT("Wi-Fi 直连", "无路由器点对点高速直连"),
-    BLUETOOTH("蓝牙离线", "无网户外兜底互传")
+/**
+ * How the user initiates pairing between two LumaLedger phones (Trigger Layer).
+ * Independent of which underlying data transport moves the encrypted snapshot.
+ */
+enum class SyncTriggerMethod(val label: String, val subtitle: String) {
+    NFC_TAP("NFC 碰一碰", "两机轻触背部秒连"),
+    QR_CODE("二维码扫码", "展示二维码或相机直扫"),
+    CODE_OR_IP("口令 / IP", "粘贴配对口令或手输直连")
+}
+
+/**
+ * Underlying physical data transport channel selected by the user (Transport Layer).
+ * When [autoFallback] is enabled, failure on the preferred channel automatically fails over
+ * along the remaining channels in deterministic priority order.
+ */
+enum class SyncTransportChannel(val label: String, val shortLabel: String, val subtitle: String) {
+    LAN_WIFI("局域网 Wi-Fi", "局域网", "同 Wi-Fi / 热点极速直传"),
+    WIFI_DIRECT("Wi-Fi 直连", "Wi-Fi直连", "无路由器点对点高速直传"),
+    BLUETOOTH("蓝牙离线", "蓝牙", "纯无网户外稳定兜底直传");
+
+    fun buildFailoverChain(allowFallback: Boolean): List<SyncTransportChannel> {
+        if (!allowFallback) return listOf(this)
+        return when (this) {
+            LAN_WIFI -> listOf(LAN_WIFI, WIFI_DIRECT, BLUETOOTH)
+            WIFI_DIRECT -> listOf(WIFI_DIRECT, LAN_WIFI, BLUETOOTH)
+            BLUETOOTH -> listOf(BLUETOOTH, WIFI_DIRECT, LAN_WIFI)
+        }
+    }
+
+    companion object {
+        fun fromCode(code: String?): SyncTransportChannel = when (code?.uppercase(Locale.ROOT)) {
+            "P2P", "WIFI_DIRECT" -> WIFI_DIRECT
+            "BT", "BLUETOOTH" -> BLUETOOTH
+            else -> LAN_WIFI
+        }
+    }
 }
 
 enum class AccountBalanceMergePolicy(val title: String, val subtitle: String) {
@@ -56,29 +87,213 @@ data class SyncScopeOptions(
 )
 
 @Immutable
+data class TrustedSyncDevice(
+    val deviceId: String,
+    val displayName: String,
+    val lastLanIp: String = "",
+    val lastLanPort: Int = SyncPairingTicket.DEFAULT_LAN_PORT,
+    val lastP2pName: String = "",
+    val lastP2pAddress: String = "",
+    val lastBtName: String = "",
+    val lastBtAddress: String = "",
+    val usedChannels: List<String> = emptyList(),
+    val lastSyncAt: Long = System.currentTimeMillis(),
+    val syncCount: Int = 1
+) {
+    val shortFingerprint: String
+        get() = deviceId.take(6).uppercase(Locale.ROOT)
+
+    companion object {
+        /**
+         * Merges an incoming connection record into the persistent trusted device list.
+         * Devices that connected over LAN yesterday, Wi-Fi Direct today, and Bluetooth tomorrow
+         * are automatically unified into ONE device entry by matching stable [deviceId] first,
+         * then falling back to normalized name/BT/P2P identity when legacy tickets lacked a deviceId.
+         */
+        fun mergeIntoList(
+            existing: List<TrustedSyncDevice>,
+            incomingId: String,
+            incomingName: String,
+            channel: SyncTransportChannel,
+            lanIp: String = "",
+            lanPort: Int = SyncPairingTicket.DEFAULT_LAN_PORT,
+            p2pName: String = "",
+            p2pAddress: String = "",
+            btName: String = "",
+            btAddress: String = "",
+            nowMs: Long = System.currentTimeMillis()
+        ): List<TrustedSyncDevice> {
+            val cleanId = incomingId.trim()
+            val cleanName = incomingName.trim().ifBlank { "另一台光羽手机" }
+            val normName = SyncFingerprint.normalizeKey(cleanName)
+            val cleanBtMac = btAddress.trim().takeUnless { it == SyncPairingTicket.INVALID_BT_MAC }.orEmpty()
+
+            val matchIdx = existing.indexOfFirst { d ->
+                (cleanId.isNotBlank() && d.deviceId.equals(cleanId, ignoreCase = true)) ||
+                    (cleanBtMac.isNotBlank() && d.lastBtAddress.equals(cleanBtMac, ignoreCase = true)) ||
+                    (p2pAddress.isNotBlank() && d.lastP2pAddress.equals(p2pAddress, ignoreCase = true)) ||
+                    (normName.isNotBlank() && SyncFingerprint.normalizeKey(d.displayName) == normName &&
+                        (cleanId.isBlank() || d.deviceId.startsWith("legacy_")))
+            }
+
+            val updatedList = existing.toMutableList()
+            if (matchIdx >= 0) {
+                val prev = updatedList[matchIdx]
+                val mergedChannels = (prev.usedChannels + channel.name).distinct()
+                val resolvedId = when {
+                    cleanId.isNotBlank() && !cleanId.startsWith("legacy_") -> cleanId
+                    else -> prev.deviceId
+                }
+                updatedList[matchIdx] = prev.copy(
+                    deviceId = resolvedId,
+                    displayName = cleanName.ifBlank { prev.displayName },
+                    lastLanIp = lanIp.ifBlank { prev.lastLanIp },
+                    lastLanPort = if (lanIp.isNotBlank()) lanPort else prev.lastLanPort,
+                    lastP2pName = p2pName.ifBlank { prev.lastP2pName },
+                    lastP2pAddress = p2pAddress.ifBlank { prev.lastP2pAddress },
+                    lastBtName = btName.ifBlank { prev.lastBtName },
+                    lastBtAddress = cleanBtMac.ifBlank { prev.lastBtAddress },
+                    usedChannels = mergedChannels,
+                    lastSyncAt = nowMs,
+                    syncCount = prev.syncCount + 1
+                )
+            } else {
+                val finalId = cleanId.ifBlank { "legacy_${normName.ifBlank { nowMs.toString() }}" }
+                updatedList.add(
+                    0,
+                    TrustedSyncDevice(
+                        deviceId = finalId,
+                        displayName = cleanName,
+                        lastLanIp = lanIp,
+                        lastLanPort = lanPort,
+                        lastP2pName = p2pName,
+                        lastP2pAddress = p2pAddress,
+                        lastBtName = btName,
+                        lastBtAddress = cleanBtMac,
+                        usedChannels = listOf(channel.name),
+                        lastSyncAt = nowMs,
+                        syncCount = 1
+                    )
+                )
+            }
+            return updatedList.sortedByDescending { it.lastSyncAt }.take(20)
+        }
+
+        fun serializeList(list: List<TrustedSyncDevice>): String {
+            val arr = JSONArray()
+            list.forEach { d ->
+                arr.put(JSONObject().apply {
+                    put("id", d.deviceId)
+                    put("name", d.displayName)
+                    put("ip", d.lastLanIp)
+                    put("port", d.lastLanPort)
+                    put("p2pn", d.lastP2pName)
+                    put("p2pa", d.lastP2pAddress)
+                    put("btn", d.lastBtName)
+                    put("bta", d.lastBtAddress)
+                    put("ch", JSONArray().apply { d.usedChannels.forEach { put(it) } })
+                    put("ts", d.lastSyncAt)
+                    put("cnt", d.syncCount)
+                })
+            }
+            return arr.toString()
+        }
+
+        fun deserializeList(raw: String?): List<TrustedSyncDevice> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val arr = JSONArray(raw)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val id = o.optString("id", "").trim()
+                        if (id.isBlank()) continue
+                        val chs = mutableListOf<String>()
+                        o.optJSONArray("ch")?.let { ca ->
+                            for (j in 0 until ca.length()) {
+                                val c = ca.optString(j, "").trim()
+                                if (c.isNotBlank()) chs += c
+                            }
+                        }
+                        add(
+                            TrustedSyncDevice(
+                                deviceId = id,
+                                displayName = o.optString("name", "已信任手机").ifBlank { "已信任手机" },
+                                lastLanIp = o.optString("ip", ""),
+                                lastLanPort = o.optInt("port", SyncPairingTicket.DEFAULT_LAN_PORT),
+                                lastP2pName = o.optString("p2pn", ""),
+                                lastP2pAddress = o.optString("p2pa", ""),
+                                lastBtName = o.optString("btn", ""),
+                                lastBtAddress = o.optString("bta", ""),
+                                usedChannels = chs,
+                                lastSyncAt = o.optLong("ts", 0L),
+                                syncCount = o.optInt("cnt", 1)
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+    }
+}
+
+@Immutable
 data class SyncPairingTicket(
+    val deviceId: String = "",
     val deviceName: String,
     val hostIp: String = "",
     val port: Int = DEFAULT_LAN_PORT,
     val pin: String = generateSixDigitPin(),
+    val p2pAddress: String = "",
+    val p2pName: String = "",
+    val p2pPort: Int = DEFAULT_WIFI_DIRECT_PORT,
     val btAddress: String = "",
     val btName: String = "",
-    val modeHint: String = "LAN",
+    val preferredTransport: SyncTransportChannel = SyncTransportChannel.LAN_WIFI,
+    val allowFallback: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
 ) {
+    fun hasAnyEndpoint(): Boolean =
+        hostIp.isNotBlank() || p2pAddress.isNotBlank() || p2pName.isNotBlank() ||
+            btAddress.isNotBlank() || btName.isNotBlank()
+
+    fun supportsChannel(channel: SyncTransportChannel): Boolean = when (channel) {
+        SyncTransportChannel.LAN_WIFI -> hostIp.isNotBlank()
+        SyncTransportChannel.WIFI_DIRECT -> p2pAddress.isNotBlank() || p2pName.isNotBlank()
+        SyncTransportChannel.BLUETOOTH -> btAddress.isNotBlank() || btName.isNotBlank()
+    }
+
     fun toUriString(): String {
         fun enc(v: String): String = URLEncoder.encode(v, "UTF-8")
+        val prefCode = when (preferredTransport) {
+            SyncTransportChannel.LAN_WIFI -> "LAN"
+            SyncTransportChannel.WIFI_DIRECT -> "P2P"
+            SyncTransportChannel.BLUETOOTH -> "BT"
+        }
         val parts = mutableListOf(
-            "v=1",
+            "v=2",
             "name=${enc(deviceName.take(28))}",
             "pin=${enc(pin)}",
-            "mode=${enc(modeHint)}"
+            "pref=$prefCode",
+            "fb=${if (allowFallback) "1" else "0"}"
         )
+        if (deviceId.isNotBlank()) {
+            parts += "did=${enc(deviceId.take(24))}"
+        }
         if (hostIp.isNotBlank()) {
             parts += "ip=${enc(hostIp)}"
             parts += "port=$port"
         }
-        if (btAddress.isNotBlank()) {
+        if (p2pAddress.isNotBlank()) {
+            parts += "p2p=${enc(p2pAddress)}"
+        }
+        if (p2pName.isNotBlank()) {
+            parts += "p2pn=${enc(p2pName.take(24))}"
+        }
+        if (p2pPort != DEFAULT_WIFI_DIRECT_PORT) {
+            parts += "p2pp=$p2pPort"
+        }
+        if (btAddress.isNotBlank() && btAddress != INVALID_BT_MAC) {
             parts += "bt=${enc(btAddress)}"
         }
         if (btName.isNotBlank()) {
@@ -91,10 +306,11 @@ data class SyncPairingTicket(
      * Compact monospace optical line rendered beneath the QR code so the built-in
      * CameraX + ML Kit OCR scanner can lock on in <150ms without needing extra libraries.
      */
-    fun toCompactOpticalTag(): String = if (hostIp.isNotBlank()) {
-        "LUMA $hostIp:$port #$pin"
-    } else {
-        "LUMA PIN #$pin"
+    fun toCompactOpticalTag(): String = when {
+        hostIp.isNotBlank() -> "LUMA $hostIp:$port #$pin"
+        btName.isNotBlank() -> "LUMA BT:${btName.take(18)} #$pin"
+        p2pName.isNotBlank() -> "LUMA P2P:${p2pName.take(18)} #$pin"
+        else -> "LUMA PIN #$pin"
     }
 
     companion object {
@@ -102,8 +318,18 @@ data class SyncPairingTicket(
         const val DEFAULT_WIFI_DIRECT_PORT = 39483
         const val BT_SERVICE_UUID = "6f3e4b20-9a14-4d6f-8f4e-77a9e6c14201"
         const val BT_SERVICE_NAME = "LumaLedgerSync"
-        private val OPTICAL_REGEX = Regex(
+        const val INVALID_BT_MAC = "02:00:00:00:00:00"
+
+        private val OPTICAL_LAN_REGEX = Regex(
             """(?:LUMA\s+)?(\d{1,3}(?:\.\d{1,3}){3})\s*[:：]\s*(\d{2,5})\s*[#＃\s]+(\d{6})""",
+            RegexOption.IGNORE_CASE
+        )
+        private val OPTICAL_BT_REGEX = Regex(
+            """LUMA\s+BT\s*[:：]\s*([^\r\n#＃]+?)\s*[#＃]+\s*(\d{6})""",
+            RegexOption.IGNORE_CASE
+        )
+        private val OPTICAL_P2P_REGEX = Regex(
+            """LUMA\s+P2P\s*[:：]\s*([^\r\n#＃]+?)\s*[#＃]+\s*(\d{6})""",
             RegexOption.IGNORE_CASE
         )
 
@@ -133,24 +359,34 @@ data class SyncPairingTicket(
                     }
                     val pin = map["pin"].orEmpty().filter { it.isDigit() }
                     val ip = map["ip"].orEmpty().trim()
-                    val bt = map["bt"].orEmpty().trim()
-                    if (pin.length == 6 && (ip.isNotBlank() || bt.isNotBlank())) {
+                    val p2p = map["p2p"].orEmpty().trim()
+                    val p2pn = map["p2pn"].orEmpty().trim()
+                    val bt = map["bt"].orEmpty().trim().takeUnless { it == INVALID_BT_MAC }.orEmpty()
+                    val btn = map["btn"].orEmpty().trim()
+                    val hasAny = ip.isNotBlank() || p2p.isNotBlank() || p2pn.isNotBlank() ||
+                        bt.isNotBlank() || btn.isNotBlank()
+                    if (pin.length == 6 && hasAny) {
+                        val pref = SyncTransportChannel.fromCode(map["pref"] ?: map["mode"])
                         return SyncPairingTicket(
+                            deviceId = map["did"].orEmpty().trim(),
                             deviceName = map["name"].orEmpty().ifBlank { "另一台光羽手机" },
                             hostIp = ip,
                             port = map["port"]?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: DEFAULT_LAN_PORT,
                             pin = pin,
+                            p2pAddress = p2p,
+                            p2pName = p2pn,
+                            p2pPort = map["p2pp"]?.toIntOrNull()?.takeIf { it in 1024..65535 } ?: DEFAULT_WIFI_DIRECT_PORT,
                             btAddress = bt,
-                            btName = map["btn"].orEmpty(),
-                            modeHint = map["mode"].orEmpty().ifBlank { if (ip.isNotBlank()) "LAN" else "BT" }
+                            btName = btn,
+                            preferredTransport = pref,
+                            allowFallback = map["fb"] != "0"
                         )
                     }
                 }
             }
 
-            // Optical OCR or manual paste fallback: "LUMA 192.168.1.8:39482 #123456"
-            val match = OPTICAL_REGEX.find(trimmed)
-            if (match != null) {
+            // Optical OCR or manual paste fallback: LAN "LUMA 192.168.1.8:39482 #123456"
+            OPTICAL_LAN_REGEX.find(trimmed)?.let { match ->
                 val ip = match.groupValues[1]
                 val port = match.groupValues[2].toIntOrNull()?.takeIf { it in 1024..65535 } ?: DEFAULT_LAN_PORT
                 val pin = match.groupValues[3]
@@ -159,8 +395,39 @@ data class SyncPairingTicket(
                     hostIp = ip,
                     port = port,
                     pin = pin,
-                    modeHint = "LAN"
+                    preferredTransport = SyncTransportChannel.LAN_WIFI,
+                    allowFallback = true
                 )
+            }
+
+            // Optical OCR fallback: Offline Bluetooth "LUMA BT:Xiaomi15 #123456"
+            OPTICAL_BT_REGEX.find(trimmed)?.let { match ->
+                val btName = match.groupValues[1].trim()
+                val pin = match.groupValues[2]
+                if (btName.isNotBlank()) {
+                    return SyncPairingTicket(
+                        deviceName = btName,
+                        pin = pin,
+                        btName = btName,
+                        preferredTransport = SyncTransportChannel.BLUETOOTH,
+                        allowFallback = true
+                    )
+                }
+            }
+
+            // Optical OCR fallback: Wi-Fi Direct "LUMA P2P:Xiaomi15 #123456"
+            OPTICAL_P2P_REGEX.find(trimmed)?.let { match ->
+                val p2pName = match.groupValues[1].trim()
+                val pin = match.groupValues[2]
+                if (p2pName.isNotBlank()) {
+                    return SyncPairingTicket(
+                        deviceName = p2pName,
+                        pin = pin,
+                        p2pName = p2pName,
+                        preferredTransport = SyncTransportChannel.WIFI_DIRECT,
+                        allowFallback = true
+                    )
+                }
             }
             return null
         }
@@ -718,7 +985,7 @@ object SyncPayloadCodec {
 }
 
 /**
- * Authenticated, length-prefixed framed channel shared across LAN TCP, Wi-Fi Direct, and Bluetooth RFCOMM.
+ * Authenticated, length-prefixed buffered framed channel shared across LAN TCP, Wi-Fi Direct, and Bluetooth RFCOMM.
  * Frame format: [4B magic 0x4C554D31]["1B frameType"]["4B payloadLen"]["32B HMAC-SHA256"]["payload bytes"]
  */
 class SyncFramedChannel(
@@ -726,8 +993,8 @@ class SyncFramedChannel(
     outputStream: OutputStream,
     private val sessionPin: String
 ) {
-    private val din = DataInputStream(inputStream)
-    private val dout = DataOutputStream(outputStream)
+    private val din = DataInputStream(java.io.BufferedInputStream(inputStream, 32 * 1024))
+    private val dout = DataOutputStream(java.io.BufferedOutputStream(outputStream, 32 * 1024))
 
     data class Frame(val type: Byte, val payload: ByteArray)
 
@@ -764,6 +1031,103 @@ class SyncFramedChannel(
         return Frame(type, payload)
     }
 
+    data class PeerHelloInfo(
+        val deviceId: String,
+        val deviceName: String
+    )
+
+    fun readClientHello(): PeerHelloInfo {
+        val frame = readFrame()
+        if (frame.type != FRAME_HELLO) throw IOException("握手帧异常")
+        return parseHelloPayload(frame.payload)
+    }
+
+    fun sendHelloReply(localDeviceId: String, localDeviceName: String) {
+        writeFrame(FRAME_HELLO, encodeHelloPayload(localDeviceId, localDeviceName))
+    }
+
+    fun sendRejected(reason: String) {
+        runCatching { writeFrame(FRAME_REJECTED, reason.toByteArray(Charsets.UTF_8)) }
+    }
+
+    fun clientSendHelloAndAwaitReply(localDeviceId: String, localDeviceName: String): PeerHelloInfo {
+        writeFrame(FRAME_HELLO, encodeHelloPayload(localDeviceId, localDeviceName))
+        val resp = readFrame()
+        if (resp.type == FRAME_REJECTED) {
+            val msg = String(resp.payload, Charsets.UTF_8).ifBlank { "对端拒绝了陌生设备连接" }
+            throw SecurityException(msg)
+        }
+        if (resp.type != FRAME_HELLO) throw IOException("主机握手响应异常")
+        return parseHelloPayload(resp.payload)
+    }
+
+    fun hostExchangeSnapshotAfterHello(localBytes: ByteArray): ByteArray {
+        val clientSnapshot = readFrame()
+        if (clientSnapshot.type == FRAME_REJECTED) {
+            val msg = String(clientSnapshot.payload, Charsets.UTF_8).ifBlank { "对端取消了本次同步" }
+            throw SecurityException(msg)
+        }
+        if (clientSnapshot.type != FRAME_SNAPSHOT) throw IOException("对端快照帧类型异常")
+        writeFrame(FRAME_SNAPSHOT, localBytes)
+
+        val clientAck = readFrame()
+        if (clientAck.type != FRAME_ACK_OK) throw IOException("对端未确认接收完成")
+        writeFrame(FRAME_ACK_OK, byteArrayOf(1))
+        return clientSnapshot.payload
+    }
+
+    fun clientExchangeSnapshotAfterHello(localBytes: ByteArray): ByteArray {
+        writeFrame(FRAME_SNAPSHOT, localBytes)
+        val hostSnapshot = readFrame()
+        if (hostSnapshot.type == FRAME_REJECTED) {
+            val msg = String(hostSnapshot.payload, Charsets.UTF_8).ifBlank { "对端拒绝了本次同步" }
+            throw SecurityException(msg)
+        }
+        if (hostSnapshot.type != FRAME_SNAPSHOT) throw IOException("主机快照帧类型异常")
+
+        writeFrame(FRAME_ACK_OK, byteArrayOf(1))
+        runCatching { readFrame() }
+        return hostSnapshot.payload
+    }
+
+    /**
+     * Convenience 1-shot exchange for trusted peers & tests.
+     */
+    fun exchangeSnapshots(
+        localBytes: ByteArray,
+        localDeviceName: String,
+        isHost: Boolean,
+        localDeviceId: String = ""
+    ): Pair<PeerHelloInfo, ByteArray> {
+        return if (isHost) {
+            val peer = readClientHello()
+            sendHelloReply(localDeviceId, localDeviceName)
+            peer to hostExchangeSnapshotAfterHello(localBytes)
+        } else {
+            val peer = clientSendHelloAndAwaitReply(localDeviceId, localDeviceName)
+            peer to clientExchangeSnapshotAfterHello(localBytes)
+        }
+    }
+
+    private fun encodeHelloPayload(deviceId: String, deviceName: String): ByteArray =
+        JSONObject().apply {
+            put("did", deviceId)
+            put("name", deviceName)
+        }.toString().toByteArray(Charsets.UTF_8)
+
+    private fun parseHelloPayload(bytes: ByteArray): PeerHelloInfo {
+        val text = String(bytes, Charsets.UTF_8).trim()
+        return runCatching {
+            val obj = JSONObject(text)
+            PeerHelloInfo(
+                deviceId = obj.optString("did", "").trim(),
+                deviceName = obj.optString("name", "对端光羽手机").ifBlank { "对端光羽手机" }
+            )
+        }.getOrElse {
+            PeerHelloInfo(deviceId = "", deviceName = text.removePrefix("LUMA_HELLO_V2:").ifBlank { "对端光羽手机" })
+        }
+    }
+
     private fun computeHmac(type: Byte, payload: ByteArray): ByteArray {
         val keyBytes = "LUMA_SYNC_V1:$sessionPin".toByteArray(Charsets.UTF_8)
         val mac = Mac.getInstance("HmacSHA256")
@@ -776,7 +1140,9 @@ class SyncFramedChannel(
     companion object {
         private const val MAGIC = 0x4C554D31 // "LUM1"
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024 // 16MB compressed (~120MB raw JSON)
+        const val FRAME_HELLO: Byte = 0
         const val FRAME_SNAPSHOT: Byte = 1
         const val FRAME_ACK_OK: Byte = 2
+        const val FRAME_REJECTED: Byte = 3
     }
 }

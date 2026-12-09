@@ -176,6 +176,9 @@ class LocalSecureStore(private val context: Context) {
         val ACCOUNT_BANK_ALIASES_JSON = stringPreferencesKey("account_bank_aliases_json")
         val LOCAL_OCR_TUNING_JSON = stringPreferencesKey("local_ocr_tuning_json")
         val CLOUD_MODEL_POOL_JSON = stringPreferencesKey("cloud_model_pool_json")
+        val LOCAL_SYNC_DEVICE_ID = stringPreferencesKey("local_sync_device_id")
+        val TRUSTED_SYNC_DEVICES_JSON = stringPreferencesKey("trusted_sync_devices_json")
+        val STRICT_TRUSTED_ONLY_MODE = booleanPreferencesKey("strict_trusted_only_mode")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -1142,6 +1145,71 @@ class LocalSecureStore(private val context: Context) {
                 val mergedLearned = byKey.values.sortedByDescending { it.updatedAt }.take(200)
                 prefs[Keys.LEARNED_RULES_JSON] = UserLearningEngine.serializeRules(mergedLearned)
             }
+        }
+    }
+
+    // ---- Dual-Phone Sync Persistent Device Identity & Trusted Devices ----
+
+    val trustedSyncDevicesFlow: Flow<List<com.example.sync.TrustedSyncDevice>> = context.lumaDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs -> com.example.sync.TrustedSyncDevice.deserializeList(prefs[Keys.TRUSTED_SYNC_DEVICES_JSON]) }
+
+    val strictTrustedOnlyFlow: Flow<Boolean> = context.lumaDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs -> prefs[Keys.STRICT_TRUSTED_ONLY_MODE] ?: false }
+
+    suspend fun getOrCreateLocalSyncDeviceId(): String {
+        val current = context.lumaDataStore.data.first()[Keys.LOCAL_SYNC_DEVICE_ID].orEmpty().trim()
+        if (current.length >= 12) return current
+        val generated = java.util.UUID.randomUUID().toString().replace("-", "").take(16)
+        context.lumaDataStore.edit { prefs ->
+            if (prefs[Keys.LOCAL_SYNC_DEVICE_ID].isNullOrBlank()) {
+                prefs[Keys.LOCAL_SYNC_DEVICE_ID] = generated
+            }
+        }
+        return context.lumaDataStore.data.first()[Keys.LOCAL_SYNC_DEVICE_ID].orEmpty().ifBlank { generated }
+    }
+
+    suspend fun upsertTrustedSyncDevice(
+        deviceId: String,
+        displayName: String,
+        channel: com.example.sync.SyncTransportChannel,
+        lanIp: String = "",
+        lanPort: Int = com.example.sync.SyncPairingTicket.DEFAULT_LAN_PORT,
+        p2pName: String = "",
+        p2pAddress: String = "",
+        btName: String = "",
+        btAddress: String = ""
+    ) {
+        context.lumaDataStore.edit { prefs ->
+            val existing = com.example.sync.TrustedSyncDevice.deserializeList(prefs[Keys.TRUSTED_SYNC_DEVICES_JSON])
+            val merged = com.example.sync.TrustedSyncDevice.mergeIntoList(
+                existing = existing,
+                incomingId = deviceId,
+                incomingName = displayName,
+                channel = channel,
+                lanIp = lanIp,
+                lanPort = lanPort,
+                p2pName = p2pName,
+                p2pAddress = p2pAddress,
+                btName = btName,
+                btAddress = btAddress
+            )
+            prefs[Keys.TRUSTED_SYNC_DEVICES_JSON] = com.example.sync.TrustedSyncDevice.serializeList(merged)
+        }
+    }
+
+    suspend fun removeTrustedSyncDevice(deviceId: String) {
+        context.lumaDataStore.edit { prefs ->
+            val existing = com.example.sync.TrustedSyncDevice.deserializeList(prefs[Keys.TRUSTED_SYNC_DEVICES_JSON])
+            val filtered = existing.filterNot { it.deviceId.equals(deviceId, ignoreCase = true) }
+            prefs[Keys.TRUSTED_SYNC_DEVICES_JSON] = com.example.sync.TrustedSyncDevice.serializeList(filtered)
+        }
+    }
+
+    suspend fun setStrictTrustedOnlyMode(enabled: Boolean) {
+        context.lumaDataStore.edit { prefs ->
+            prefs[Keys.STRICT_TRUSTED_ONLY_MODE] = enabled
         }
     }
 

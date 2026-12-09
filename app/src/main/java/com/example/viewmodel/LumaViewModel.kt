@@ -255,6 +255,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     val dualPhoneSyncCoordinator: DualPhoneSyncCoordinator = DualPhoneSyncCoordinator(
         context = application.applicationContext,
         financeRepo = financeRepo,
+        secureStore = secureStore,
         scope = viewModelScope,
         onSyncCommitted = { summary ->
             val msg = buildString {

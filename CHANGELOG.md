@@ -2,6 +2,13 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [4.2.1] - Build 23 (2026-12)
+
+### Dual-Phone Sync Architecture Overhaul: Trigger/Transport Separation, In-App NFC Lock, Trusted Devices & Physical Animations
+- **Trigger Layer vs. Transport Layer Separation with Auto-Failover (`DualPhoneSyncScreen.kt` / `DualPhoneSyncCoordinator.kt` / `NearFieldSyncTransports.kt`)**: Rebuilt the Dual-Phone Sync Hub around 3 parallel pairing triggers (**NFC 碰一碰** default | **二维码扫码** | **口令 / 发现**) cleanly decoupled from the 3 selectable underlying transport channels (**局域网 Wi-Fi** | **Wi-Fi 直连** | **蓝牙离线**); hosts concurrently open available fallback listeners sharing one 6-digit HMAC-SHA256 session PIN, and clients automatically fail over along the deterministic channel chain (e.g. `局域网 → Wi-Fi直连 → 蓝牙`) when the preferred channel is unreachable, hardened with `SO_REUSEADDR`, `WifiManager.MulticastLock`, autonomous P2P group discovery, and zero-pairing-popup Insecure RFCOMM + BT name discovery.
+- **Strictly In-App NFC Anti-Mis-Trigger & Zero-Leak Trusted Device Protection (`LumaNfcHceService.kt` / `luma_nfc_apduservice.xml` / `AndroidManifest.xml` / `LocalSecureStore.kt` / `SyncModelsAndDiffEngine.kt`)**: Removed public NDEF AID `D2760000850101` and background `ACTION_NDEF_DISCOVERED` so NFC triggers ONLY inside the Sync Hub via LumaLedger's private AID (`F04C554D4153594E43`) with silent `FLAG_READER_NO_PLATFORM_SOUNDS`—never colliding with subway gates, smart door locks, or system wallets. Added persistent `TrustedSyncDevice` storage keyed by stable `deviceId` (automatically merging LAN, Wi-Fi Direct, and Bluetooth endpoints into ONE unified device entry) plus a 2-phase `HELLO` stranger gate (`FRAME_REJECTED`) that never leaks ledger snapshots to untrusted devices and supports strict 「仅限已信任设备」 auto-blocking.
+- **Physical Magnetic NFC, Laser QR & Spring 6-Digit PIN Animations (`DualPhoneSyncAnimations.kt` / `DualPhoneOpticalScannerDialog.kt`)**: Added a bespoke Compose Canvas magnetic NFC stage with gliding translucent glass phone silhouettes, staggered induction ripples, and a haptic lock-in shockwave burst on handshake; upgraded QR display with optical sheen + sculpted 6-digit PIN tiles, CameraX scanner with an animated laser scanline & pulsing corner brackets, and a spring-animated 6-box segmented PIN input.
+
 ## [4.2.0] - Build 22 (2026-12)
 
 ### Zero-Hitch Quick Entry Return & Dual-Phone Near-Field Bidirectional Sync Hub

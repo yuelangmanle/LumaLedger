@@ -2,12 +2,10 @@
 <host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/nfc_hce_sync_description"
     android:requireDeviceUnlock="true">
+    <!-- Strictly exclusive private LumaSync AID: never conflicts with transit cards, door locks, or system wallets -->
     <aid-group
         android:category="other"
         android:description="@string/nfc_hce_sync_description">
-        <!-- Private LumaLedger Dual-Phone Sync AID (instant 1-roundtrip ReaderMode tap) -->
         <aid-filter android:name="F04C554D4153594E43" />
-        <!-- Standard NFC Forum Type 4 Tag NDEF AID (launches peer phone via luma://sync deep link) -->
-        <aid-filter android:name="D2760000850101" />
     </aid-group>
 </host-apdu-service>

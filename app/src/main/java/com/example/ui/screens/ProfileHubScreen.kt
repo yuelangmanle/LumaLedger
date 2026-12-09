@@ -285,7 +285,7 @@ fun ProfileHubScreen(
                     icon = LumaIcons.Sync,
                     iconTint = luma.sapphire,
                     title = "双机近场同步与去重互传",
-                    subtitle = "NFC碰一碰 · 局域网 · Wi-Fi直连 · 蓝牙 · 双向差异预览去重",
+                    subtitle = "应用内 NFC 碰一碰 · 扫码/口令 · 信任设备防误触 · 自动兜底",
                     badgeText = "碰一碰",
                     badgeColor = luma.sapphire,
                     onClick = onOpenDualPhoneSync,

@@ -16,6 +16,13 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,7 +53,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -283,28 +294,103 @@ fun DualPhoneOpticalScannerDialog(
                 Spacer(Modifier.size(42.dp))
             }
 
-            // Center targeting reticle
+            // Center animated laser targeting reticle
+            val scanInfinite = rememberInfiniteTransition(label = "optical_laser")
+            val laserProgress by scanInfinite.animateFloat(
+                initialValue = 0.08f,
+                targetValue = 0.88f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1950, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "laser_y"
+            )
+            val cornerGlow by scanInfinite.animateFloat(
+                initialValue = 0.62f,
+                targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ),
+                label = "corner_glow"
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(width = 276.dp, height = 210.dp)
+                    .size(width = 284.dp, height = 216.dp)
                     .clip(RoundedCornerShape(24.dp))
-                    .border(
-                        width = 2.dp,
-                        color = luma.champagne.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(24.dp)
-                    )
             ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val strokeW = 3.2.dp.toPx()
+                    val arm = 26.dp.toPx()
+                    val pad = 6.dp.toPx()
+                    val cornerColor = luma.champagne.copy(alpha = cornerGlow)
+
+                    // Subtle translucent perimeter frame
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.14f),
+                        topLeft = Offset(pad, pad),
+                        size = Size(size.width - pad * 2, size.height - pad * 2),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx()),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.dp.toPx())
+                    )
+
+                    // Sculpted L-shaped corner brackets
+                    val l = pad
+                    val t = pad
+                    val r = size.width - pad
+                    val b = size.height - pad
+                    drawLine(cornerColor, Offset(l, t + arm), Offset(l, t), strokeW, StrokeCap.Round)
+                    drawLine(cornerColor, Offset(l, t), Offset(l + arm, t), strokeW, StrokeCap.Round)
+                    drawLine(cornerColor, Offset(r - arm, t), Offset(r, t), strokeW, StrokeCap.Round)
+                    drawLine(cornerColor, Offset(r, t), Offset(r, t + arm), strokeW, StrokeCap.Round)
+                    drawLine(cornerColor, Offset(l, b - arm), Offset(l, b), strokeW, StrokeCap.Round)
+                    drawLine(cornerColor, Offset(l, b), Offset(l + arm, b), strokeW, StrokeCap.Round)
+                    drawLine(cornerColor, Offset(r - arm, b), Offset(r, b), strokeW, StrokeCap.Round)
+                    drawLine(cornerColor, Offset(r, b - arm), Offset(r, b), strokeW, StrokeCap.Round)
+
+                    // Luminous laser scan beam + soft trailing glow
+                    val y = size.height * laserProgress
+                    val trailH = 38.dp.toPx()
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                luma.champagne.copy(alpha = 0.28f),
+                                Color.Transparent
+                            ),
+                            startY = (y - trailH / 2f).coerceAtLeast(0f),
+                            endY = (y + trailH / 2f).coerceAtMost(size.height)
+                        ),
+                        topLeft = Offset(pad + 6.dp.toPx(), (y - trailH / 2f).coerceAtLeast(pad)),
+                        size = Size(size.width - (pad + 6.dp.toPx()) * 2f, trailH)
+                    )
+                    drawLine(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                luma.champagne,
+                                Color.White,
+                                luma.champagne,
+                                Color.Transparent
+                            )
+                        ),
+                        start = Offset(pad + 8.dp.toPx(), y),
+                        end = Offset(size.width - pad - 8.dp.toPx(), y),
+                        strokeWidth = 2.4.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .padding(bottom = 12.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.58f))
+                        .background(Color.Black.copy(alpha = 0.60f))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        text = "对准二维码下方的 LUMA 配对行",
+                        text = "对准二维码或下方 LUMA 配对行自动锁焦",
                         style = MaterialTheme.typography.labelSmall,
                         color = luma.champagne
                     )
