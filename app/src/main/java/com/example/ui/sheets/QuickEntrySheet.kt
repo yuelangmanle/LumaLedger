@@ -337,16 +337,19 @@ fun QuickEntrySheet(
                         }
                     )
 
-                    // Live Amount Display + Currency Selector
+                    // Live Amount Display + Expression Evaluation Preview + Currency Selector
                     val cur = FinanceCatalog.findCurrency(currencyCode)
                     val evalValue = MoneyMath.evaluateExpression(amountExpr)
+                    val hasMathOperator = remember(amountExpr) {
+                        amountExpr.any { it == '+' || it == '-' || it == '*' || it == '/' || it == '×' || it == '÷' }
+                    }
                     LumaGlassCard(contentPadding = 14.dp) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "${cur.symbol}${amountExpr.ifBlank { "0.00" }}",
                                     style = LumaMoneyLargeStyle,
@@ -356,6 +359,15 @@ fun QuickEntrySheet(
                                         else -> luma.textPrimary
                                     }
                                 )
+                                if (hasMathOperator && evalValue > 0.0) {
+                                    Text(
+                                        text = "= ${cur.symbol}${String.format(Locale.US, "%.2f", evalValue)}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = luma.champagne,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.testTag("manual_expr_eval_preview")
+                                    )
+                                }
                                 if (currencyCode != "CNY" && evalValue > 0) {
                                     Text(
                                         text = "约合人民币 ¥${String.format(Locale.US, "%.2f", MoneyMath.roundCents(evalValue * cur.defaultRateToCny))} (汇率 ${cur.defaultRateToCny})",
@@ -386,10 +398,62 @@ fun QuickEntrySheet(
                         }
                     }
 
-                    // Expanded Category Grid + Custom Category Creator (hidden for transfer)
+                    // Expanded Category Grid + Time-of-Day Smart Quick Pick + Custom Category Creator (hidden for transfer)
                     if (flowIdx != 2) {
                         val cats = remember(flowIdx, state.prefs.customCategories) {
                             if (flowIdx == 1) FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
+                        }
+                        if (editingTx == null && flowIdx == 0) {
+                            val timeSmartSuggestions = remember(cats) {
+                                val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+                                val (slotLabel, ids) = when (hour) {
+                                    in 6..9 -> "清晨通勤" to listOf("food", "transport", "coffee")
+                                    in 10..14 -> "午间高频" to listOf("food", "coffee", "shopping")
+                                    in 15..17 -> "下午茶歇" to listOf("coffee", "food", "shopping")
+                                    in 18..20 -> "晚归用餐" to listOf("food", "transport", "grocery")
+                                    else -> "夜间高频" to listOf("shopping", "entertainment", "food")
+                                }
+                                slotLabel to ids.mapNotNull { id -> cats.firstOrNull { it.id == id } }
+                            }
+                            if (timeSmartSuggestions.second.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${timeSmartSuggestions.first}:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.textTertiary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    timeSmartSuggestions.second.forEach { quickCat ->
+                                        val isQuickSel = selectedCategoryId == quickCat.id
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isQuickSel) quickCat.color.copy(alpha = 0.22f) else luma.subtleFill)
+                                                .border(
+                                                    0.6.dp,
+                                                    if (isQuickSel) quickCat.color.copy(alpha = 0.55f) else luma.glassBorderSubtle,
+                                                    RoundedCornerShape(10.dp)
+                                                )
+                                                .clickable { selectedCategoryId = quickCat.id }
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(quickCat.icon, contentDescription = null, tint = quickCat.color, modifier = Modifier.size(12.dp))
+                                            Text(
+                                                text = quickCat.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isQuickSel) quickCat.color else luma.textSecondary,
+                                                fontWeight = if (isQuickSel) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(7.dp),

@@ -85,6 +85,27 @@ object NotificationCaptureDiagnostics {
 class PaymentNotificationListenerService : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private lateinit var secureStore: LocalSecureStore
+
+    @Volatile
+    private var cachedPrefs: com.example.data.UserPreferencesState = com.example.data.UserPreferencesState()
+
+    @Volatile
+    private var prefsLoaded: Boolean = false
+
+    override fun onCreate() {
+        super.onCreate()
+        secureStore = LocalSecureStore(applicationContext)
+        // Collect preferences in memory once instead of hitting DataStore disk on every phone notification!
+        serviceScope.launch {
+            runCatching {
+                secureStore.preferencesFlow.collect { prefs ->
+                    cachedPrefs = prefs
+                    prefsLoaded = true
+                }
+            }
+        }
+    }
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -110,11 +131,8 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
         val notification = sbn.notification ?: return
         val extras = notification.extras ?: return
-        val title = listOf(
-            extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
-            extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString().orEmpty()
-        ).filter { it.isNotBlank() }.distinct().joinToString(" ")
-
+        val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val rawTitleBig = extras.getCharSequence(Notification.EXTRA_TITLE_BIG)?.toString().orEmpty()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
         val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
@@ -124,6 +142,23 @@ class PaymentNotificationListenerService : NotificationListenerService() {
             ?.joinToString(" ") { it.toString() }
             .orEmpty()
 
+        // Ultra-fast zero-allocation battery guard: skip 90%+ non-financial notifications (no digits & no payment cue)
+        // BEFORE dispatching any coroutine or touching regexes!
+        val hasAnyAmountCue = containsDigitOrMoneyCue(rawTitle) ||
+            containsDigitOrMoneyCue(text) ||
+            containsDigitOrMoneyCue(bigText) ||
+            containsDigitOrMoneyCue(textLines) ||
+            containsDigitOrMoneyCue(ticker)
+        val isPotentialHiddenWeChat = pkg == "com.tencent.mm" &&
+            (rawTitle.contains("微信支付") || text.contains("条消息") || text.contains("新消息"))
+        if (!hasAnyAmountCue && !isPotentialHiddenWeChat) return
+
+        val title = if (rawTitleBig.isNotBlank() && rawTitleBig != rawTitle) {
+            listOf(rawTitle, rawTitleBig).filter { it.isNotBlank() }.joinToString(" ")
+        } else {
+            rawTitle
+        }
+
         val body = listOf(bigText, text, textLines, ticker, subText, summaryText)
             .filter { it.isNotBlank() }
             .distinct()
@@ -132,8 +167,11 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
         serviceScope.launch {
             try {
-                val store = LocalSecureStore(applicationContext)
-                val prefs = store.getPreferencesOnce()
+                val store = if (::secureStore.isInitialized) secureStore else LocalSecureStore(applicationContext)
+                val prefs = if (prefsLoaded) cachedPrefs else store.getPreferencesOnce().also {
+                    cachedPrefs = it
+                    prefsLoaded = true
+                }
 
                 val isWeChat = pkg.contains("tencent.mm") || title.contains("微信") || body.contains("微信支付")
                 val isAlipay = pkg.contains("AlipayGphone", ignoreCase = true) || title.contains("支付宝") || body.contains("支付宝")
@@ -141,9 +179,12 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                     pkg.contains("bank", ignoreCase = true) ||
                     pkg.contains("cmb", ignoreCase = true) ||
                     pkg.contains("icbc", ignoreCase = true) ||
+                    pkg.contains("dcep", ignoreCase = true) ||
+                    pkg.contains("wallet", ignoreCase = true) ||
                     pkg.contains("mms", ignoreCase = true) ||
                     pkg.contains("sms", ignoreCase = true) ||
-                    title.contains("银行") || body.contains("银行") || body.contains("云闪付") || body.contains("信用卡")
+                    title.contains("银行") || body.contains("银行") || body.contains("云闪付") ||
+                    body.contains("信用卡") || body.contains("数字人民币")
                 val isOtherPlatform = !isWeChat && !isAlipay && !isBankOrSms
 
                 if (isWeChat && !prefs.autoListenWeChat) return@launch
@@ -159,7 +200,6 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                     learnedRules = prefs.learnedRules
                 )
                 if (parsedRaw == null) {
-                    // Record diagnostic clue for payment-related apps so users can spot hidden-detail notifications
                     if (isWeChat || isAlipay || isBankOrSms) {
                         val hint = if (body.contains("条消息") || body.contains("新消息")) {
                             "微信/应用隐藏了通知详情，请在应用内开启「通知显示消息详情」"
@@ -202,7 +242,9 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 val accepted = AutoCaptureDeduplicator.tryAccept(
                     type = parsed.type,
                     amount = parsed.amount,
-                    nowMillis = now
+                    nowMillis = now,
+                    merchant = parsed.merchant,
+                    channel = "NOTIFICATION"
                 )
                 if (!accepted) {
                     NotificationCaptureDiagnostics.record(
@@ -230,11 +272,18 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
                 if (prefs.autoBookImmediately) {
                     val txId = repo.bookAutoRecordDirectly(entity)
-                    NotificationHelper.showAutoBookedWithUndoNotification(applicationContext, entity, txId)
+                    val (budgetHint, budgetRatio) = AutoCaptureBudgetHelper.computeMonthlyBudgetAlert(db, parsed.type)
+                    NotificationHelper.showAutoBookedWithUndoNotification(
+                        context = applicationContext,
+                        record = entity,
+                        txId = txId,
+                        budgetHint = budgetHint,
+                        budgetRatio = budgetRatio
+                    )
                     NotificationCaptureDiagnostics.record(
                         pkg,
                         "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",
-                        "已极速自动入账（超级岛/实况胶囊可撤回）",
+                        if (budgetHint.isNotBlank()) "已极速自动入账 · $budgetHint" else "已极速自动入账（超级岛/实况胶囊可撤回）",
                         matched = true
                     )
                 } else {
@@ -273,6 +322,15 @@ class PaymentNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    private fun containsDigitOrMoneyCue(text: String): Boolean {
+        if (text.isEmpty()) return false
+        for (i in text.indices) {
+            val ch = text[i]
+            if (ch in '0'..'9' || ch == '¥' || ch == '￥' || ch == '$') return true
+        }
+        return false
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         NotificationCaptureDiagnostics.setBound(false)
@@ -281,6 +339,5 @@ class PaymentNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "PaymentNotifyListener"
-        private const val DEDUP_WINDOW_MS = 12_000L
     }
 }

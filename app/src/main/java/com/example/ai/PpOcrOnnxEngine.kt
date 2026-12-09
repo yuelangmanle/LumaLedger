@@ -5,12 +5,17 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Matrix
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -258,10 +263,19 @@ object PpOcrOnnxEngine {
     private const val TAG = "PpOcrOnnxEngine"
     private const val REC_IMG_HEIGHT = 48
     private const val REC_MAX_WIDTH = 1024
-    private const val REC_BATCH_SIZE = 6
+    private const val REC_BATCH_SIZE = 10
+    private const val OCR_CACHE_MAX_ENTRIES = 16
 
     private val sessionMutex = Mutex()
+    private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var appContextRef: Context? = null
+
+    private val cacheLock = Any()
+    private val ocrResultCache = object : LinkedHashMap<String, Pair<String, List<OcrSpatialLine>>>(OCR_CACHE_MAX_ENTRIES + 2, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<String, List<OcrSpatialLine>>>?): Boolean {
+            return size > OCR_CACHE_MAX_ENTRIES
+        }
+    }
 
     @Volatile
     var currentConfig: LocalOcrTuningConfig = LocalOcrTuningConfig()
@@ -289,6 +303,21 @@ object PpOcrOnnxEngine {
         currentConfig = config.normalized()
         PpOcrModelManager.refreshV4Status(context.applicationContext)
         OnDeviceReceiptOcrEngine.activeProvider = AdaptiveLocalOcrProvider
+        // Non-blocking background extraction + ONNX warmup so the very first receipt scan feels instant
+        warmUpAsync(context.applicationContext)
+    }
+
+    fun warmUpAsync(context: Context? = appContextRef) {
+        val appCtx = context?.applicationContext ?: return
+        val cfg = currentConfig
+        if (cfg.engineMode == LocalOcrEngineMode.ML_KIT_V2) return
+        warmupScope.launch {
+            runCatching {
+                getOrLoadPack(appCtx, cfg.engineMode, cfg.cpuThreads)
+            }.onFailure { t ->
+                Log.d(TAG, "Background OCR warmup skipped: ${t.message}")
+            }
+        }
     }
 
     fun updateConfig(config: LocalOcrTuningConfig) {
@@ -298,6 +327,7 @@ object PpOcrOnnxEngine {
         if (prev.cpuThreads != norm.cpuThreads) {
             releaseAllSessions()
         }
+        synchronized(cacheLock) { ocrResultCache.clear() }
         OnDeviceReceiptOcrEngine.activeProvider = AdaptiveLocalOcrProvider
     }
 
@@ -307,11 +337,13 @@ object PpOcrOnnxEngine {
             current.closeQuietly()
             cachedPack = null
         }
+        synchronized(cacheLock) { ocrResultCache.clear() }
     }
 
     fun releaseAllSessions() {
         cachedPack?.closeQuietly()
         cachedPack = null
+        synchronized(cacheLock) { ocrResultCache.clear() }
     }
 
     private suspend fun getOrLoadPack(
@@ -338,6 +370,9 @@ object PpOcrOnnxEngine {
             setIntraOpNumThreads(threads.coerceIn(1, 8))
             setInterOpNumThreads(1)
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+            setMemoryPatternOptimization(true)
+            setCPUArenaAllocator(true)
+            setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
         }
         val detSession = env.createSession(modelPack.detFile.absolutePath, opts)
         val recSession = env.createSession(modelPack.recFile.absolutePath, opts)
@@ -356,6 +391,22 @@ object PpOcrOnnxEngine {
         ).also { cachedPack = it }
     }
 
+    private fun computeBitmapCacheKey(bitmap: Bitmap, mode: LocalOcrEngineMode, tuning: LocalOcrTuningConfig): String {
+        val w = bitmap.width.coerceAtLeast(1)
+        val h = bitmap.height.coerceAtLeast(1)
+        val samples = IntArray(64)
+        var idx = 0
+        for (ry in 0 until 8) {
+            val py = ((ry + 0.5f) * h / 8f).toInt().coerceIn(0, h - 1)
+            for (rx in 0 until 8) {
+                val px = ((rx + 0.5f) * w / 8f).toInt().coerceIn(0, w - 1)
+                samples[idx++] = bitmap.getPixel(px, py)
+            }
+        }
+        val fp = PpOcrMathUtils.computeFastImageFingerprint(w, h, samples)
+        return "${mode.id}|${tuning.detLimitSideLen}|${tuning.detDbThresh}|${tuning.detBoxThresh}|${tuning.detUnclipRatio}|${tuning.recScoreThresh}|$fp"
+    }
+
     suspend fun recognizeWithMode(
         bitmap: Bitmap,
         mode: LocalOcrEngineMode,
@@ -367,9 +418,18 @@ object PpOcrOnnxEngine {
         val ctx = appContextRef ?: return MlKitChineseOcrProvider.recognizeLines(bitmap)
         return withContext(Dispatchers.Default) {
             try {
+                val cacheKey = computeBitmapCacheKey(bitmap, mode, tuning)
+                synchronized(cacheLock) { ocrResultCache[cacheKey] }?.let { cached ->
+                    return@withContext cached
+                }
+
                 val pack = getOrLoadPack(ctx, mode, tuning.cpuThreads)
                     ?: return@withContext MlKitChineseOcrProvider.recognizeLines(bitmap)
-                runDetAndRec(bitmap, pack, tuning)
+                val result = runDetAndRec(bitmap, pack, tuning)
+                synchronized(cacheLock) {
+                    ocrResultCache[cacheKey] = result
+                }
+                result
             } catch (t: Throwable) {
                 Log.w(TAG, "ONNX $mode inference failed, falling back to ML Kit: ${t.message}")
                 MlKitChineseOcrProvider.recognizeLines(bitmap)
@@ -386,29 +446,20 @@ object PpOcrOnnxEngine {
         val srcH = bitmap.height.coerceAtLeast(1)
         val env = OrtEnvironment.getEnvironment()
 
-        // 1. DBNet Text Detection
+        // 1. DBNet Text Detection with precomputed 256-entry LUT (zero per-pixel float division)
         val (detW, detH) = PpOcrMathUtils.computeDetResizeDims(srcW, srcH, tuning.detLimitSideLen)
         val detBitmap = if (detW != srcW || detH != srcH) {
             Bitmap.createScaledBitmap(bitmap, detW, detH, true)
         } else {
             bitmap
         }
-        val detPixels = IntArray(detW * detH)
+        val plane = detW * detH
+        val detPixels = IntArray(plane)
         detBitmap.getPixels(detPixels, 0, detW, 0, 0, detW, detH)
         if (detBitmap !== bitmap) runCatching { detBitmap.recycle() }
 
-        val plane = detW * detH
         val detInputData = FloatArray(3 * plane)
-        // Official PaddleOCR DBNet BGR ImageNet normalization
-        for (i in 0 until plane) {
-            val px = detPixels[i]
-            val r = ((px shr 16) and 0xFF) / 255f
-            val g = ((px shr 8) and 0xFF) / 255f
-            val b = (px and 0xFF) / 255f
-            detInputData[i] = (b - 0.485f) / 0.229f
-            detInputData[plane + i] = (g - 0.456f) / 0.224f
-            detInputData[2 * plane + i] = (r - 0.406f) / 0.225f
-        }
+        PpOcrMathUtils.fillDbNetInputTensor(detPixels, detInputData, plane)
 
         val probMap: FloatArray
         val outH: Int
@@ -429,6 +480,8 @@ object PpOcrOnnxEngine {
             }
         }
 
+        // Prune phone status bar top strip only on tall phone screenshots (aspect > 1.65)
+        val isPhoneScreenshot = (srcH.toFloat() / srcW.toFloat()) > 1.65f && srcH >= 1200
         val boxes = PpOcrMathUtils.extractBoxesFromDbProbMap(
             probMap = probMap,
             mapW = outW,
@@ -438,85 +491,90 @@ object PpOcrOnnxEngine {
             dbThresh = tuning.detDbThresh,
             boxThresh = tuning.detBoxThresh,
             unclipRatio = tuning.detUnclipRatio,
-            paddingPx = tuning.boxPaddingPx
+            paddingPx = tuning.boxPaddingPx,
+            minTopRatio = if (isPhoneScreenshot) 0.042f else 0f
         )
         if (boxes.isEmpty()) return "" to emptyList()
 
-        // 2. Crop lines and group by resized width for fast batched SVTR recognition
-        data class CropTask(
+        // 2. Zero-intermediate-bitmap crop descriptor sorting by target width
+        data class CropSpec(
             val originalIndex: Int,
             val box: DetectedTextBox,
-            val resizedBitmap: Bitmap,
-            val resizedW: Int
+            val rotateVertical: Boolean,
+            val targetW: Int
         )
 
-        val crops = ArrayList<CropTask>(boxes.size)
+        val specs = ArrayList<CropSpec>(boxes.size)
         for (idx in boxes.indices) {
             val box = boxes[idx]
-            val rawCrop = runCatching {
-                Bitmap.createBitmap(bitmap, box.left, box.top, box.width, box.height)
-            }.getOrNull() ?: continue
-
-            val orientedCrop = if (rawCrop.height > rawCrop.width * 1.6f && rawCrop.height > 44) {
-                val m = Matrix().apply { postRotate(-90f) }
-                val rotated = Bitmap.createBitmap(rawCrop, 0, 0, rawCrop.width, rawCrop.height, m, true)
-                if (rotated !== rawCrop) runCatching { rawCrop.recycle() }
-                rotated
-            } else {
-                rawCrop
-            }
-
-            val aspect = orientedCrop.width.toFloat() / orientedCrop.height.toFloat().coerceAtLeast(1f)
+            val bw = box.width.coerceAtLeast(1)
+            val bh = box.height.coerceAtLeast(1)
+            val rotateVertical = bh > bw * 1.6f && bh > 44
+            val effW = if (rotateVertical) bh else bw
+            val effH = if (rotateVertical) bw else bh
+            val aspect = effW.toFloat() / effH.toFloat().coerceAtLeast(1f)
             val targetW = (REC_IMG_HEIGHT * aspect).roundToInt().coerceIn(8, REC_MAX_WIDTH)
-            val scaled = if (orientedCrop.width != targetW || orientedCrop.height != REC_IMG_HEIGHT) {
-                val s = Bitmap.createScaledBitmap(orientedCrop, targetW, REC_IMG_HEIGHT, true)
-                if (s !== orientedCrop) runCatching { orientedCrop.recycle() }
-                s
-            } else {
-                orientedCrop
-            }
-            crops.add(CropTask(idx, box, scaled, targetW))
+            specs.add(CropSpec(idx, box, rotateVertical, targetW))
         }
 
         val recognizedByIndex = arrayOfNulls<OcrSpatialLine>(boxes.size)
-        val sortedByWidth = crops.sortedBy { it.resizedW }
+        val sortedSpecs = specs.sortedBy { it.targetW }
+
+        // Single reusable scratch Bitmap + Canvas + IntArray + FloatArray across ALL crops & batches!
+        val scratchBitmap = Bitmap.createBitmap(REC_MAX_WIDTH, REC_IMG_HEIGHT, Bitmap.Config.ARGB_8888)
+        val scratchCanvas = Canvas(scratchBitmap)
+        val scratchPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+        val srcRect = Rect()
+        val dstRect = Rect()
+        val scratchPixels = IntArray(REC_MAX_WIDTH * REC_IMG_HEIGHT)
+        var reusableBatchBuffer = FloatArray(0)
 
         try {
             var batchStart = 0
-            while (batchStart < sortedByWidth.size) {
-                val batchEnd = (batchStart + REC_BATCH_SIZE).coerceAtMost(sortedByWidth.size)
-                val batch = sortedByWidth.subList(batchStart, batchEnd)
+            while (batchStart < sortedSpecs.size) {
+                val batchEnd = (batchStart + REC_BATCH_SIZE).coerceAtMost(sortedSpecs.size)
+                val batch = sortedSpecs.subList(batchStart, batchEnd)
                 val batchSize = batch.size
-                val maxW = max(48, ((batch.maxOf { it.resizedW } + 3) / 4) * 4)
+                val maxW = max(48, ((batch.maxOf { it.targetW } + 3) / 4) * 4)
                 val singlePlane = REC_IMG_HEIGHT * maxW
                 val singleImgSize = 3 * singlePlane
-                val recInputData = FloatArray(batchSize * singleImgSize)
+                val requiredFloats = batchSize * singleImgSize
+                if (reusableBatchBuffer.size < requiredFloats) {
+                    reusableBatchBuffer = FloatArray(requiredFloats)
+                } else {
+                    reusableBatchBuffer.fill(0f, 0, requiredFloats)
+                }
 
                 for (bIdx in batch.indices) {
-                    val crop = batch[bIdx]
-                    val cw = crop.resizedW
-                    val cropPixels = IntArray(cw * REC_IMG_HEIGHT)
-                    crop.resizedBitmap.getPixels(cropPixels, 0, cw, 0, 0, cw, REC_IMG_HEIGHT)
-                    val baseOff = bIdx * singleImgSize
-                    for (y in 0 until REC_IMG_HEIGHT) {
-                        val srcRow = y * cw
-                        val dstRow = y * maxW
-                        for (x in 0 until cw) {
-                            val px = cropPixels[srcRow + x]
-                            val r = ((px shr 16) and 0xFF) / 255f
-                            val g = ((px shr 8) and 0xFF) / 255f
-                            val b = (px and 0xFF) / 255f
-                            val pos = dstRow + x
-                            recInputData[baseOff + pos] = (b - 0.5f) / 0.5f
-                            recInputData[baseOff + singlePlane + pos] = (g - 0.5f) / 0.5f
-                            recInputData[baseOff + 2 * singlePlane + pos] = (r - 0.5f) / 0.5f
-                        }
+                    val spec = batch[bIdx]
+                    val box = spec.box
+                    val cw = spec.targetW
+                    srcRect.set(box.left, box.top, box.right, box.bottom)
+                    scratchCanvas.save()
+                    if (spec.rotateVertical) {
+                        scratchCanvas.translate(0f, REC_IMG_HEIGHT.toFloat())
+                        scratchCanvas.rotate(-90f)
+                        dstRect.set(0, 0, REC_IMG_HEIGHT, cw)
+                    } else {
+                        dstRect.set(0, 0, cw, REC_IMG_HEIGHT)
                     }
+                    scratchCanvas.drawBitmap(bitmap, srcRect, dstRect, scratchPaint)
+                    scratchCanvas.restore()
+
+                    scratchBitmap.getPixels(scratchPixels, 0, cw, 0, 0, cw, REC_IMG_HEIGHT)
+                    PpOcrMathUtils.fillSvtrBatchSample(
+                        cropPixels = scratchPixels,
+                        cropW = cw,
+                        cropH = REC_IMG_HEIGHT,
+                        maxW = maxW,
+                        dst = reusableBatchBuffer,
+                        batchOffset = bIdx * singleImgSize
+                    )
                 }
 
                 OnnxTensor.createTensor(
                     env,
-                    FloatBuffer.wrap(recInputData),
+                    FloatBuffer.wrap(reusableBatchBuffer, 0, requiredFloats),
                     longArrayOf(batchSize.toLong(), 3L, REC_IMG_HEIGHT.toLong(), maxW.toLong())
                 ).use { recTensor ->
                     pack.recSession.run(mapOf(pack.recInputName to recTensor)).use { recResult ->
@@ -555,9 +613,7 @@ object PpOcrOnnxEngine {
                 batchStart = batchEnd
             }
         } finally {
-            crops.forEach { task ->
-                if (!task.resizedBitmap.isRecycled) runCatching { task.resizedBitmap.recycle() }
-            }
+            runCatching { scratchBitmap.recycle() }
         }
 
         val finalLines = recognizedByIndex.filterNotNull()

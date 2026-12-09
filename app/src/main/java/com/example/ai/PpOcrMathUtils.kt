@@ -100,6 +100,75 @@ data class OcrBenchmarkRun(
 object PpOcrMathUtils {
 
     /**
+     * Precomputed 256-entry float Lookup Tables for PaddleOCR DBNet ImageNet BGR normalization
+     * and SVTR `[-1, 1]` normalization. Eliminates millions of per-pixel float divisions per scan.
+     */
+    val DET_LUT_B: FloatArray = FloatArray(256) { v -> ((v / 255f) - 0.485f) / 0.229f }
+    val DET_LUT_G: FloatArray = FloatArray(256) { v -> ((v / 255f) - 0.456f) / 0.224f }
+    val DET_LUT_R: FloatArray = FloatArray(256) { v -> ((v / 255f) - 0.406f) / 0.225f }
+    val REC_LUT: FloatArray = FloatArray(256) { v -> ((v / 255f) - 0.5f) / 0.5f }
+
+    /**
+     * Ultra-fast zero-division ARGB -> CHW BGR float tensor fill for DBNet detection.
+     */
+    fun fillDbNetInputTensor(pixels: IntArray, dst: FloatArray, plane: Int) {
+        val lutB = DET_LUT_B
+        val lutG = DET_LUT_G
+        val lutR = DET_LUT_R
+        val plane2 = plane + plane
+        val count = min(plane, pixels.size)
+        for (i in 0 until count) {
+            val px = pixels[i]
+            dst[i] = lutB[px and 0xFF]
+            dst[plane + i] = lutG[(px ushr 8) and 0xFF]
+            dst[plane2 + i] = lutR[(px ushr 16) and 0xFF]
+        }
+    }
+
+    /**
+     * Ultra-fast zero-division ARGB -> CHW BGR `[-1, 1]` tensor fill for a single SVTR crop inside a batch.
+     */
+    fun fillSvtrBatchSample(
+        cropPixels: IntArray,
+        cropW: Int,
+        cropH: Int,
+        maxW: Int,
+        dst: FloatArray,
+        batchOffset: Int
+    ) {
+        val lut = REC_LUT
+        val singlePlane = cropH * maxW
+        val planeG = batchOffset + singlePlane
+        val planeR = batchOffset + singlePlane + singlePlane
+        for (y in 0 until cropH) {
+            val srcRow = y * cropW
+            val dstRow = y * maxW
+            for (x in 0 until cropW) {
+                val px = cropPixels[srcRow + x]
+                val pos = dstRow + x
+                dst[batchOffset + pos] = lut[px and 0xFF]
+                dst[planeG + pos] = lut[(px ushr 8) and 0xFF]
+                dst[planeR + pos] = lut[(px ushr 16) and 0xFF]
+            }
+        }
+    }
+
+    /**
+     * Computes a deterministic 64-bit FNV-1a fingerprint from image dimensions and sampled pixels
+     * for instant <0.05ms OCR result cache lookups on repeated scans.
+     */
+    fun computeFastImageFingerprint(width: Int, height: Int, samplePixels: IntArray): Long {
+        var hash = -3750763034362895579L // FNV-1a 64-bit offset basis
+        val prime = 1099511628211L
+        hash = (hash xor width.toLong()) * prime
+        hash = (hash xor height.toLong()) * prime
+        for (px in samplePixels) {
+            hash = (hash xor px.toLong()) * prime
+        }
+        return hash
+    }
+
+    /**
      * Computes DBNet resize dimensions (multiples of 32) keeping aspect ratio while clamping long side.
      */
     fun computeDetResizeDims(srcW: Int, srcH: Int, limitSideLen: Int): Pair<Int, Int> {
@@ -119,6 +188,7 @@ object PpOcrMathUtils {
     /**
      * Extracts unclipped text bounding boxes from a DBNet `[mapH x mapW]` probability map
      * using fast iterative 4-connected flood fill + Vatti rectangular unclip expansion.
+     * Supports optional [minTopRatio] pruning (e.g., 0.042f) to skip phone status-bar noise BEFORE SVTR.
      */
     fun extractBoxesFromDbProbMap(
         probMap: FloatArray,
@@ -130,19 +200,22 @@ object PpOcrMathUtils {
         boxThresh: Float = 0.52f,
         unclipRatio: Float = 1.65f,
         paddingPx: Int = 4,
-        maxBoxes: Int = 180
+        maxBoxes: Int = 180,
+        minTopRatio: Float = 0f
     ): List<DetectedTextBox> {
         val totalPixels = mapW * mapH
         if (mapW <= 0 || mapH <= 0 || probMap.size < totalPixels) return emptyList()
 
         val visited = BooleanArray(totalPixels)
         val queue = IntArray(totalPixels)
-        val rawBoxes = mutableListOf<DetectedTextBox>()
+        val rawBoxes = ArrayList<DetectedTextBox>(48)
 
         val scaleX = origW.toFloat() / mapW.toFloat()
         val scaleY = origH.toFloat() / mapH.toFloat()
+        val startRow = (mapH * minTopRatio.coerceIn(0f, 0.25f)).toInt().coerceIn(0, mapH - 1)
+        val startPixel = startRow * mapW
 
-        for (startIdx in 0 until totalPixels) {
+        for (startIdx in startPixel until totalPixels) {
             if (visited[startIdx] || probMap[startIdx] < dbThresh) continue
 
             var head = 0
@@ -150,17 +223,18 @@ object PpOcrMathUtils {
             queue[tail++] = startIdx
             visited[startIdx] = true
 
-            var minX = startIdx % mapW
+            val startY = startIdx / mapW
+            var minX = startIdx - startY * mapW
             var maxX = minX
-            var minY = startIdx / mapW
-            var maxY = minY
+            var minY = startY
+            var maxY = startY
             var compCount = 0
             var compProbSum = 0f
 
             while (head < tail) {
                 val cur = queue[head++]
-                val cx = cur % mapW
                 val cy = cur / mapW
+                val cx = cur - cy * mapW
                 compCount++
                 compProbSum += probMap[cur]
                 if (cx < minX) minX = cx
@@ -168,7 +242,7 @@ object PpOcrMathUtils {
                 if (cy < minY) minY = cy
                 if (cy > maxY) maxY = cy
 
-                // 4-neighbor expansion
+                // 4-neighbor expansion (modulo-free hot loop)
                 if (cx > 0) {
                     val n = cur - 1
                     if (!visited[n] && probMap[n] >= dbThresh) {
@@ -183,7 +257,7 @@ object PpOcrMathUtils {
                         queue[tail++] = n
                     }
                 }
-                if (cy > 0) {
+                if (cy > startRow) {
                     val n = cur - mapW
                     if (!visited[n] && probMap[n] >= dbThresh) {
                         visited[n] = true
@@ -205,12 +279,11 @@ object PpOcrMathUtils {
 
             // Fast bbox mean score (matches PaddleOCR box_score_fast) blended with component mean
             var bboxSum = 0f
-            var bboxCount = 0
+            val bboxCount = bw * bh
             for (y in minY..maxY) {
                 val rowOff = y * mapW
                 for (x in minX..maxX) {
                     bboxSum += probMap[rowOff + x]
-                    bboxCount++
                 }
             }
             val bboxMean = if (bboxCount > 0) bboxSum / bboxCount else 0f

@@ -318,44 +318,44 @@ object ReceiptOcrTextParser {
 
     // Priority 1: Explicit actual-paid amount anchors (beats strikethrough item price / original price / change!)
     private val ACTUAL_PAID_REGEX = Regex(
-        """(?:实付(?:款|金额)?|实际支付|实际付款|合计(?:金额)?|总计|应付(?:金额)?|应收(?:金额)?|实收(?:金额)?|支付金额|付款金额|交易金额|扣款金额|本次支付|已支付|已付款|收款金额|到账金额|微信支付|支付宝支付|刷卡金额|TOTAL)\s*[：:=]*\s*(?:人民币|RMB|CNY|¥|￥|\$)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?""",
+        """(?:车费实付|订单实付|合计实付|实付(?:款|金额)?|实际支付|实际付款|合计(?:金额)?|总计|应付(?:总额|金额)?|应收(?:金额)?|实收(?:金额)?|支付金额|付款金额|交易金额|扣款金额|本次支付|已支付|已付款|收款金额|到账金额|微信支付|支付宝支付|刷卡金额|GRAND\s+TOTAL|AMOUNT\s+DUE|TOTAL|PAID)\s*[：:=]*\s*(?:人民币|RMB|CNY|HK\$|US\$|JP¥|USD|EUR|GBP|HKD|JPY|¥|￥|\$|€|£)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?""",
         RegexOption.IGNORE_CASE
     )
 
     private val ACTUAL_PAID_ANCHOR_ONLY_REGEX = Regex(
-        """(?:实付(?:款|金额)?|实际支付|实际付款|合计(?:金额)?|总计|应付(?:金额)?|应收(?:金额)?|实收(?:金额)?|支付金额|付款金额|交易金额|扣款金额|本次支付|已支付|已付款|收款金额|到账金额|小计|刷卡|扫码付|TOTAL)""",
+        """(?:车费实付|订单实付|合计实付|实付(?:款|金额)?|实际支付|实际付款|合计(?:金额)?|总计|应付(?:总额|金额)?|应收(?:金额)?|实收(?:金额)?|支付金额|付款金额|交易金额|扣款金额|本次支付|已支付|已付款|收款金额|到账金额|小计|刷卡|扫码付|GRAND\s+TOTAL|AMOUNT\s+DUE|TOTAL)""",
         RegexOption.IGNORE_CASE
     )
 
-    // Priority 2: Standalone signed/currency-prefixed amount lines (e.g. "-38.50", "¥28.00", "￥6", "+200.00")
+    // Priority 2: Standalone signed/currency-prefixed amount lines (e.g. "-38.50", "¥28.00", "$19.99", "HK$45.00")
     private val CURRENCY_LINE_REGEX = Regex(
-        """(?:^|[\s：:])([+-])?\s*(?:¥|￥|RMB|CNY|\$)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)""",
+        """(?:^|[\s：:])([+-])?\s*(?:HK\$|US\$|JP¥|¥|￥|RMB|CNY|USD|EUR|GBP|HKD|JPY|\$|€|£)\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)""",
         RegexOption.IGNORE_CASE
     )
 
     // Hero centered signed/unsigned amount line on WeChat/Alipay payment-success or bill detail page
     private val HERO_AMOUNT_REGEX = Regex(
-        """^\s*([+-])?\s*(?:¥|￥|RMB|CNY)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?\s*$""",
+        """^\s*([+-])?\s*(?:HK\$|US\$|JP¥|¥|￥|RMB|CNY|USD|EUR|GBP|HKD|JPY|\$|€|£)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?\s*$""",
         RegexOption.IGNORE_CASE
     )
 
     // Signed/currency amount for right-aligned Bill List rows (WeChat/Alipay/Bank transaction lists)
     private val BILL_LIST_AMOUNT_REGEX = Regex(
-        """^\s*([+-])\s*(?:¥|￥)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?\s*$"""
+        """^\s*([+-])\s*(?:HK\$|US\$|¥|￥|\$|€|£)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?\s*$"""
     )
 
     private val RIGHTMOST_AMOUNT_REGEX = Regex(
-        """([+-])?\s*(?:¥|￥|RMB|CNY)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?"""
+        """([+-])?\s*(?:HK\$|US\$|JP¥|¥|￥|RMB|CNY|\$|€|£)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元)?"""
     )
 
     private val DECIMAL_SPACE_FIX_REGEX = Regex("""(\d)\s*[.。·]\s*(\d{1,2})\b""")
     private val OCR_DECIMAL_COMMA_FIX_REGEX = Regex("""(\d+)\s*[,，]\s*(\d{2})(?!\d)""")
     private val OCR_Y_CURRENCY_FIX_REGEX = Regex("""(^|[\s:：+-])([YyҰ])\s*(?=\d{1,5}(?:[.,·，。]\d{1,2})|\d{1,3}(?:\s*元|\s*$))""")
-    private val CURRENCY_SPACE_FIX_REGEX = Regex("""([+-]?)\s*([¥￥])\s+(\d)""")
-    private val SPLIT_PREFIX_TOKEN_REGEX = Regex("""^(?:实付(?:款|金额)?\s*[:：]?\s*)?[+-]?[¥￥]?$""")
-    private val SPLIT_INT_TOKEN_REGEX = Regex("""^(?:(?:实付(?:款|金额)?|合计|应付|总计)\s*[:：]?\s*)?[+-]?(?:[¥￥])?\d{1,6}(?:,\d{3})*\.?$""")
+    private val CURRENCY_SPACE_FIX_REGEX = Regex("""([+-]?)\s*([¥￥$€£])\s+(\d)""")
+    private val SPLIT_PREFIX_TOKEN_REGEX = Regex("""^(?:实付(?:款|金额)?\s*[:：]?\s*)?[+-]?(?:HK\$|US\$|[¥￥$€£])?$""")
+    private val SPLIT_INT_TOKEN_REGEX = Regex("""^(?:(?:实付(?:款|金额)?|合计|应付|总计)\s*[:：]?\s*)?[+-]?(?:HK\$|US\$|[¥￥$€£])?\d{1,6}(?:,\d{3})*\.?$""")
     private val SPLIT_DEC_TOKEN_REGEX = Regex("""^\.\d{1,2}(?:\s*[（(][^）)]{1,10}[）)]|\s*元)?$""")
-    private val SPLIT_TRAILING_INT_REGEX = Regex(""".*(?:¥|￥|实付(?:款|金额)?\s*[:：]?\s*)\d{1,6}$""")
+    private val SPLIT_TRAILING_INT_REGEX = Regex(""".*(?:HK\$|US\$|¥|￥|\$|€|£|实付(?:款|金额)?\s*[:：]?\s*)\d{1,6}$""")
     private val MASKED_PHONE_OR_ADDR_REGEX = Regex("""(?:1[3-9]\d\*{3,4}\d{4}|^.{0,10}(?:省|市|区|县|镇|乡|街道|幼儿园|小学|中学|大学|小区|大厦|号楼|转运中心|分拨中心).*)""")
     private val OCR_HOMOGLYPH_FIXES = listOf(
         "实付教" to "实付款",
@@ -385,7 +385,7 @@ object ReceiptOcrTextParser {
         """(?:订单(?:编)?号|退款(?:编)?号|售后单号|交易单号)\s*[：:]*\s*([A-Za-z0-9\-]{8,32})"""
     )
 
-    private val DISCOUNT_OR_ORIG_NOISE_REGEX = Regex("""(?:立减|优惠|折扣|满减|抵扣|原价|红包|省|减免|运费险|配送费|包装费|找零|抹零|余额|积分|单价|数量|补贴后共优惠|券后|已拼|已抢)""")
+    private val DISCOUNT_OR_ORIG_NOISE_REGEX = Regex("""(?:立减|优惠|折扣|满减|抵扣|原价|红包|神券|省|减免|运费险|配送费|包装费|打包费|准时宝|预估车费|预估价|行程里程|找零|抹零|余额|积分|单价|数量|补贴后共优惠|券后|已拼|已抢|店铺满减|商品小计)""")
     private val STATUS_BAR_NOISE_REGEX = Regex("""^(?:\d{1,2}:\d{2}|[45]G|Wi-?Fi|HD|VoLTE|\d{1,3}%|\d+(?:\.\d+)?\s*[KMG]B/s|中国移动|中国联通|中国电信)$""", RegexOption.IGNORE_CASE)
     private val FULL_DATETIME_EXTRACT_REGEX = Regex("""(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})[日号]?(?:\s+(\d{1,2}):(\d{2}))?""")
     private val MONTH_DAY_DATETIME_REGEX = Regex("""(?<!\d)(\d{1,2})[-/月](\d{1,2})[日号]?\s+(\d{1,2}):(\d{2})""")
@@ -1417,11 +1417,12 @@ object ReceiptOcrTextParser {
             "${c.get(Calendar.MONTH) + 1}月${c.get(Calendar.DAY_OF_MONTH)}日"
         }.orEmpty()
 
+        val detectedCurrency = detectReceiptCurrency(windowText, fullText)
         val baseDraft = ParsedTransactionDraft(
             id = UUID.randomUUID().toString(),
             type = type,
             amount = amount,
-            currencyCode = "CNY",
+            currencyCode = detectedCurrency,
             categoryId = catId,
             accountHint = accountHint,
             toAccountHint = toAccountHint,
@@ -1543,11 +1544,24 @@ object ReceiptOcrTextParser {
         }
     }
 
+    internal fun detectReceiptCurrency(windowText: String, fullText: String): String {
+        val sample = "$windowText $fullText"
+        return when {
+            sample.contains("HK$", ignoreCase = true) || sample.contains("HKD", ignoreCase = true) || sample.contains("港币") || sample.contains("港元") -> "HKD"
+            sample.contains("US$", ignoreCase = true) || sample.contains("USD", ignoreCase = true) || sample.contains("美元") ||
+                (sample.contains("$") && !sample.contains("HK$", ignoreCase = true)) -> "USD"
+            sample.contains("€") || sample.contains("EUR", ignoreCase = true) || sample.contains("欧元") -> "EUR"
+            sample.contains("£") || sample.contains("GBP", ignoreCase = true) || sample.contains("英镑") -> "GBP"
+            sample.contains("JP¥", ignoreCase = true) || sample.contains("JPY", ignoreCase = true) || sample.contains("日元") -> "JPY"
+            else -> "CNY"
+        }
+    }
+
     internal fun detectPaymentChannel(text: String): String = when {
         text.contains("微信") || text.contains("零钱") -> "微信"
         text.contains("支付宝") || text.contains("花呗") || text.contains("余额宝") -> "支付宝"
-        text.contains("信用卡") || text.contains("白条") -> "信用卡"
-        text.contains("储蓄卡") || text.contains("银行") || text.contains("云闪付") -> "储蓄卡"
+        text.contains("信用卡") || text.contains("白条") || text.contains("月付") -> "信用卡"
+        text.contains("储蓄卡") || text.contains("银行") || text.contains("云闪付") || text.contains("数字人民币") -> "储蓄卡"
         else -> ""
     }
 }

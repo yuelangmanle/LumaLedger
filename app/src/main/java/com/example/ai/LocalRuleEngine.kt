@@ -194,6 +194,15 @@ object LocalRuleEngine {
     @Volatile
     private var cachedSnapshot: CompiledSnapshot? = null
 
+    private const val TRACE_CACHE_MAX = 64
+    private val traceCacheLock = Any()
+    private val traceLruCache = object : LinkedHashMap<String, RuleTraceReport>(TRACE_CACHE_MAX + 2, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, RuleTraceReport>?): Boolean =
+            size > TRACE_CACHE_MAX
+    }
+
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+
     // Quantity phrases that MUST NOT be mistaken for monetary amounts (e.g. "买3瓶水花了9块" -> ¥9, NOT ¥3!)
     // Carefully guards single-char units against Chinese word prefixes like "136支付宝", "350人民币", "100天猫", "200回款".
     private val QUANTITY_PHRASE_REGEX = Regex(
@@ -208,15 +217,18 @@ object LocalRuleEngine {
     private val AA_PER_PERSON_REGEX = Regex("""(?:AA|aa|平摊).{0,4}(?:每人|人均|各出|各自|我出|我付一份)|(?:每人|人均)\s*(?:AA|aa)?\s*[¥￥]?\s*\d""")
 
     // Internal transfer & credit card repayment patterns (NEVER counted as expense/income!)
-    private val ACCOUNT_TOKEN_GROUP = """(?:微信零钱|微信钱包|微信|零钱通|零钱|支付宝|余额宝|花呗|招行卡|招商银行|招商储蓄卡|招行|工行|工商银行|建行|建设银行|农行|农业银行|中行|中国银行|交行|银行卡|储蓄卡|借记卡|工资卡|信用卡|白条|京东白条|月付|云闪付|现金)"""
+    private val ACCOUNT_TOKEN_GROUP = """(?:微信零钱|微信钱包|微信|零钱通|零钱|支付宝|余额宝|花呗|招行卡|招商银行|招商储蓄卡|招行|工行|工商银行|建行卡|建行|建设银行|农行|农业银行|中行|中国银行|交行|银行卡|储蓄卡|借记卡|工资卡|信用卡|白条|京东白条|月付|云闪付|数字人民币|现金)"""
     private val EXPLICIT_TRANSFER_FROM_TO_REGEX = Regex(
-        """(?:从|用|把)?\s*($ACCOUNT_TOKEN_GROUP)\s*(?:转出|转账|转入|转|提现|充值|划转|挪|移|取现).{0,10}?(?:到|至|进|入|给)?\s*($ACCOUNT_TOKEN_GROUP)"""
+        """(?:从|用|把)?\s*($ACCOUNT_TOKEN_GROUP)\s*(?:转出|转账|转入|转|提现|充值|划转|挪|移|取现).{0,14}?(?:到|至|进|入|给)?\s*($ACCOUNT_TOKEN_GROUP)"""
     )
     private val EXPLICIT_TRANSFER_AMOUNT_MIDDLE_REGEX = Regex(
-        """(?:从|用)?\s*($ACCOUNT_TOKEN_GROUP)\s*(?:转|提现|充值|划转)\s*[¥￥]?\s*\d+(?:\.\d{1,2})?\s*(?:块钱|元|块)?\s*(?:到|至|进|入)\s*($ACCOUNT_TOKEN_GROUP)"""
+        """(?:从|用)?\s*($ACCOUNT_TOKEN_GROUP)\s*(?:转出|转账|转|提现|充值|划转)\s*[¥￥]?\s*\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?\s*(?:块钱|元|块)?\s*(?:到|至|进|入)\s*($ACCOUNT_TOKEN_GROUP)"""
     )
     private val CREDIT_REPAY_REGEX = Regex(
         """(?:($ACCOUNT_TOKEN_GROUP)\s*)?(?:还|还款|还清|偿还)\s*(信用卡|花呗|白条|京东白条|月付)(?:账单|欠款)?"""
+    )
+    private val CREDIT_REPAY_GIVEN_REGEX = Regex(
+        """(?:($ACCOUNT_TOKEN_GROUP)\s*)?给\s*(信用卡|花呗|白条|京东白条|月付)\s*(?:还款|还账单|还钱)"""
     )
     private val WITHDRAW_SELF_REGEX = Regex(
         """($ACCOUNT_TOKEN_GROUP)\s*提现(?:\s*(?:到|至)\s*($ACCOUNT_TOKEN_GROUP))?"""
@@ -376,11 +388,11 @@ object LocalRuleEngine {
             if (valid) validCustoms.add(rule)
         }
 
-        // Exact rules
-        val normalizedCompact = clause.replace(Regex("""\s+"""), "").lowercase()
+        // Exact rules (using precompiled WHITESPACE_REGEX — zero hot-path regex compilation)
+        val normalizedCompact = WHITESPACE_REGEX.replace(clause, "").lowercase()
         for (rule in snapshot.exactRules) {
             if (rule.id in excludedIds) continue
-            if (rule.keywords.any { it.replace(Regex("""\s+"""), "").equals(normalizedCompact, ignoreCase = true) }) {
+            if (rule.keywords.any { WHITESPACE_REGEX.replace(it, "").equals(normalizedCompact, ignoreCase = true) }) {
                 validCustoms.add(rule)
             }
         }
@@ -421,8 +433,8 @@ object LocalRuleEngine {
     fun detectInternalTransfer(clause: String): InternalTransferMatch? {
         if (clause.isBlank()) return null
 
-        // 1. Credit card / Huabei / Baitiao repayment: "储蓄卡还信用卡2000", "还花呗860"
-        CREDIT_REPAY_REGEX.find(clause)?.let { m ->
+        // 1. Credit card / Huabei / Baitiao repayment: "储蓄卡还信用卡2000", "还花呗860", "招行卡给花呗还款2000"
+        (CREDIT_REPAY_REGEX.find(clause) ?: CREDIT_REPAY_GIVEN_REGEX.find(clause))?.let { m ->
             val src = normalizeAccountToken(m.groupValues[1]).ifBlank { "储蓄卡" }
             val dst = normalizeAccountToken(m.groupValues[2]).ifBlank { "信用卡" }
             if (src != dst) {
@@ -520,7 +532,16 @@ object LocalRuleEngine {
         knownAccountNames: List<String> = emptyList(),
         knownTags: List<String> = emptyList()
     ): RuleTraceReport {
+        val minuteBucket = nowMillis / 60_000L
+        val cacheKey = "${rawInput.hashCode()}|${rawInput.length}|${customRules.hashCode()}|${learnedRules.hashCode()}|${knownAccountNames.hashCode()}|${knownTags.hashCode()}|$minuteBucket"
         val startNs = System.nanoTime()
+        synchronized(traceCacheLock) { traceLruCache[cacheKey] }?.let { cached ->
+            if (cached.rawInput == rawInput) {
+                val hitMicros = ((System.nanoTime() - startNs) / 1000L).coerceAtLeast(1L)
+                return cached.copy(elapsedMicros = hitMicros)
+            }
+        }
+
         val (drafts, avgConf, traces) = LocalNlpParser.parseBatchWithTrace(
             rawInput = rawInput,
             customRules = customRules,
@@ -538,7 +559,11 @@ object LocalRuleEngine {
             shouldBypassAi = shouldBypass,
             elapsedMicros = elapsedMicros,
             clauseTraces = traces
-        )
+        ).also { report ->
+            synchronized(traceCacheLock) {
+                traceLruCache[cacheKey] = report
+            }
+        }
     }
 
     /**

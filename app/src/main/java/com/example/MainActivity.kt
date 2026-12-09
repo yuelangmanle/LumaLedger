@@ -292,6 +292,21 @@ class MainActivity : FragmentActivity() {
                                                 onPreviewLocalRules = viewModel::previewLocalRules,
                                                 onInstantBookDrafts = { drafts ->
                                                     viewModel.saveParsedDraftsBatch(drafts, "CLIPBOARD_INSTANT", null)
+                                                },
+                                                onOpenAutoAccountingHub = { autoAccountingHubOpen = true },
+                                                onRepeatTx = { tx ->
+                                                    viewModel.saveTransaction(
+                                                        tx.copy(
+                                                            id = 0L,
+                                                            timestamp = System.currentTimeMillis(),
+                                                            entrySource = "MANUAL",
+                                                            reimburseStatus = "NONE",
+                                                            splitAmount = 0.0,
+                                                            refundedAmountCny = 0.0,
+                                                            refundTargetTxId = null
+                                                        ),
+                                                        null
+                                                    )
                                                 }
                                             )
 

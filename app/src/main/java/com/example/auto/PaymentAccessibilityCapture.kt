@@ -40,45 +40,136 @@ import kotlin.math.roundToLong
  * Process-wide 20-second sliding-window deduplicator shared across BOTH
  * PaymentNotificationListenerService and PaymentAccessibilityService.
  *
- * Prevents duplicate bookkeeping when both a WeChat/Alipay payment-success page AND
- * its push notification arrive within seconds of each other.
+ * v4.0 Merchant-Aware & Channel-Aware Deduplication:
+ * - Cross-channel (e.g., Notification + Accessibility screen capture for the exact same bill) ALWAYS
+ *   deduplicates on `(type, cents)` within the sliding window, even if one channel saw a generic title.
+ * - Same-channel captures with TWO clearly distinct specific merchants (e.g., two ¥15.00 purchases at
+ *   "蜜雪冰城" and "7-Eleven" 12 seconds apart) are preserved instead of falsely dropped!
  */
 object AutoCaptureDeduplicator {
 
     const val DEFAULT_WINDOW_MS = 20_000L
 
+    private data class CaptureEntry(
+        val typeCentsKey: String,
+        val normalizedMerchant: String,
+        val channel: String,
+        val timestamp: Long
+    )
+
+    private val GENERIC_MERCHANTS = setOf(
+        "", "消费", "微信支付", "微信", "支付宝", "云闪付", "银行", "银行卡", "储蓄卡",
+        "信用卡", "美团", "拼多多", "淘宝", "京东", "抖音", "全平台支付通知", "短信银行通知",
+        "当前页面消费", "当前应用消费", "日常消费"
+    )
+
     private val lock = Any()
-    private val recentFingerprints = LinkedHashMap<String, Long>()
+    private val recentEntries = ArrayList<CaptureEntry>()
+
+    private fun normalizeMerchant(raw: String): String =
+        raw.trim().lowercase(Locale.US).replace(" ", "")
+
+    private fun isSpecificMerchant(norm: String): Boolean {
+        if (norm.length < 2) return false
+        if (norm in GENERIC_MERCHANTS) return false
+        if (norm.endsWith("消费") && norm.length <= 5) return false
+        return true
+    }
 
     fun tryAccept(
         type: String,
         amount: Double,
         nowMillis: Long = System.currentTimeMillis(),
-        windowMs: Long = DEFAULT_WINDOW_MS
+        windowMs: Long = DEFAULT_WINDOW_MS,
+        merchant: String = "",
+        channel: String = "DEFAULT"
     ): Boolean {
         val cents = (amount * 100.0).roundToLong()
         if (cents <= 0L) return false
         val key = "${type.uppercase(Locale.US)}|$cents"
+        val normMerchant = normalizeMerchant(merchant)
+        val normChannel = channel.uppercase(Locale.US)
+
         synchronized(lock) {
-            val iter = recentFingerprints.entries.iterator()
-            while (iter.hasNext()) {
-                if (nowMillis - iter.next().value > windowMs) {
-                    iter.remove()
+            recentEntries.removeAll { nowMillis - it.timestamp > windowMs }
+            val duplicate = recentEntries.any { existing ->
+                if (existing.typeCentsKey != key || nowMillis - existing.timestamp >= windowMs) {
+                    return@any false
+                }
+                // Cross-channel (e.g. Notification + Accessibility) always deduplicates the same amount/type
+                if (existing.channel != normChannel || normChannel == "DEFAULT") {
+                    return@any true
+                }
+                // Same channel: allow distinct specific merchants (e.g. "蜜雪冰城" vs "7-Eleven" both ¥15.00)
+                if (isSpecificMerchant(existing.normalizedMerchant) && isSpecificMerchant(normMerchant)) {
+                    val similar = existing.normalizedMerchant == normMerchant ||
+                        existing.normalizedMerchant.contains(normMerchant) ||
+                        normMerchant.contains(existing.normalizedMerchant)
+                    similar
+                } else {
+                    true
                 }
             }
-            val prev = recentFingerprints[key]
-            if (prev != null && nowMillis - prev < windowMs) {
-                return false
-            }
-            recentFingerprints[key] = nowMillis
+            if (duplicate) return false
+            recentEntries.add(CaptureEntry(key, normMerchant, normChannel, nowMillis))
             return true
         }
     }
 
     fun clearForTest() {
         synchronized(lock) {
-            recentFingerprints.clear()
+            recentEntries.clear()
         }
+    }
+}
+
+/**
+ * Shared monthly budget alert calculator for BOTH Notification Listener and Accessibility Service
+ * so auto-booked HyperOS Super Island cards always display real-time monthly budget progress.
+ */
+object AutoCaptureBudgetHelper {
+    suspend fun computeMonthlyBudgetAlert(
+        db: AppDatabase,
+        recordType: String
+    ): Pair<String, Float> {
+        if (recordType != "EXPENSE") return "" to 0f
+        return runCatching {
+            val ledger = db.financeDao().getLedgersOnce().firstOrNull() ?: return "" to 0f
+            val cal = java.util.Calendar.getInstance()
+            val monthKey = String.format(
+                Locale.US,
+                "%04d-%02d",
+                cal.get(java.util.Calendar.YEAR),
+                cal.get(java.util.Calendar.MONTH) + 1
+            )
+            val budget = db.financeDao().findBudget(ledger.id, monthKey, "ALL")?.limitAmount
+                ?: db.financeDao().getBudgetsOnce()
+                    .firstOrNull { it.ledgerId == ledger.id && it.categoryId == "ALL" }
+                    ?.limitAmount
+                ?: 0.0
+            if (budget <= 0.0) return "" to 0f
+            cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
+            cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+            cal.set(java.util.Calendar.MINUTE, 0)
+            cal.set(java.util.Calendar.SECOND, 0)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            val monthStart = cal.timeInMillis
+            val monthSpent = db.financeDao().getAllTransactionsOnce()
+                .filter { it.ledgerId == ledger.id && it.type == "EXPENSE" && it.timestamp >= monthStart }
+                .sumOf { (it.amountCny - it.refundedAmountCny).coerceAtLeast(0.0) }
+            val ratio = (monthSpent / budget).toFloat()
+            when {
+                ratio >= 1.0f -> {
+                    val over = monthSpent - budget
+                    "本月预算已超支 ¥${String.format(Locale.US, "%.0f", over)}（${(ratio * 100).toInt()}%）" to ratio
+                }
+                ratio >= 0.80f -> {
+                    val remain = (budget - monthSpent).coerceAtLeast(0.0)
+                    "本月预算已用 ${(ratio * 100).toInt()}% · 剩余 ¥${String.format(Locale.US, "%.0f", remain)}" to ratio
+                }
+                else -> "" to ratio
+            }
+        }.getOrDefault("" to 0f)
     }
 }
 
@@ -1140,7 +1231,14 @@ class PaymentAccessibilityService : AccessibilityService() {
                 val calibrated = calibrateRecordWithContext(matchedRaw, now)
 
                 // Shared 20s cross-channel deduplication guard
-                if (!AutoCaptureDeduplicator.tryAccept(calibrated.type, calibrated.amount, now)) {
+                if (!AutoCaptureDeduplicator.tryAccept(
+                        type = calibrated.type,
+                        amount = calibrated.amount,
+                        nowMillis = now,
+                        merchant = calibrated.merchant,
+                        channel = "MANUAL_GESTURE"
+                    )
+                ) {
                     retainedBitmap?.let { runCatching { if (!it.isRecycled) it.recycle() } }
                     edgeOverlayManager?.dismissIsland()
                     showBriefToast("20 秒内已记过 ¥${String.format(Locale.US, "%.2f", calibrated.amount)}，已自动防重复")
@@ -1453,46 +1551,7 @@ class PaymentAccessibilityService : AccessibilityService() {
     private suspend fun computeMonthlyBudgetAlertForIsland(
         db: AppDatabase,
         recordType: String
-    ): Pair<String, Float> {
-        if (recordType != "EXPENSE") return "" to 0f
-        return runCatching {
-            val ledger = db.financeDao().getLedgersOnce().firstOrNull() ?: return "" to 0f
-            val cal = java.util.Calendar.getInstance()
-            val monthKey = String.format(
-                Locale.US,
-                "%04d-%02d",
-                cal.get(java.util.Calendar.YEAR),
-                cal.get(java.util.Calendar.MONTH) + 1
-            )
-            val budget = db.financeDao().findBudget(ledger.id, monthKey, "ALL")?.limitAmount
-                ?: db.financeDao().getBudgetsOnce()
-                    .firstOrNull { it.ledgerId == ledger.id && it.categoryId == "ALL" }
-                    ?.limitAmount
-                ?: 0.0
-            if (budget <= 0.0) return "" to 0f
-            cal.set(java.util.Calendar.DAY_OF_MONTH, 1)
-            cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
-            cal.set(java.util.Calendar.MINUTE, 0)
-            cal.set(java.util.Calendar.SECOND, 0)
-            cal.set(java.util.Calendar.MILLISECOND, 0)
-            val monthStart = cal.timeInMillis
-            val monthSpent = db.financeDao().getAllTransactionsOnce()
-                .filter { it.ledgerId == ledger.id && it.type == "EXPENSE" && it.timestamp >= monthStart }
-                .sumOf { (it.amountCny - it.refundedAmountCny).coerceAtLeast(0.0) }
-            val ratio = (monthSpent / budget).toFloat()
-            when {
-                ratio >= 1.0f -> {
-                    val over = monthSpent - budget
-                    "本月预算已超支 ¥${String.format(Locale.US, "%.0f", over)}（${(ratio * 100).toInt()}%）" to ratio
-                }
-                ratio >= 0.80f -> {
-                    val remain = (budget - monthSpent).coerceAtLeast(0.0)
-                    "本月预算已用 ${(ratio * 100).toInt()}% · 剩余 ¥${String.format(Locale.US, "%.0f", remain)}" to ratio
-                }
-                else -> "" to ratio
-            }
-        }.getOrDefault("" to 0f)
-    }
+    ): Pair<String, Float> = AutoCaptureBudgetHelper.computeMonthlyBudgetAlert(db, recordType)
 
     private suspend fun bookCapturedRecord(
         parsed: ParsedNotificationRecord,
@@ -1696,7 +1755,14 @@ class PaymentAccessibilityService : AccessibilityService() {
 
             val now = System.currentTimeMillis()
             val parsed = calibrateRecordWithContext(parsedRaw, now)
-            if (!AutoCaptureDeduplicator.tryAccept(parsed.type, parsed.amount, now)) {
+            if (!AutoCaptureDeduplicator.tryAccept(
+                    type = parsed.type,
+                    amount = parsed.amount,
+                    nowMillis = now,
+                    merchant = parsed.merchant,
+                    channel = "ACCESSIBILITY"
+                )
+            ) {
                 NotificationCaptureDiagnostics.record(
                     pkg = "$pkg(支付页)",
                     snippet = "${parsed.merchant} ¥${String.format(Locale.US, "%.2f", parsed.amount)}",

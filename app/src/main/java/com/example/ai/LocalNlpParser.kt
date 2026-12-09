@@ -22,7 +22,21 @@ object LocalNlpParser {
     private val FULL_DATE_REGEX = Regex("""\d{4}[-/年]\d{1,2}[-/月]\d{1,2}[日号]?""")
     private val SHORT_DATE_REGEX = Regex("""\d{1,2}月\d{1,2}[日号]""")
     private val CLOCK_TIME_REGEX = Regex("""\d{1,2}:\d{2}(?::\d{2})?""")
-    private val BALANCE_PHRASE_REGEX = Regex("""余额[为是：:]?\s*(?:人民币|¥|￥)?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?""")
+    private val BALANCE_PHRASE_REGEX = Regex(
+        """(?:可用余额|账户余额|当前余额|活期余额|零钱余额|余额|可用额度|剩余额度|信用额度)[为是：:]?\s*(?:人民币|RMB|CNY|¥|￥)?\s*\d[\d,]*(?:\.\d{1,2})?\s*元?""",
+        RegexOption.IGNORE_CASE
+    )
+    private val COMPOUND_CONNECTOR_REGEX = Regex("""\s*(?:还有|以及|另外|外加|加上|和|跟|\+|＆|&)\s*""")
+    private val HAS_LETTER_OR_HAN_REGEX = Regex("""[\u4e00-\u9fa5A-Za-z]{1,}""")
+    private val UNIT_PRICE_MATH_REGEX = Regex(
+        """([0-9一二两三四五六七八九十]+)\s*(?:瓶|杯|份|个|件|盒|袋|包|碗|盘|张|本|双|套|只|条|斤|次|趟)\s*[^\d，,。！？!?\n]{0,8}?(?:每(?:瓶|杯|份|个|件|盒|袋|包|碗|盘|张|本|双|套|只|条|斤|次|趟)|单价|各)\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块)?"""
+    )
+    private val DISCOUNT_NET_MATH_REGEX = Regex(
+        """(?:原价|总价|满)?\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块)?\s*(?:立减|满减|优惠了?|减了?|抵扣了?|省了?|-)\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块)?(?:券|红包|优惠)?"""
+    )
+    private val INLINE_ADD_MATH_REGEX = Regex(
+        """(?<![\d.])(\d+(?:\.\d{1,2})?)\s*(?:块钱|元|块)?\s*\+\s*(\d+(?:\.\d{1,2})?)(?:\s*\+\s*(\d+(?:\.\d{1,2})?))?(?!\d)"""
+    )
     private val NOTE_NUMERIC_STRIP_REGEX = Regex(
         """(?:人民币|RMB|CNY|¥|￥|\$|€|£)?\s*\d+(?:\.\d{1,2})?\s*(?:块钱|元|块|CNY|RMB|USD|JPY|EUR|HKD|GBP|美元|日元|欧元|港币|英镑)?""",
         RegexOption.IGNORE_CASE
@@ -43,11 +57,12 @@ object LocalNlpParser {
     )
 
     private val refundKeywords = listOf(
-        "退货退款", "收到退款", "退款成功", "已退款", "原路退回", "退回微信", "退回支付宝", "退回银行卡", "退款"
+        "退货退款", "收到退款", "退款成功", "已退款", "原路退回", "退回微信", "退回支付宝", "退回银行卡",
+        "退款", "退了", "退回", "退还"
     )
 
     private val incomeKeywords = listOf(
-        "收入", "工资", "发薪", "奖金", "报销", "返现", "收款", "到账",
+        "收入", "工资", "发薪", "奖金", "报销到账", "报销", "返现", "收款", "到账", "赔付",
         "稿费", "兼职", "副业", "外快", "分红", "收益", "利息", "还钱", "收到", "进账", "转入", "赚了",
         "生活费", "零花钱", "压岁钱", "收到红包", "抢红包", "中奖", "发红包给我",
         "转给我", "打给我", "发给我", "还给我", "退给我", "汇给我", "给我转", "给我打",
@@ -136,7 +151,9 @@ object LocalNlpParser {
     private val strongPaymentVerbs = listOf(
         "支付成功", "付款成功", "消费", "扣款", "扣费", "实付", "已支付", "已付款",
         "支出", "交易金额", "收款", "到账", "转入", "入账", "退款成功", "已退款",
-        "代扣", "自动扣款", "刷卡", "网上支付", "快捷支付", "扫码支付", "账单支付",
+        "代扣", "自动扣款", "免密支付", "自动续费", "签约扣款", "过闸扣费", "乘车扣费",
+        "刷卡", "闪付", "云闪付", "数字人民币", "碰一碰", "Apple Pay", "Mi Pay", "Huawei Pay",
+        "网上支付", "快捷支付", "扫码支付", "账单支付",
         "付款给", "已扣", "转出", "支付凭证", "付款金额", "消费金额", "动账提醒",
         "交易提醒", "扫二维码付款", "转账给", "零钱支付", "花呗", "白条", "微信支付",
         "你有一笔", "成功支付", "成功付款", "支付了", "付款了", "扣除"
@@ -247,6 +264,7 @@ object LocalNlpParser {
         val rawClauses = cleaned.split(CLAUSE_SPLIT_REGEX)
             .map { it.trim() }
             .filter { it.isNotBlank() }
+            .flatMap { splitCompoundMultiItemClause(it) }
 
         // Merge dangling context clauses (e.g. "昨天中午吃黄焖鸡米饭" + "10块钱")
         val mergedClauses = mutableListOf<String>()
@@ -354,9 +372,11 @@ object LocalNlpParser {
         val ownDate = ChineseDateParser.parse(tagStrippedClause, nowMillis)
         val effectiveDate = if (ownDate.hasExplicitDate) ownDate else inheritedDate
 
-        // 2. Strip quantities (e.g. "3瓶", "两杯", "3人") so quantities are never misread as currency
+        // 2. Check inline arithmetic expressions FIRST (e.g. "3杯奶茶每杯18" -> 54, "原价50优惠8块" -> 42, "打车12+15" -> 27),
+        //    otherwise strip quantities (e.g. "3瓶", "两杯", "3人") so quantities are never misread as currency.
+        val inlineMathAmount = extractInlineMathAmount(ownDate.strippedForAmount)
         val (noQtyText, strippedQuantities) = LocalRuleEngine.stripQuantitiesForAmount(ownDate.strippedForAmount)
-        val amount = extractAmountFromPrepared(noQtyText)
+        val amount = inlineMathAmount ?: extractAmountFromPrepared(noQtyText)
         if (amount == null || amount <= 0.0) {
             val emptyTrace = RuleClauseTrace(
                 rawClause = clause,
@@ -736,6 +756,61 @@ object LocalNlpParser {
             it.groupValues[1].replace(",", "").toDoubleOrNull()
         }.toList()
         return matches.lastOrNull()
+    }
+
+    /**
+     * Splits compound single-line clauses joined by "和"/"还有"/"+"/"&" ONLY when every segment
+     * carries BOTH a non-numeric item description and an independent amount
+     * (e.g. "午饭25和奶茶15" -> ["午饭25", "奶茶15"], "打车18+咖啡22" -> ["打车18", "咖啡22"]),
+     * while preserving single-item arithmetic like "打车12+15" intact!
+     */
+    internal fun splitCompoundMultiItemClause(clause: String): List<String> {
+        if (!COMPOUND_CONNECTOR_REGEX.containsMatchIn(clause)) return listOf(clause)
+        // Never split AA companion phrases ("和两个同事吃火锅AA180") or transfers ("微信转支付宝500")
+        if (clause.contains("AA", ignoreCase = true) || clause.contains("平摊") || LocalRuleEngine.detectInternalTransfer(clause) != null) {
+            return listOf(clause)
+        }
+        val parts = clause.split(COMPOUND_CONNECTOR_REGEX).map { it.trim() }.filter { it.isNotBlank() }
+        if (parts.size < 2) return listOf(clause)
+        val allIndependentBills = parts.all { part ->
+            val withoutNums = NOTE_NUMERIC_STRIP_REGEX.replace(part, "").trim()
+            HAS_LETTER_OR_HAN_REGEX.containsMatchIn(withoutNums) && (extractAmount(part) ?: 0.0) > 0.0
+        }
+        return if (allIndependentBills) parts else listOf(clause)
+    }
+
+    /**
+     * Evaluates intuitive natural-language bookkeeping arithmetic:
+     * - Unit multiplication: "3杯奶茶每杯18" -> 54.0
+     * - Discount net amount: "原价50优惠8块" / "午饭35减5块券" / "满30减5" -> 42.0 / 30.0 / 25.0
+     * - Inline sum: "打车12+15" / "早饭8+5.5" -> 27.0 / 13.5
+     */
+    internal fun extractInlineMathAmount(text: String): Double? {
+        if (text.isBlank()) return null
+        UNIT_PRICE_MATH_REGEX.find(text)?.let { m ->
+            val qty = parseChineseOrArabicInt(m.groupValues[1]) ?: 0L
+            val unit = m.groupValues[2].toDoubleOrNull() ?: 0.0
+            if (qty in 1..500 && unit > 0.0) {
+                return ((qty * unit) * 100.0).roundToLong() / 100.0
+            }
+        }
+        DISCOUNT_NET_MATH_REGEX.find(text)?.let { m ->
+            val orig = m.groupValues[1].toDoubleOrNull() ?: 0.0
+            val disc = m.groupValues[2].toDoubleOrNull() ?: 0.0
+            if (orig > disc && disc > 0.0) {
+                return ((orig - disc) * 100.0).roundToLong() / 100.0
+            }
+        }
+        INLINE_ADD_MATH_REGEX.find(text)?.let { m ->
+            val a = m.groupValues[1].toDoubleOrNull() ?: 0.0
+            val b = m.groupValues[2].toDoubleOrNull() ?: 0.0
+            val c = m.groupValues[3].toDoubleOrNull() ?: 0.0
+            val sum = a + b + c
+            if (a > 0.0 && b > 0.0 && sum <= 10_000_000.0) {
+                return (sum * 100.0).roundToLong() / 100.0
+            }
+        }
+        return null
     }
 
     private fun parseChineseOrArabicInt(raw: String): Long? {

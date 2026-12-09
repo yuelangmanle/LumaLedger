@@ -77,9 +77,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ai.LocalRuleEngine
 import com.example.ai.ParsedTransactionDraft
 import com.example.ai.RuleTraceReport
+import com.example.auto.NotificationCaptureDiagnostics
+import com.example.auto.NotificationHelper
 import com.example.data.FinanceCatalog
 import com.example.data.PendingAutoRecordEntity
 import com.example.data.QuickTemplateEntity
@@ -151,7 +154,9 @@ fun LedgerScreen(
     onSimulateAutoNotify: () -> Unit,
     onBatchModeChanged: (Boolean) -> Unit = {},
     onPreviewLocalRules: (String) -> RuleTraceReport = { LocalRuleEngine.evaluateWithTrace(it) },
-    onInstantBookDrafts: (List<ParsedTransactionDraft>) -> Unit = {}
+    onInstantBookDrafts: (List<ParsedTransactionDraft>) -> Unit = {},
+    onOpenAutoAccountingHub: () -> Unit = {},
+    onRepeatTx: (TransactionEntity) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
@@ -171,9 +176,21 @@ fun LedgerScreen(
     var clipboardSuggestion by remember { mutableStateOf<Pair<String, RuleTraceReport>?>(null) }
     var dismissedClipboardText by remember { mutableStateOf<String?>(null) }
 
+    // Live Auto-Accounting Guardian Status (refreshed cleanly on ON_RESUME + live Service Flows)
+    var guardianResumeTick by remember { mutableStateOf(0) }
+    val notifBound by NotificationCaptureDiagnostics.isServiceBound.collectAsStateWithLifecycle()
+    val a11yBound by NotificationCaptureDiagnostics.isAccessibilityBound.collectAsStateWithLifecycle()
+    val notifEnabled = remember(context, guardianResumeTick, notifBound) {
+        notifBound || NotificationHelper.isNotificationListenerEnabled(context)
+    }
+    val a11yEnabled = remember(context, guardianResumeTick, a11yBound) {
+        a11yBound || NotificationHelper.isAccessibilityServiceEnabled(context)
+    }
+
     DisposableEffect(lifecycleOwner, state.prefs.customRules, state.prefs.learnedRules) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                guardianResumeTick += 1
                 val clipText = runCatching {
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
@@ -282,25 +299,72 @@ fun LedgerScreen(
                         eyebrow = "LUMALEDGER · ${state.activeCycle.shortRangeLabel}",
                         title = "账本明细",
                         trailing = {
-                            val privacyInteraction = remember { MutableInteractionSource() }
-                            Box(
-                                modifier = Modifier
-                                    .testTag("privacy_mask_toggle")
-                                    .lumaTactilePress(privacyInteraction, pressedScale = 0.93f)
-                                    .size(42.dp)
-                                    .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
-                                    .clickable(interactionSource = privacyInteraction, indication = null) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onTogglePrivacy()
-                                    },
-                                contentAlignment = Alignment.Center
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = if (state.prefs.privacyMask) LumaIcons.VisibilityOff else LumaIcons.Visibility,
-                                    contentDescription = "隐私隐藏金额",
-                                    tint = if (state.prefs.privacyMask) luma.champagne else luma.textSecondary,
-                                    modifier = Modifier.size(19.dp)
-                                )
+                                val guardianInteraction = remember { MutableInteractionSource() }
+                                val dualGuardian = notifEnabled && a11yEnabled
+                                val singleGuardian = notifEnabled || a11yEnabled
+                                val guardianDotColor = when {
+                                    dualGuardian -> luma.incomeGreen
+                                    singleGuardian -> luma.champagne
+                                    else -> luma.warningAmber
+                                }
+                                val guardianLabel = when {
+                                    dualGuardian -> "双通道守护"
+                                    singleGuardian -> "单通道"
+                                    else -> "开启无感"
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .testTag("home_auto_guardian_pill")
+                                        .lumaTactilePress(guardianInteraction, pressedScale = 0.94f)
+                                        .height(42.dp)
+                                        .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
+                                        .clickable(interactionSource = guardianInteraction, indication = null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onOpenAutoAccountingHub()
+                                        }
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(guardianDotColor)
+                                    )
+                                    Text(
+                                        text = guardianLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (dualGuardian) luma.textPrimary else guardianDotColor,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                val privacyInteraction = remember { MutableInteractionSource() }
+                                Box(
+                                    modifier = Modifier
+                                        .testTag("privacy_mask_toggle")
+                                        .lumaTactilePress(privacyInteraction, pressedScale = 0.93f)
+                                        .size(42.dp)
+                                        .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
+                                        .clickable(interactionSource = privacyInteraction, indication = null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onTogglePrivacy()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.prefs.privacyMask) LumaIcons.VisibilityOff else LumaIcons.Visibility,
+                                        contentDescription = "隐私隐藏金额",
+                                        tint = if (state.prefs.privacyMask) luma.champagne else luma.textSecondary,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
                             }
                         }
                     )
@@ -1004,14 +1068,27 @@ fun LedgerScreen(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = luma.textSecondary
                             )
-                            Text(
-                                text = buildString {
-                                    if (dayNetExp > 0) append("净支 ${formatMoney(dayNetExp, state.prefs.privacyMask)} ")
-                                    if (dayInc > 0) append("收 ${formatMoney(dayInc, state.prefs.privacyMask)}")
-                                }.trim(),
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = luma.textTertiary
-                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (dayNetExp > 0) {
+                                    Text(
+                                        text = "支 ${formatMoney(dayNetExp, state.prefs.privacyMask)}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = luma.textSecondary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                                if (dayInc > 0) {
+                                    Text(
+                                        text = "收 +${formatMoney(dayInc, state.prefs.privacyMask)}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        color = luma.incomeGreen,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
                         Spacer(Modifier.height(6.dp))
                         dayList.forEachIndexed { idx, tx ->
@@ -1193,6 +1270,25 @@ fun LedgerScreen(
                     },
                     modifier = Modifier.weight(1f)
                 )
+                LumaFrostedButton(
+                    text = "再记一笔",
+                    icon = LumaIcons.Repeat,
+                    tint = luma.sapphire,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRepeatTx(tx)
+                        inspectingTx = null
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tx_detail_repeat_btn")
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 if (tx.type == "EXPENSE" && tx.netExpenseCny > 0.0) {
                     LumaFrostedButton(
                         text = "退款冲抵",
@@ -1205,18 +1301,17 @@ fun LedgerScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+                LumaFrostedButton(
+                    text = "删除账单",
+                    icon = LumaIcons.DeleteOutline,
+                    tint = luma.expenseCoral,
+                    onClick = {
+                        onDeleteTx(tx)
+                        inspectingTx = null
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             }
-
-            LumaFrostedButton(
-                text = "删除此笔账单",
-                icon = LumaIcons.DeleteOutline,
-                tint = luma.expenseCoral,
-                onClick = {
-                    onDeleteTx(tx)
-                    inspectingTx = null
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
         }
     }
 
@@ -1581,8 +1676,10 @@ private fun MiniBadge(label: String, color: Color) {
 
 private fun entrySourceLabel(source: String): String = when (source) {
     "AUTO_NOTIFY" -> "通知自动"
+    "ACCESSIBILITY", "AUTO_ACCESSIBILITY" -> "无障碍直读"
+    "CLIPBOARD_INSTANT" -> "剪贴板秒记"
     "BACK_TAP" -> "背部敲击"
-    "GESTURE" -> "屏幕手势"
+    "GESTURE" -> "屏幕补记"
     "SHARE" -> "分享直达"
     "AI_SINGLE" -> "智能速记"
     "AI_BATCH" -> "批量整理"
