@@ -121,13 +121,15 @@ fun LumaInteractiveDonutChart(
     }
 
     val selectedArc = arcRanges.firstOrNull { it.stat.category.id == selectedCategoryId }
+    val currentSelectedId by androidx.compose.runtime.rememberUpdatedState(selectedCategoryId)
+    val currentOnSelect by androidx.compose.runtime.rememberUpdatedState(onSelectCategory)
 
     // Radial expansion animation per slice
     val expansionFractions = arcRanges.map { arc ->
         val selected = arc.stat.category.id == selectedCategoryId
         animateFloatAsState(
             targetValue = if (selected) 1f else 0f,
-            animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+            animationSpec = spring(dampingRatio = 0.70f, stiffness = Spring.StiffnessMedium),
             label = "slice_expand_${arc.stat.category.id}"
         ).value
     }
@@ -228,7 +230,15 @@ fun LumaInteractiveDonutChart(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(256.dp)
-                .testTag("interactive_donut_chart"),
+                .testTag("interactive_donut_chart")
+                .pointerInput(arcRanges) {
+                    detectTapGestures {
+                        if (currentSelectedId != null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnSelect(null)
+                        }
+                    }
+                },
             contentAlignment = Alignment.Center
         ) {
             Box(
@@ -237,32 +247,50 @@ fun LumaInteractiveDonutChart(
                     .pointerInput(arcRanges) {
                         detectTapGestures { offset ->
                             val hit = resolveSliceAtOffset(offset, Size(size.width.toFloat(), size.height.toFloat()))
+                            val prevId = currentSelectedId
                             if (hit != null) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val nextId = if (selectedCategoryId == hit.category.id) null else hit.category.id
-                                onSelectCategory(nextId)
-                            } else if (selectedCategoryId != null) {
-                                onSelectCategory(null)
+                                val nextId = if (prevId == hit.category.id) null else hit.category.id
+                                currentOnSelect(nextId)
+                            } else if (prevId != null) {
+                                // Tapping center hole or outside ring cleanly springs back to balanced donut
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentOnSelect(null)
                             }
                         }
                     }
                     .pointerInput(arcRanges) {
+                        var lastDragSliceId: String? = null
+                        var lastHapticAtMs = 0L
                         detectDragGestures(
                             onDragStart = { start ->
                                 val hit = resolveSliceAtOffset(start, Size(size.width.toFloat(), size.height.toFloat()))
-                                if (hit != null && hit.category.id != selectedCategoryId) {
+                                lastDragSliceId = hit?.category?.id
+                                if (hit != null && hit.category.id != currentSelectedId) {
+                                    lastHapticAtMs = System.currentTimeMillis()
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectCategory(hit.category.id)
+                                    currentOnSelect(hit.category.id)
                                 }
                             },
                             onDrag = { change, _ ->
                                 change.consume()
                                 val hit = resolveSliceAtOffset(change.position, Size(size.width.toFloat(), size.height.toFloat()))
-                                if (hit != null && hit.category.id != selectedCategoryId) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onSelectCategory(hit.category.id)
+                                val hitId = hit?.category?.id
+                                // Strictly fire ONE physical detent tick only when crossing into a DIFFERENT slice
+                                if (hitId != null && hitId != lastDragSliceId) {
+                                    lastDragSliceId = hitId
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastHapticAtMs >= 45L) {
+                                        lastHapticAtMs = now
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                    if (hitId != currentSelectedId) {
+                                        currentOnSelect(hitId)
+                                    }
                                 }
-                            }
+                            },
+                            onDragEnd = { lastDragSliceId = null },
+                            onDragCancel = { lastDragSliceId = null }
                         )
                     },
                 contentAlignment = Alignment.Center
@@ -345,6 +373,12 @@ fun LumaInteractiveDonutChart(
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             color = luma.textSecondary
                         )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "点中心还原",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textTertiary
+                        )
                     }
                 }
             }
@@ -423,18 +457,27 @@ fun LumaInteractive6MonthTrendChart(
                     }
                 }
                 .pointerInput(points) {
+                    var lastDragIdx: Int? = null
+                    var lastHapticAtMs = 0L
                     detectHorizontalDragGestures(
                         onHorizontalDrag = { change, _ ->
                             change.consume()
                             if (points.isNotEmpty()) {
                                 val colW = size.width.toFloat() / points.size
                                 val idx = (change.position.x / colW).toInt().coerceIn(0, points.lastIndex)
-                                if (scrubbedIndex != idx) {
+                                if (idx != lastDragIdx) {
+                                    lastDragIdx = idx
                                     scrubbedIndex = idx
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastHapticAtMs >= 45L) {
+                                        lastHapticAtMs = now
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
                                 }
                             }
-                        }
+                        },
+                        onDragEnd = { lastDragIdx = null },
+                        onDragCancel = { lastDragIdx = null }
                     )
                 }
         ) {

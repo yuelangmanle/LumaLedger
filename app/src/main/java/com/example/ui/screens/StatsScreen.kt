@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -540,11 +541,16 @@ fun StatsScreen(
                                     .lumaTactilePress(rowInteraction, pressedScale = 0.985f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (highlighted) stat.category.color.copy(alpha = 0.12f) else Color.Transparent)
+                                    .border(
+                                        width = if (highlighted) 0.9.dp else 0.dp,
+                                        color = if (highlighted) stat.category.color.copy(alpha = 0.36f) else Color.Transparent,
+                                        shape = RoundedCornerShape(14.dp)
+                                    )
                                     .clickable(interactionSource = rowInteraction, indication = null) {
                                         selectedSliceId = stat.category.id
                                         handleSliceDrillDown(stat.category.id)
                                     }
-                                    .padding(vertical = 7.dp, horizontal = 6.dp)
+                                    .padding(vertical = 8.dp, horizontal = 8.dp)
                             ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -552,9 +558,26 @@ fun StatsScreen(
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(stat.category.color.copy(alpha = 0.15f)),
+                                            .size(38.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(
+                                                        stat.category.color.copy(alpha = if (luma.isDark) 0.28f else 0.22f),
+                                                        stat.category.color.copy(alpha = if (luma.isDark) 0.14f else 0.09f)
+                                                    )
+                                                )
+                                            )
+                                            .border(
+                                                width = 0.9.dp,
+                                                brush = Brush.verticalGradient(
+                                                    listOf(
+                                                        Color.White.copy(alpha = if (luma.isDark) 0.22f else 0.72f),
+                                                        stat.category.color.copy(alpha = 0.24f)
+                                                    )
+                                                ),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Icon(stat.category.icon, contentDescription = null, tint = stat.category.color, modifier = Modifier.size(18.dp))
@@ -754,15 +777,35 @@ fun StatsScreen(
                                         color = luma.warningAmber
                                     )
                                 }
-                                Button(
-                                    onClick = { onSettleReimburse(tx, tx.accountId) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = luma.incomeGreen)
+                                Row(
+                                    modifier = Modifier
+                                        .lumaTactilePress(
+                                            pressedScale = 0.95f,
+                                            onClick = { onSettleReimburse(tx, tx.accountId) }
+                                        )
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(luma.incomeGreen)
+                                        .border(
+                                            width = 0.9.dp,
+                                            color = Color.White.copy(alpha = 0.28f),
+                                            shape = RoundedCornerShape(14.dp)
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Icon(LumaIcons.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("核销回款")
+                                    Icon(
+                                        LumaIcons.CheckCircleOutline,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "核销回款",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }

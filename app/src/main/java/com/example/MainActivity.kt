@@ -70,6 +70,7 @@ import com.example.firebase.signOutGoogle
 import com.example.ui.components.LumaAmbientBackdrop
 import com.example.ui.components.LumaDynamicToast
 import com.example.ui.components.LumaFloatingDock
+import com.example.ui.components.LumaFullScreenPageOverlay
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaMotionSpecs
@@ -229,16 +230,20 @@ class MainActivity : FragmentActivity() {
                         }
                     )
                 } else {
-                    val anyModalOpen = quickEntryVisible || apiHubOpen || ruleStudioOpen || autoAccountingHubOpen ||
-                        ledgerPreferencesOpen || gestureStudioOpen || changelogOpen ||
-                        updateDialogOpen || pendingApilotImport != null
+                    val anyFullScreenOpen = apiHubOpen || ruleStudioOpen || autoAccountingHubOpen ||
+                        ledgerPreferencesOpen || gestureStudioOpen || changelogOpen
+                    val anyModalOpen = quickEntryVisible || updateDialogOpen ||
+                        pendingApilotImport != null || anyFullScreenOpen
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color(0xFF0A0A0C))
                     ) {
                         LumaAmbientBackdrop(
-                            modifier = Modifier.lumaDepthLayer(isModalActive = anyModalOpen)
+                            modifier = Modifier.lumaDepthLayer(
+                                isModalActive = anyModalOpen,
+                                isFullScreenPush = anyFullScreenOpen
+                            )
                         ) {
                             Box(
                                 modifier = Modifier.fillMaxSize()
@@ -456,6 +461,154 @@ class MainActivity : FragmentActivity() {
                                 )
                             }
                         }
+
+                        // Full-bleed in-window Level-2 overlays (zero flat top seam + 120Hz push/pop animations)
+                        LumaFullScreenPageOverlay(visible = ruleStudioOpen) {
+                            com.example.ui.screens.RuleStudioDialog(
+                                state = dashboard,
+                                onDismiss = { ruleStudioOpen = false },
+                                onPreviewRules = viewModel::previewLocalRules,
+                                onSaveCustomRule = viewModel::saveCustomRule,
+                                onToggleCustomRule = viewModel::toggleCustomRule,
+                                onDeleteCustomRule = viewModel::deleteCustomRule,
+                                onPromoteLearnedRule = viewModel::promoteLearnedRule,
+                                onDeleteLearnedRule = viewModel::deleteLearnedRule,
+                                onClearAllLearnedRules = viewModel::clearAllLearnedRules,
+                                onExportCustomRulesJson = viewModel::exportCustomRulesJson,
+                                onImportCustomRulesJson = viewModel::importCustomRulesJson
+                            )
+                        }
+
+                        LumaFullScreenPageOverlay(visible = apiHubOpen) {
+                            AiEngineHubDialog(
+                                state = dashboard,
+                                aiState = aiState,
+                                localModelState = localModelState,
+                                aiConcurrencyStats = aiConcurrencyStats,
+                                modelStoreState = modelStoreState,
+                                modelStoreCatalog = viewModel.modelStoreCatalog,
+                                pendingApilotImport = pendingApilotImport,
+                                onDismiss = { apiHubOpen = false },
+                                onSetScenarioRoute = viewModel::setScenarioRouting,
+                                onSetProfileAsDefault = viewModel::setProfileAsDefaultForAll,
+                                onSetProfileDefaultModel = viewModel::setProfileDefaultModel,
+                                onSaveCustomProvider = viewModel::saveCustomProvider,
+                                onFetchProviderModels = viewModel::fetchProviderModels,
+                                onDeleteCustomProfile = viewModel::deleteCustomApiProfile,
+                                onTestProfile = viewModel::testApiProfile,
+                                onEncodeApilotExportJson = viewModel::encodeApilotExportJson,
+                                onStageApilotImportFromIntent = viewModel::stageApilotImportFromIntent,
+                                onStageApilotImportFromUri = viewModel::stageApilotImportFromUri,
+                                onStageApilotImportFromJson = { json -> viewModel.stageApilotImportFromJson(json) },
+                                onConfirmApilotImport = viewModel::confirmPendingApilotImport,
+                                onDismissApilotImport = viewModel::dismissPendingApilotImport,
+                                onShowMessage = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
+                                onSelectMirrorSource = viewModel::selectModelMirrorSource,
+                                onSelectModelFolder = viewModel::selectCustomModelFolder,
+                                onResetModelFolder = viewModel::resetModelFolderToDefault,
+                                onCleanupModelCache = viewModel::cleanupModelCache,
+                                onDownloadStoreModel = viewModel::downloadStoreModel,
+                                onPauseStoreDownload = viewModel::pauseStoreModelDownload,
+                                onCancelStoreDownload = viewModel::cancelStoreModelDownload,
+                                onActivateStoreModel = viewModel::activateDownloadedStoreModel,
+                                onDeleteStoreModel = viewModel::deleteDownloadedStoreModel,
+                                onImportLocalModel = viewModel::importLocalModelFromUri,
+                                onToggleLocalGpu = viewModel::toggleLocalModelGpu,
+                                onClearLocalModel = viewModel::clearLocalModel,
+                                onSetRuleFirstEnabled = viewModel::setRuleFirstEnabled,
+                                onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
+                                onSaveCustomApilotPackage = viewModel::setApilotCustomPackageName,
+                                onDeleteLearnedRule = viewModel::deleteLearnedRule,
+                                onClearAllLearnedRules = viewModel::clearAllLearnedRules,
+                                ppOcrV4State = ppOcrV4State,
+                                ocrBenchmarkRuns = ocrBenchmarkRuns,
+                                ocrBenchmarkRunning = ocrBenchmarkRunning,
+                                onUpdateLocalOcrTuning = viewModel::updateLocalOcrTuning,
+                                onResetLocalOcrTuning = viewModel::resetLocalOcrTuning,
+                                onDownloadPpOcrV4 = viewModel::downloadPpOcrV4Models,
+                                onDeletePpOcrV4 = viewModel::deletePpOcrV4Models,
+                                onRunOcrBenchmark = viewModel::runOcrTuningBenchmark,
+                                onClearOcrBenchmarks = viewModel::clearOcrBenchmarkRuns,
+                                onUpdateCloudModelPool = viewModel::updateCloudModelPool,
+                                onApplyCloudPoolToAllScenarios = viewModel::applyCloudPoolToAllScenarios
+                            )
+                        }
+
+                        LumaFullScreenPageOverlay(visible = autoAccountingHubOpen) {
+                            AutoAccountingHubDialog(
+                                state = dashboard,
+                                onDismiss = { autoAccountingHubOpen = false },
+                                onSetAutoListenSources = viewModel::setAutoListenSources,
+                                onSimulatePaymentNotify = viewModel::simulatePaymentNotification
+                            )
+                        }
+
+                        LumaFullScreenPageOverlay(visible = ledgerPreferencesOpen) {
+                            LedgerPreferencesDialog(
+                                state = dashboard,
+                                currentUser = currentUser,
+                                cloudLiveStatus = cloudLiveStatus,
+                                isCloudSyncing = isCloudSyncing,
+                                onDismiss = { ledgerPreferencesOpen = false },
+                                onSignInGoogle = {
+                                    signInWithGoogleInteractive(
+                                        activity = this@MainActivity,
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onSuccess = {
+                                            currentUser = safeCurrentFirebaseUser(this@MainActivity)
+                                            viewModel.showToast("Google 登录成功 · 可随时备份或恢复云端账本")
+                                        },
+                                        onError = { msg ->
+                                            viewModel.showToast("Google 登录失败：$msg", isWarning = true)
+                                        }
+                                    )
+                                },
+                                onSignOutGoogle = {
+                                    signOutGoogle(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onSignOutComplete = {
+                                            currentUser = null
+                                            viewModel.showToast("已退出 Google 账号 · 保持本地模式运行")
+                                        }
+                                    )
+                                },
+                                onPushToCloud = viewModel::pushLocalDataToCloud,
+                                onPullFromCloud = viewModel::pullCloudDataToLocal,
+                                onCreateLedger = viewModel::createLedger,
+                                onDeleteLedger = viewModel::deleteLedger,
+                                onSetPaydayStartDay = viewModel::setPaydayStartDay,
+                                onSetBudgetRolloverEnabled = viewModel::setBudgetRolloverEnabled,
+                                onSaveQuickTemplate = viewModel::saveQuickTemplate,
+                                onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
+                                onExecuteQuickTemplate = viewModel::executeQuickTemplate
+                            )
+                        }
+
+                        LumaFullScreenPageOverlay(visible = gestureStudioOpen) {
+                            GestureStudioDialog(
+                                config = gestureConfig,
+                                onDismiss = { gestureStudioOpen = false },
+                                onSetScreenGesturesEnabled = viewModel::setScreenGesturesEnabled,
+                                onSetBinding = viewModel::setGestureBinding,
+                                onSetSmartBlockGamesAndVideo = viewModel::setSmartBlockGamesAndVideo,
+                                onToggleBlockedApp = viewModel::toggleBlockedAppPackage,
+                                onAddCustomBlockedApp = viewModel::addCustomBlockedApp,
+                                onSetEdgeStripConfig = viewModel::setEdgeStripConfig,
+                                onOpenStrokePad = {}
+                            )
+                        }
+
+                        LumaFullScreenPageOverlay(visible = changelogOpen) {
+                            ChangelogDialog(
+                                onCheckForUpdate = {
+                                    updateDialogOpen = true
+                                    viewModel.checkForAppUpdate()
+                                },
+                                onDismiss = { changelogOpen = false }
+                            )
+                        }
                     }
 
                     if (quickEntryVisible) {
@@ -481,163 +634,21 @@ class MainActivity : FragmentActivity() {
                             onUpdateDraft = viewModel::updateParsedDraft,
                             onSaveBatchDrafts = viewModel::saveParsedDraftsBatch,
                             onPreviewLocalRules = viewModel::previewLocalRules,
-                            onOpenRuleStudio = { ruleStudioOpen = true },
+                            onOpenRuleStudio = {
+                                viewModel.closeQuickEntry()
+                                ruleStudioOpen = true
+                            },
                             onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
                             onSetScenarioRoute = viewModel::setScenarioRouting
                         )
                     }
 
-                    if (ruleStudioOpen) {
-                        com.example.ui.screens.RuleStudioDialog(
-                            state = dashboard,
-                            onDismiss = { ruleStudioOpen = false },
-                            onPreviewRules = viewModel::previewLocalRules,
-                            onSaveCustomRule = viewModel::saveCustomRule,
-                            onToggleCustomRule = viewModel::toggleCustomRule,
-                            onDeleteCustomRule = viewModel::deleteCustomRule,
-                            onPromoteLearnedRule = viewModel::promoteLearnedRule,
-                            onDeleteLearnedRule = viewModel::deleteLearnedRule,
-                            onClearAllLearnedRules = viewModel::clearAllLearnedRules,
-                            onExportCustomRulesJson = viewModel::exportCustomRulesJson,
-                            onImportCustomRulesJson = viewModel::importCustomRulesJson
-                        )
-                    }
-
-                    if (apiHubOpen) {
-                        AiEngineHubDialog(
-                            state = dashboard,
-                            aiState = aiState,
-                            localModelState = localModelState,
-                            aiConcurrencyStats = aiConcurrencyStats,
-                            modelStoreState = modelStoreState,
-                            modelStoreCatalog = viewModel.modelStoreCatalog,
-                            pendingApilotImport = pendingApilotImport,
-                            onDismiss = { apiHubOpen = false },
-                            onSetScenarioRoute = viewModel::setScenarioRouting,
-                            onSetProfileAsDefault = viewModel::setProfileAsDefaultForAll,
-                            onSetProfileDefaultModel = viewModel::setProfileDefaultModel,
-                            onSaveCustomProvider = viewModel::saveCustomProvider,
-                            onFetchProviderModels = viewModel::fetchProviderModels,
-                            onDeleteCustomProfile = viewModel::deleteCustomApiProfile,
-                            onTestProfile = viewModel::testApiProfile,
-                            onEncodeApilotExportJson = viewModel::encodeApilotExportJson,
-                            onStageApilotImportFromIntent = viewModel::stageApilotImportFromIntent,
-                            onStageApilotImportFromUri = viewModel::stageApilotImportFromUri,
-                            onStageApilotImportFromJson = { json -> viewModel.stageApilotImportFromJson(json) },
-                            onConfirmApilotImport = viewModel::confirmPendingApilotImport,
-                            onDismissApilotImport = viewModel::dismissPendingApilotImport,
-                            onShowMessage = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
-                            onSelectMirrorSource = viewModel::selectModelMirrorSource,
-                            onSelectModelFolder = viewModel::selectCustomModelFolder,
-                            onResetModelFolder = viewModel::resetModelFolderToDefault,
-                            onCleanupModelCache = viewModel::cleanupModelCache,
-                            onDownloadStoreModel = viewModel::downloadStoreModel,
-                            onPauseStoreDownload = viewModel::pauseStoreModelDownload,
-                            onCancelStoreDownload = viewModel::cancelStoreModelDownload,
-                            onActivateStoreModel = viewModel::activateDownloadedStoreModel,
-                            onDeleteStoreModel = viewModel::deleteDownloadedStoreModel,
-                            onImportLocalModel = viewModel::importLocalModelFromUri,
-                            onToggleLocalGpu = viewModel::toggleLocalModelGpu,
-                            onClearLocalModel = viewModel::clearLocalModel,
-                            onSetRuleFirstEnabled = viewModel::setRuleFirstEnabled,
-                            onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
-                            onSaveCustomApilotPackage = viewModel::setApilotCustomPackageName,
-                            onDeleteLearnedRule = viewModel::deleteLearnedRule,
-                            onClearAllLearnedRules = viewModel::clearAllLearnedRules,
-                            ppOcrV4State = ppOcrV4State,
-                            ocrBenchmarkRuns = ocrBenchmarkRuns,
-                            ocrBenchmarkRunning = ocrBenchmarkRunning,
-                            onUpdateLocalOcrTuning = viewModel::updateLocalOcrTuning,
-                            onResetLocalOcrTuning = viewModel::resetLocalOcrTuning,
-                            onDownloadPpOcrV4 = viewModel::downloadPpOcrV4Models,
-                            onDeletePpOcrV4 = viewModel::deletePpOcrV4Models,
-                            onRunOcrBenchmark = viewModel::runOcrTuningBenchmark,
-                            onClearOcrBenchmarks = viewModel::clearOcrBenchmarkRuns,
-                            onUpdateCloudModelPool = viewModel::updateCloudModelPool,
-                            onApplyCloudPoolToAllScenarios = viewModel::applyCloudPoolToAllScenarios
-                        )
-                    } else if (pendingApilotImport != null) {
+                    if (!apiHubOpen && pendingApilotImport != null) {
                         com.example.ui.screens.ApilotImportReviewDialog(
                             pending = pendingApilotImport!!,
                             existingProfiles = dashboard.prefs.apiProfiles,
                             onDismiss = viewModel::dismissPendingApilotImport,
                             onConfirmImport = viewModel::confirmPendingApilotImport
-                        )
-                    }
-
-                    if (autoAccountingHubOpen) {
-                        AutoAccountingHubDialog(
-                            state = dashboard,
-                            onDismiss = { autoAccountingHubOpen = false },
-                            onSetAutoListenSources = viewModel::setAutoListenSources,
-                            onSimulatePaymentNotify = viewModel::simulatePaymentNotification
-                        )
-                    }
-
-                    if (ledgerPreferencesOpen) {
-                        LedgerPreferencesDialog(
-                            state = dashboard,
-                            currentUser = currentUser,
-                            cloudLiveStatus = cloudLiveStatus,
-                            isCloudSyncing = isCloudSyncing,
-                            onDismiss = { ledgerPreferencesOpen = false },
-                            onSignInGoogle = {
-                                signInWithGoogleInteractive(
-                                    activity = this@MainActivity,
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onSuccess = {
-                                        currentUser = safeCurrentFirebaseUser(this@MainActivity)
-                                        viewModel.showToast("Google 登录成功 · 可随时备份或恢复云端账本")
-                                    },
-                                    onError = { msg ->
-                                        viewModel.showToast("Google 登录失败：$msg", isWarning = true)
-                                    }
-                                )
-                            },
-                            onSignOutGoogle = {
-                                signOutGoogle(
-                                    credentialManager = credentialManager,
-                                    scope = scope,
-                                    onSignOutComplete = {
-                                        currentUser = null
-                                        viewModel.showToast("已退出 Google 账号 · 保持本地模式运行")
-                                    }
-                                )
-                            },
-                            onPushToCloud = viewModel::pushLocalDataToCloud,
-                            onPullFromCloud = viewModel::pullCloudDataToLocal,
-                            onCreateLedger = viewModel::createLedger,
-                            onDeleteLedger = viewModel::deleteLedger,
-                            onSetPaydayStartDay = viewModel::setPaydayStartDay,
-                            onSetBudgetRolloverEnabled = viewModel::setBudgetRolloverEnabled,
-                            onSaveQuickTemplate = viewModel::saveQuickTemplate,
-                            onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
-                            onExecuteQuickTemplate = viewModel::executeQuickTemplate
-                        )
-                    }
-
-                    if (gestureStudioOpen) {
-                        GestureStudioDialog(
-                            config = gestureConfig,
-                            onDismiss = { gestureStudioOpen = false },
-                            onSetScreenGesturesEnabled = viewModel::setScreenGesturesEnabled,
-                            onSetBinding = viewModel::setGestureBinding,
-                            onSetSmartBlockGamesAndVideo = viewModel::setSmartBlockGamesAndVideo,
-                            onToggleBlockedApp = viewModel::toggleBlockedAppPackage,
-                            onAddCustomBlockedApp = viewModel::addCustomBlockedApp,
-                            onSetEdgeStripConfig = viewModel::setEdgeStripConfig,
-                            onOpenStrokePad = {}
-                        )
-                    }
-
-                    if (changelogOpen) {
-                        ChangelogDialog(
-                            onCheckForUpdate = {
-                                updateDialogOpen = true
-                                viewModel.checkForAppUpdate()
-                            },
-                            onDismiss = { changelogOpen = false }
                         )
                     }
 
@@ -648,7 +659,10 @@ class MainActivity : FragmentActivity() {
                             onSaveRepoAndCheck = viewModel::saveUpdateRepoAndCheck,
                             onRetryCheck = { viewModel.checkForAppUpdate() },
                             onDownloadUpdate = viewModel::downloadLatestUpdate,
-                            onOpenChangelog = { changelogOpen = true },
+                            onOpenChangelog = {
+                                updateDialogOpen = false
+                                changelogOpen = true
+                            },
                             onDismiss = { updateDialogOpen = false }
                         )
                     }

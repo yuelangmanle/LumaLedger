@@ -2,6 +2,10 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,14 +36,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -51,12 +58,14 @@ import com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaFrostedCloseButton
 import com.example.ui.components.LumaIcons
+import com.example.ui.components.LumaMotionSpecs
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaTextField
 import com.example.ui.components.lumaFrostedGlass
 import com.example.ui.theme.LocalLumaColors
 import com.example.update.ReleaseInfo
 import com.example.viewmodel.UpdateCheckUiState
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @Composable
@@ -82,14 +91,37 @@ fun UpdateCheckDialog(
         )
     ) {
         LumaEdgeToEdgeDialogWindowEffect()
+        val scope = rememberCoroutineScope()
+        val enterProgress = remember { Animatable(0f) }
+        var isDismissing by remember { mutableStateOf(false) }
+
+        fun animateDismiss() {
+            if (isDismissing) return
+            isDismissing = true
+            scope.launch {
+                enterProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 155, easing = FastOutSlowInEasing)
+                )
+                onDismiss()
+            }
+        }
+
+        BackHandler(onBack = ::animateDismiss)
+        LaunchedEffect(Unit) {
+            enterProgress.animateTo(1f, animationSpec = LumaMotionSpecs.ModalSpring)
+        }
+
+        val p = enterProgress.value.coerceIn(0f, 1.04f)
+        val scrimAlpha = (if (luma.isDark) 0.54f else 0.32f) * p.coerceIn(0f, 1f)
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = if (luma.isDark) 0.54f else 0.32f))
+                .background(Color.Black.copy(alpha = scrimAlpha))
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = ::animateDismiss
                 )
                 .statusBarsPadding()
                 .navigationBarsPadding()
@@ -100,6 +132,13 @@ fun UpdateCheckDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth(0.92f)
+                    .graphicsLayer {
+                        val s = 0.92f + 0.08f * p
+                        scaleX = s
+                        scaleY = s
+                        alpha = p.coerceIn(0f, 1f)
+                        translationY = (1f - p.coerceIn(0f, 1f)) * 18.dp.toPx()
+                    }
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -152,7 +191,7 @@ fun UpdateCheckDialog(
                     }
                 }
                 LumaFrostedCloseButton(
-                    onClick = onDismiss,
+                    onClick = ::animateDismiss,
                     modifier = Modifier.testTag("close_update_dialog_button")
                 )
             }

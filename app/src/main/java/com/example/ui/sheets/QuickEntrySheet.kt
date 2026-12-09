@@ -77,6 +77,7 @@ import com.example.data.MoneyMath
 import com.example.data.TransactionEntity
 import com.example.data.normalizeTagsCsv
 import com.example.data.normalizeTagsList
+import com.example.ui.components.LocalLumaDismiss
 import com.example.ui.components.LumaBottomSheet
 import com.example.ui.components.LumaCalendarDatePickerDialog
 import com.example.ui.components.LumaCompactGlassActionPill
@@ -283,7 +284,8 @@ fun QuickEntrySheet(
                             )
                         }
                     }
-                    LumaFrostedCloseButton(onClick = onDismiss)
+                    val smoothDismiss = LocalLumaDismiss.current ?: onDismiss
+                    LumaFrostedCloseButton(onClick = smoothDismiss)
                 }
             }
 

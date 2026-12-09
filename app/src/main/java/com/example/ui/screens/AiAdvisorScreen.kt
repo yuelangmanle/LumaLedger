@@ -346,9 +346,16 @@ fun AiAdvisorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .lumaFrostedGlass(
+                    shape = RoundedCornerShape(28.dp),
+                    elevation = 10.dp,
+                    tintAlpha = if (luma.isDark) 0.84f else 0.88f,
+                    elevated = true
+                )
+                .padding(start = 6.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             OutlinedTextField(
                 value = inputText,
@@ -364,10 +371,10 @@ fun AiAdvisorScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(22.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = luma.glassSurface,
-                    unfocusedContainerColor = luma.glassSurface,
-                    focusedBorderColor = luma.champagne,
-                    unfocusedBorderColor = luma.glassBorderSubtle
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    focusedBorderColor = Color.Transparent,
+                    unfocusedBorderColor = Color.Transparent
                 ),
                 modifier = Modifier
                     .weight(1f)
@@ -376,7 +383,7 @@ fun AiAdvisorScreen(
             Box(
                 modifier = Modifier
                     .testTag("advisor_send_button")
-                    .size(48.dp)
+                    .size(44.dp)
                     .lumaTactilePress(
                         enabled = canSend,
                         onClick = {
@@ -385,14 +392,19 @@ fun AiAdvisorScreen(
                         }
                     )
                     .clip(CircleShape)
-                    .background(sendBg),
+                    .background(sendBg)
+                    .border(
+                        width = if (canSend) 0.8.dp else 0.dp,
+                        color = if (canSend) Color.White.copy(alpha = 0.25f) else Color.Transparent,
+                        shape = CircleShape
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.Send,
                     contentDescription = "发送问题",
                     tint = if (canSend) luma.fabContent else luma.textTertiary,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

@@ -117,16 +117,8 @@ fun RuleStudioDialog(
         if (sandboxInput.isBlank()) null else onPreviewRules(sandboxInput)
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        LumaEdgeToEdgeDialogWindowEffect()
-        BackHandler(onBack = onDismiss)
-        LumaAmbientBackdrop {
+    BackHandler(onBack = onDismiss)
+    LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -638,7 +630,6 @@ fun RuleStudioDialog(
                 }
             }
         }
-    }
 
     if (showRuleEditor) {
         RuleEditorDialog(

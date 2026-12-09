@@ -396,16 +396,8 @@ fun GestureStudioDialog(
     }
     var customBlockInput by remember { mutableStateOf("") }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        LumaEdgeToEdgeDialogWindowEffect()
-        BackHandler(onBack = onDismiss)
-        LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
+    BackHandler(onBack = onDismiss)
+    LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1171,4 +1163,3 @@ fun GestureStudioDialog(
             }
         }
     }
-}

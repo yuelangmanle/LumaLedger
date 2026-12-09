@@ -1,9 +1,20 @@
 package com.example.ui.components
 
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.WindowManager
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -11,6 +22,7 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -33,6 +45,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
@@ -40,8 +53,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-import android.view.WindowManager
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +63,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,12 +86,19 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.example.ui.theme.LocalLumaColors
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Forces edge-to-edge WindowInsets delivery inside Jetpack Compose Dialog windows across
- * Android 11–16 and OEM skins (HyperOS / ColorOS / OriginOS / OneUI) so navigationBarsPadding()
- * and imePadding() always receive accurate real-device insets instead of 0dp.
+ * Provides the enclosing modal's animated dismiss trigger so child close/cancel buttons play the
+ * smooth 120Hz exit animation instead of abruptly unmounting the dialog window.
+ */
+val LocalLumaDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * Forces true edge-to-edge full-bleed WindowInsets & transparent non-animated Dialog windows across
+ * Android 11–16 and OEM skins (HyperOS / ColorOS / OriginOS / OneUI) so modals never show a flat
+ * top seam below the status bar, never double-dim, and let our 120Hz Compose springs drive enter/exit.
  */
 @Composable
 fun LumaEdgeToEdgeDialogWindowEffect() {
@@ -85,8 +106,57 @@ fun LumaEdgeToEdgeDialogWindowEffect() {
     SideEffect {
         dialogWindow?.let { window ->
             WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.setLayout(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT
+            )
+            window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
+            window.setDimAmount(0f)
+            window.setWindowAnimations(0)
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val attrs = window.attributes
+                if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                    attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    window.attributes = attrs
+                }
+            }
         }
+    }
+}
+
+/**
+ * In-window Full-Screen Level-2 Navigation Overlay with silky 120Hz iOS push/pop transitions.
+ * Eliminates Dialog window creation/teardown stutter and flat top status-bar seams completely.
+ */
+@Composable
+fun LumaFullScreenPageOverlay(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = slideInHorizontally(
+            initialOffsetX = { (it * 0.24f).roundToInt() },
+            animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f)
+        ) + fadeIn(animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)),
+        exit = slideOutHorizontally(
+            targetOffsetX = { (it * 0.30f).roundToInt() },
+            animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+        ) + fadeOut(animationSpec = tween(durationMillis = 165, easing = FastOutSlowInEasing)),
+        modifier = modifier.fillMaxSize()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { /* consume touch so Level-1 behind never receives stray clicks */ }
+                ),
+            content = content
+        )
     }
 }
 
@@ -115,64 +185,79 @@ fun LumaGlassDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
+            decorFitsSystemWindows = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = true
         )
     ) {
         LumaEdgeToEdgeDialogWindowEffect()
+        val scope = rememberCoroutineScope()
         val enterProgress = remember { Animatable(0f) }
+        var isDismissing by remember { mutableStateOf(false) }
+
+        fun animateDismiss() {
+            if (isDismissing) return
+            isDismissing = true
+            scope.launch {
+                enterProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 155, easing = FastOutSlowInEasing)
+                )
+                onDismiss()
+            }
+        }
+
+        BackHandler(onBack = ::animateDismiss)
+
         LaunchedEffect(Unit) {
             enterProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = LumaMotionSpecs.ModalSpring
             )
         }
-        val p = enterProgress.value.coerceIn(0f, 1.05f)
-        val scrimAlpha = (if (luma.isDark) 0.54f else 0.32f) * p.coerceIn(0f, 1f)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrimAlpha))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss
-                )
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(vertical = 16.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = modifier
-                    .fillMaxWidth(0.92f)
-                    .widthIn(max = 440.dp)
-                    .graphicsLayer {
-                        val s = 0.93f + 0.07f * p
-                        scaleX = s
-                        scaleY = s
-                        alpha = p.coerceIn(0f, 1f)
-                        translationY = (1f - p.coerceIn(0f, 1f)) * 28f
-                    }
+
+        val p = enterProgress.value.coerceIn(0f, 1.04f)
+        val scrimAlpha = (if (luma.isDark) 0.52f else 0.30f) * p.coerceIn(0f, 1f)
+        CompositionLocalProvider(LocalLumaDismiss provides ::animateDismiss) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = { }
+                        onClick = ::animateDismiss
                     )
-                    .lumaLiquidGlass(
-                        shape = RoundedCornerShape(28.dp),
-                        elevation = 20.dp,
-                        tintAlpha = if (luma.isDark) 0.92f else 0.95f,
-                        borderWidth = 0.9.dp
-                    )
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = 0.84f,
-                            stiffness = Spring.StiffnessMediumLow
-                        )
-                    )
-                    .padding(22.dp)
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(vertical = 16.dp),
+                contentAlignment = Alignment.Center
             ) {
+                Column(
+                    modifier = modifier
+                        .fillMaxWidth(0.92f)
+                        .widthIn(max = 440.dp)
+                        .graphicsLayer {
+                            val s = 0.93f + 0.07f * p
+                            scaleX = s
+                            scaleY = s
+                            alpha = p.coerceIn(0f, 1f)
+                            translationY = (1f - p.coerceIn(0f, 1f)) * 24f
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { }
+                        )
+                        .lumaLiquidGlass(
+                            shape = RoundedCornerShape(28.dp),
+                            elevation = 20.dp,
+                            tintAlpha = if (luma.isDark) 0.92f else 0.95f,
+                            borderWidth = 1.15.dp
+                        )
+                        .padding(22.dp)
+                ) {
             // Editorial Header
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -233,7 +318,7 @@ fun LumaGlassDialog(
                     }
                 }
                 Spacer(Modifier.width(8.dp))
-                LumaFrostedCloseButton(onClick = onDismiss)
+                LumaFrostedCloseButton(onClick = ::animateDismiss)
             }
 
             Spacer(Modifier.height(16.dp))
@@ -258,9 +343,10 @@ fun LumaGlassDialog(
                     content = actions
                 )
             }
+            }
+        }
         }
     }
-}
 }
 
 /**
@@ -286,9 +372,10 @@ fun LumaConfirmDialog(
         iconTint = if (isDestructive) luma.expenseCoral else luma.champagne,
         onDismiss = onDismiss,
         actions = {
+            val smoothDismiss = LocalLumaDismiss.current ?: onDismiss
             LumaFrostedButton(
                 text = cancelText,
-                onClick = onDismiss,
+                onClick = smoothDismiss,
                 modifier = Modifier.weight(1f)
             )
             if (isDestructive) {
@@ -365,7 +452,8 @@ fun LumaFrostedCloseButton(
 }
 
 /**
- * Unified Apple Ceramic / Liquid Glass Header Bar for Full-Screen Level-2 Dialogs & Sheets.
+ * Unified Apple Ceramic / Liquid Glass Navigation Header Bar for Full-Screen Level-2 Pages.
+ * Features a tactile frosted Back button on the left for intuitive hierarchical navigation.
  */
 @Composable
 fun LumaModalHeader(
@@ -376,11 +464,36 @@ fun LumaModalHeader(
     subtitle: String? = null
 ) {
     val luma = LocalLumaColors.current
+    val haptic = LocalHapticFeedback.current
+    val backInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        Box(
+            modifier = Modifier
+                .lumaTactilePress(backInteraction, pressedScale = 0.90f)
+                .size(42.dp)
+                .lumaLiquidGlass(
+                    shape = CircleShape,
+                    elevation = 4.dp,
+                    tintAlpha = if (luma.isDark) 0.72f else 0.80f,
+                    borderWidth = 1.0.dp
+                )
+                .clickable(interactionSource = backInteraction, indication = null) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDismiss()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "返回",
+                tint = luma.textPrimary,
+                modifier = Modifier.size(19.dp)
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = eyebrow,
@@ -410,8 +523,6 @@ fun LumaModalHeader(
                 )
             }
         }
-        Spacer(Modifier.width(10.dp))
-        LumaFrostedCloseButton(onClick = onDismiss)
     }
 }
 
@@ -558,13 +669,13 @@ fun LumaBottomSheet(
             scope.launch {
                 sheetProgress.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(dampingRatio = 0.92f, stiffness = 560f)
+                    animationSpec = tween(durationMillis = 175, easing = FastOutSlowInEasing)
                 )
                 onDismiss()
             }
         }
 
-        androidx.activity.compose.BackHandler(onBack = { animateDismiss() })
+        BackHandler(onBack = ::animateDismiss)
 
         LaunchedEffect(Unit) {
             sheetProgress.animateTo(
@@ -573,119 +684,114 @@ fun LumaBottomSheet(
             )
         }
 
-        val sp = sheetProgress.value.coerceIn(0f, 1.04f)
+        val sp = sheetProgress.value.coerceIn(0f, 1.03f)
         val dragFade = (1f - (dragOffsetY.value / (dismissDistancePx * 2.6f)).coerceIn(0f, 0.85f))
-        val sheetScrimAlpha = (if (luma.isDark) 0.56f else 0.34f) * sp.coerceIn(0f, 1f) * dragFade
+        val sheetScrimAlpha = (if (luma.isDark) 0.54f else 0.30f) * sp.coerceIn(0f, 1f) * dragFade
 
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = sheetScrimAlpha))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { animateDismiss() }
-                )
-                .padding(top = 42.dp),
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            val velocityTracker = remember { VelocityTracker() }
-            var rawPullY by remember { mutableFloatStateOf(0f) }
-
-            Column(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 620.dp)
-                    .graphicsLayer {
-                        val baseSlide = (1f - sp) * 210f
-                        translationY = baseSlide + dragOffsetY.value
-                        alpha = (0.35f + 0.65f * sp).coerceIn(0f, 1f)
-                    }
+        CompositionLocalProvider(LocalLumaDismiss provides ::animateDismiss) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = sheetScrimAlpha))
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = { /* consume taps inside sheet */ }
+                        onClick = ::animateDismiss
                     )
-                    .lumaLiquidGlass(
-                        shape = sheetShape,
-                        elevation = 26.dp,
-                        tintAlpha = if (luma.isDark) 0.94f else 0.97f,
-                        borderWidth = 0.95.dp
-                    )
-                    .animateContentSize(
-                        animationSpec = spring(
-                            dampingRatio = 0.84f,
-                            stiffness = 380f
-                        )
-                    )
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(bottom = 12.dp)
+                    .padding(top = 42.dp),
+                contentAlignment = Alignment.BottomCenter
             ) {
-                // Interactive 120Hz Grab Handle Zone (generous touch target with rubber-band resistance & velocity fling)
-                Box(
-                    modifier = Modifier
+                val velocityTracker = remember { VelocityTracker() }
+                var rawPullY by remember { mutableFloatStateOf(0f) }
+
+                Column(
+                    modifier = modifier
                         .fillMaxWidth()
-                        .height(34.dp)
-                        .pointerInput(Unit) {
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    velocityTracker.resetTracking()
-                                    rawPullY = dragOffsetY.value
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    rawPullY += dragAmount
-                                    val visualY = if (rawPullY < 0f) {
-                                        // Smooth iOS rubber-band resistance when pulling upward
-                                        -sqrt((-rawPullY).toDouble()).toFloat() * 3.2f
-                                    } else {
-                                        rawPullY
-                                    }
-                                    scope.launch { dragOffsetY.snapTo(visualY) }
-                                },
-                                onDragEnd = {
-                                    val velY = velocityTracker.calculateVelocity().y
-                                    if (dragOffsetY.value > dismissDistancePx || velY > 850f) {
-                                        if (!isDismissing) {
-                                            isDismissing = true
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        .widthIn(max = 620.dp)
+                        .graphicsLayer {
+                            val baseSlide = (1f - sp) * 260f
+                            translationY = baseSlide + dragOffsetY.value
+                            alpha = (0.30f + 0.70f * sp).coerceIn(0f, 1f)
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { /* consume taps inside sheet */ }
+                        )
+                        .lumaLiquidGlass(
+                            shape = sheetShape,
+                            elevation = 24.dp,
+                            tintAlpha = if (luma.isDark) 0.94f else 0.97f,
+                            borderWidth = 1.15.dp
+                        )
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(bottom = 12.dp)
+                ) {
+                    // Interactive 120Hz Grab Handle Zone (generous touch target with rubber-band resistance & velocity fling)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        velocityTracker.resetTracking()
+                                        rawPullY = dragOffsetY.value
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        rawPullY += dragAmount
+                                        val visualY = if (rawPullY < 0f) {
+                                            -sqrt((-rawPullY).toDouble()).toFloat() * 3.2f
+                                        } else {
+                                            rawPullY
+                                        }
+                                        scope.launch { dragOffsetY.snapTo(visualY) }
+                                    },
+                                    onDragEnd = {
+                                        val velY = velocityTracker.calculateVelocity().y
+                                        if (dragOffsetY.value > dismissDistancePx || velY > 850f) {
+                                            if (!isDismissing) {
+                                                isDismissing = true
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                scope.launch {
+                                                    dragOffsetY.animateTo(
+                                                        targetValue = exitDistancePx,
+                                                        initialVelocity = velY.coerceAtLeast(450f),
+                                                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                                                    )
+                                                    onDismiss()
+                                                }
+                                            }
+                                        } else {
+                                            rawPullY = 0f
                                             scope.launch {
-                                                dragOffsetY.animateTo(
-                                                    targetValue = exitDistancePx,
-                                                    initialVelocity = velY.coerceAtLeast(400f),
-                                                    animationSpec = spring(dampingRatio = 0.95f, stiffness = 460f)
-                                                )
-                                                onDismiss()
+                                                dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet)
                                             }
                                         }
-                                    } else {
+                                    },
+                                    onDragCancel = {
                                         rawPullY = 0f
                                         scope.launch {
                                             dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet)
                                         }
                                     }
-                                },
-                                onDragCancel = {
-                                    rawPullY = 0f
-                                    scope.launch {
-                                        dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet)
-                                    }
-                                }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(42.dp)
-                            .height(4.5.dp)
-                            .clip(CircleShape)
-                            .background(luma.textTertiary.copy(alpha = 0.42f))
-                    )
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(42.dp)
+                                .height(4.5.dp)
+                                .clip(CircleShape)
+                                .background(luma.textTertiary.copy(alpha = 0.42f))
+                        )
+                    }
+                    content()
                 }
-                content()
             }
         }
     }

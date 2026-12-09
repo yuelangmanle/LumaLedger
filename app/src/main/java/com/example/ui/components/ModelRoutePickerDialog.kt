@@ -2,8 +2,11 @@ package com.example.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,14 +39,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +63,7 @@ import com.example.ai.CloudPoolStrategy
 import com.example.ai.LocalModelStoreManager
 import com.example.data.UserPreferencesState
 import com.example.ui.theme.LocalLumaColors
+import kotlinx.coroutines.launch
 
 data class RouteDisplayInfo(
     val providerTag: String,
@@ -433,8 +440,39 @@ fun ModelRoutePickerDialog(
         )
     ) {
         LumaEdgeToEdgeDialogWindowEffect()
-        BackHandler(onBack = onDismiss)
-        LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
+        val scope = rememberCoroutineScope()
+        val enterProgress = remember { Animatable(0f) }
+        var isDismissing by remember { mutableStateOf(false) }
+
+        fun animateDismiss() {
+            if (isDismissing) return
+            isDismissing = true
+            scope.launch {
+                enterProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(durationMillis = 175, easing = FastOutSlowInEasing)
+                )
+                onDismiss()
+            }
+        }
+
+        BackHandler(onBack = ::animateDismiss)
+        LaunchedEffect(Unit) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 460f)
+            )
+        }
+
+        val p = enterProgress.value.coerceIn(0f, 1f)
+        LumaAmbientBackdrop(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationX = (1f - p) * size.width * 0.24f
+                    alpha = p
+                }
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -448,7 +486,7 @@ fun ModelRoutePickerDialog(
                     eyebrow = eyebrow,
                     title = title,
                     subtitle = "支持按模型名/服务商实时检索，再多模型也能 1 秒定位",
-                    onDismiss = onDismiss
+                    onDismiss = ::animateDismiss
                 )
 
                 // Search Bar

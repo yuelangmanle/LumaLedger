@@ -99,16 +99,8 @@ fun LedgerPreferencesDialog(
     var showCreateLedgerDialog by remember { mutableStateOf(false) }
     var showTemplateManager by remember { mutableStateOf(false) }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        LumaEdgeToEdgeDialogWindowEffect()
-        BackHandler(onBack = onDismiss)
-        LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
+    BackHandler(onBack = onDismiss)
+    LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -379,7 +371,6 @@ fun LedgerPreferencesDialog(
                 }
             }
         }
-    }
 
     if (showCreateLedgerDialog) {
         CreateLedgerModal(

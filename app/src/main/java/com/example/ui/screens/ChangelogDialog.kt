@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +50,18 @@ fun ChangelogDialog(
 ) {
     val luma = LocalLumaColors.current
     val releases = listOf(
+        ReleaseNoteEntry(
+            version = "v4.1.2",
+            buildLabel = "Build 20 · 120Hz 丝滑转场重构、消除二级页顶栏接缝、统计环图触感修复与全界面精雕版",
+            date = "2026-12",
+            headline = "彻底根除查看账单详情返回时的掉帧卡滞；为全部设置二级页面与三级弹窗补齐原生级 120Hz 进出转场动画并消除 HyperOS 顶部平直接缝；修复统计圆环长按滑动持续密集震动与无法点击中心还原的问题，同步精细打磨五页与全部二级页面的磨砂晶钻质感",
+            highlights = listOf(
+                "根除账单详情返回卡滞与 120Hz 全链路转场动效：移除弹窗开启/关闭时对底层整页逐帧重算 GPU 模糊的瓶颈，改为零丢帧硬件图层微缩景深；为全部弹窗、底部表单与设置二级页统一注入丝滑入场与退出动画，告别二级/三级界面返回时的瞬间硬切。",
+                "彻底消除设置二级页顶部平直接缝：将 6 大设置二级页面由系统独立 Dialog 窗口重构为同窗全屏沉浸推入层（Edge-to-Edge 完整覆顶，无缝贴合状态栏与刘海），彻底告别顶部直切线条与底层页面漏边，并统一配备精致的左上角磨砂返回键。",
+                "统计环形图物理触感与点击复位修复：修复长按圆环在同一色块内轻微移动时持续高频震动的闭环缺陷，现在仅在真正跨入下一个色块时触发一次清脆段落震动；点击圆环中心、外围空白处或再次点击已选色块即可优雅弹性还原完整圆环。",
+                "全应用界面细节精雕：全面统一设置中心、统计分类排行与明细的渐变磨砂晶钻图标徽章，将资产存钱目标的原生按钮升级为统一触觉液态玻璃胶囊，同步优化 AI 顾问底部悬浮输入栏质感。"
+            )
+        ),
         ReleaseNoteEntry(
             version = "v4.1.1",
             buildLabel = "Build 19 · 氛围级液态玻璃视觉重构：真通透冰雾画布、dp 级菲涅尔棱边与常驻液态晶钻底栏",
@@ -289,15 +302,8 @@ fun ChangelogDialog(
         )
     )
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        LumaEdgeToEdgeDialogWindowEffect()
-        LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
+    BackHandler(onBack = onDismiss)
+    LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
@@ -372,5 +378,4 @@ fun ChangelogDialog(
                 }
             }
         }
-    }
 }

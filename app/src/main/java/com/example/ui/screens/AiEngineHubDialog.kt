@@ -382,16 +382,8 @@ fun AiEngineHubDialog(
         cloudProfiles.count { !it.isBuiltIn }
     }
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        LumaEdgeToEdgeDialogWindowEffect()
-        BackHandler(onBack = onDismiss)
-        LumaAmbientBackdrop {
+    BackHandler(onBack = onDismiss)
+    LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1066,7 +1058,6 @@ fun AiEngineHubDialog(
                 }
             }
         }
-    }
 
     if (showPoolAddPicker) {
         ModelRoutePickerDialog(

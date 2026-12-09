@@ -52,10 +52,10 @@ object LumaMotionSpecs {
     val TactilePress: SpringSpec<Float> = spring(dampingRatio = 0.66f, stiffness = 620f)
     val LiquidDroplet: SpringSpec<Float> = spring(dampingRatio = 0.62f, stiffness = 460f)
     val LiquidTrack: SpringSpec<Float> = spring(dampingRatio = 0.88f, stiffness = 920f)
-    val SheetSpring: SpringSpec<Float> = spring(dampingRatio = 0.82f, stiffness = 380f)
-    val ModalSpring: SpringSpec<Float> = spring(dampingRatio = 0.74f, stiffness = 420f)
-    val DepthRecoil: SpringSpec<Float> = spring(dampingRatio = 0.88f, stiffness = 380f)
-    val DepthCorner: SpringSpec<Dp> = spring(dampingRatio = 0.88f, stiffness = 380f)
+    val SheetSpring: SpringSpec<Float> = spring(dampingRatio = 0.86f, stiffness = 460f)
+    val ModalSpring: SpringSpec<Float> = spring(dampingRatio = 0.80f, stiffness = 480f)
+    val DepthRecoil: SpringSpec<Float> = spring(dampingRatio = 0.90f, stiffness = 460f)
+    val DepthCorner: SpringSpec<Dp> = spring(dampingRatio = 0.90f, stiffness = 460f)
     val PagerSnap: SpringSpec<Float> = spring(dampingRatio = 0.86f, stiffness = 440f)
     val TiltReturn: SpringSpec<Float> = spring(dampingRatio = 0.60f, stiffness = 320f)
 }
@@ -378,61 +378,68 @@ fun Modifier.lumaFrostedGlass(
 }
 
 /**
- * Apple iOS Hierarchical Depth Recoil Layer Modifier with GPU Hardware Gaussian Blur (Android 12+).
- * Smoothly recedes, rounds corners, applies real optical blur behind open dialogs/sheets, and
- * stays zero-cost when idle (`isModalActive == false`).
+ * Zero-Lag 120Hz Apple iOS Hierarchical Depth Recoil Layer Modifier.
+ * Uses pure GPU matrix transforms (scale + subtle parallax translation + rounded mask + dim scrim)
+ * without frame-by-frame full-screen RenderEffect blur re-rasterization, keeping enter & return
+ * transitions locked at 120fps with zero stutter on Android 12–16 / HyperOS.
  */
 fun Modifier.lumaDepthLayer(
     isModalActive: Boolean,
-    blurRadius: Dp = 10.dp
+    isFullScreenPush: Boolean = false
 ): Modifier = composed {
     val luma = LocalLumaColors.current
     val density = LocalDensity.current
-    val maxBlurPx = with(density) { blurRadius.toPx().coerceAtLeast(1f) }
-    val recoilOffsetPx = with(density) { 6.dp.toPx() }
+    val pushOffsetPx = with(density) { (-26).dp.toPx() }
+    val sheetOffsetPx = with(density) { 4.dp.toPx() }
 
     val scale by animateFloatAsState(
-        targetValue = if (isModalActive) 0.958f else 1f,
+        targetValue = when {
+            isFullScreenPush -> 0.962f
+            isModalActive -> 0.972f
+            else -> 1f
+        },
         animationSpec = LumaMotionSpecs.DepthRecoil,
         label = "depth_layer_scale"
     )
+    val translationXTarget by animateFloatAsState(
+        targetValue = if (isFullScreenPush) pushOffsetPx else 0f,
+        animationSpec = LumaMotionSpecs.DepthRecoil,
+        label = "depth_layer_tx"
+    )
+    val translationYTarget by animateFloatAsState(
+        targetValue = if (isModalActive && !isFullScreenPush) sheetOffsetPx else 0f,
+        animationSpec = LumaMotionSpecs.DepthRecoil,
+        label = "depth_layer_ty"
+    )
     val corner by animateDpAsState(
-        targetValue = if (isModalActive) 24.dp else 0.dp,
+        targetValue = if (isModalActive && !isFullScreenPush) 22.dp else 0.dp,
         animationSpec = LumaMotionSpecs.DepthCorner,
         label = "depth_layer_corner"
     )
-    val blurPx by animateFloatAsState(
-        targetValue = if (isModalActive) maxBlurPx else 0f,
-        animationSpec = LumaMotionSpecs.DepthRecoil,
-        label = "depth_layer_blur"
-    )
     val scrimAlpha by animateFloatAsState(
-        targetValue = if (isModalActive) {
-            if (luma.isDark) 0.34f else 0.16f
-        } else 0f,
-        animationSpec = tween(durationMillis = 220),
+        targetValue = when {
+            isFullScreenPush -> if (luma.isDark) 0.28f else 0.14f
+            isModalActive -> if (luma.isDark) 0.24f else 0.12f
+            else -> 0f
+        },
+        animationSpec = tween(durationMillis = 180),
         label = "depth_layer_scrim"
     )
 
     this
         .graphicsLayer {
-            val safeScale = scale.coerceIn(0.85f, 1.05f)
+            val safeScale = scale.coerceIn(0.88f, 1.04f)
             val safeCorner = corner.coerceAtLeast(0.dp)
-            val progress = ((1f - safeScale) / 0.042f).coerceIn(0f, 1f)
             scaleX = safeScale
             scaleY = safeScale
-            translationY = recoilOffsetPx * progress
+            translationX = translationXTarget
+            translationY = translationYTarget
             shape = RoundedCornerShape(safeCorner)
             clip = safeCorner > 0.5.dp
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blurPx > 0.75f) {
-                renderEffect = BlurEffect(blurPx, blurPx, TileMode.Clamp)
-            } else {
-                renderEffect = null
-            }
         }
         .drawWithContent {
             drawContent()
-            val safeScrim = scrimAlpha.coerceIn(0f, 0.8f)
+            val safeScrim = scrimAlpha.coerceIn(0f, 0.7f)
             if (safeScrim > 0.005f) {
                 drawRect(color = Color.Black.copy(alpha = safeScrim))
             }

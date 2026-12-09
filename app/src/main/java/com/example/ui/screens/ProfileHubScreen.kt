@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -356,9 +357,26 @@ fun ProfileHubScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(luma.champagne.copy(alpha = 0.14f)),
+                            .size(42.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        luma.champagne.copy(alpha = if (luma.isDark) 0.28f else 0.22f),
+                                        luma.champagne.copy(alpha = if (luma.isDark) 0.14f else 0.09f)
+                                    )
+                                )
+                            )
+                            .border(
+                                width = 0.9.dp,
+                                brush = Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = if (luma.isDark) 0.24f else 0.72f),
+                                        luma.champagne.copy(alpha = 0.24f)
+                                    )
+                                ),
+                                shape = RoundedCornerShape(13.dp)
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(LumaIcons.SystemUpdate, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(20.dp))
@@ -444,9 +462,26 @@ private fun HubNavigationRow(
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(RoundedCornerShape(11.dp))
-                .background(iconTint.copy(alpha = 0.13f)),
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            iconTint.copy(alpha = if (luma.isDark) 0.26f else 0.20f),
+                            iconTint.copy(alpha = if (luma.isDark) 0.13f else 0.08f)
+                        )
+                    )
+                )
+                .border(
+                    width = 0.9.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = if (luma.isDark) 0.22f else 0.72f),
+                            iconTint.copy(alpha = 0.22f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(12.dp)
+                ),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))

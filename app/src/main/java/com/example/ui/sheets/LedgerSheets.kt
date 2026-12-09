@@ -66,6 +66,7 @@ import com.example.data.normalizeTagsCsv
 import com.example.data.normalizeTagsList
 import com.example.domain.LedgerFilterCriteria
 import com.example.domain.LedgerSortOrder
+import com.example.ui.components.LocalLumaDismiss
 import com.example.ui.components.LumaBottomSheet
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaFrostedCloseButton
@@ -128,7 +129,8 @@ fun MultiFilterBottomSheet(
                     Icon(LumaIcons.FilterList, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(20.dp))
                     Text("多维组合筛选与排序", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
                 }
-                LumaFrostedCloseButton(onClick = onDismiss)
+                val smoothDismiss = LocalLumaDismiss.current ?: onDismiss
+                LumaFrostedCloseButton(onClick = smoothDismiss)
             }
 
             // Sort order
@@ -784,7 +786,8 @@ fun CategoryOrTagDrillDownSheet(
                         )
                     }
                 }
-                LumaFrostedCloseButton(onClick = onDismiss)
+                val smoothDismiss = LocalLumaDismiss.current ?: onDismiss
+                LumaFrostedCloseButton(onClick = smoothDismiss)
             }
 
             Spacer(Modifier.height(10.dp))
@@ -941,7 +944,8 @@ fun QuickTemplateManagerSheet(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                LumaFrostedCloseButton(onClick = onDismiss)
+                val smoothDismiss = LocalLumaDismiss.current ?: onDismiss
+                LumaFrostedCloseButton(onClick = smoothDismiss)
             }
 
             if (showCreateForm) {

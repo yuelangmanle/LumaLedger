@@ -2,6 +2,14 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [4.1.2] - Build 20 (2026-12)
+
+### 120Hz Silky Transitions, Seamless Edge-to-Edge Settings Overlays, Donut Chart Haptic Fix & App-Wide Frontend Craft
+- **Zero-Lag Return & Full-Chain Exit Animations (`LumaGlassModifiers.kt` / `LumaDialogComponents.kt` / `UpdateCheckDialog.kt` / `ModelRoutePickerDialog.kt`)**: Eliminated the expensive per-frame full-screen GPU `BlurEffect` re-rasterization in `lumaDepthLayer` that caused noticeable lag when closing transaction details or modals, replacing it with locked-120Hz pure `graphicsLayer` depth recoil & push-parallax; added smooth animated exit transitions across all Level-2 full-screen pages, Level-3 dialogs, model pickers, and bottom sheets (`LocalLumaDismiss`).
+- **Seamless Full-Bleed Settings Level-2 Screens (`MainActivity.kt` + 6 Settings Sub-Screens)**: Migrated all 6 full-screen Settings sub-screens (`AiEngineHubDialog`, `RuleStudioDialog`, `AutoAccountingHubDialog`, `LedgerPreferencesDialog`, `GestureStudioDialog`, `ChangelogDialog`) from standalone `Dialog` windows to in-window edge-to-edge `LumaFullScreenPageOverlay` layers—completely removing the flat straight top-edge seam exposing Level-1 on HyperOS / Android 14–16, while upgrading `LumaModalHeader` with a sculpted circular frosted Back button.
+- **Interactive Donut Chart Haptic & Tap-to-Reset Fix (`LumaInteractiveCharts.kt`)**: Fixed stale-closure drag tracking in `LumaInteractiveDonutChart` and `LumaInteractive6MonthTrendChart` with `rememberUpdatedState`, per-slice transition gating, and a 45ms haptic cooldown so sliding within a single slice produces zero continuous buzz and crossing into a new slice delivers one crisp detent tick; tapping the center hole, outer whitespace, or the active slice now smoothly resets the chart to its balanced resting ring.
+- **Cohesive Frosted Crystal UI Polish (`ProfileHubScreen.kt` / `StatsScreen.kt` / `SavingsAssetsScreen.kt` / `AiAdvisorScreen.kt`)**: Unified category and settings icon medallions with frosted vertical crystal gradients and specular top bevels, replaced remaining stock Material buttons (`存入一笔`, `核销回款`) with tactile Liquid Glass pills, and upgraded the AI Advisor bottom composer into a floating frosted glass capsule.
+
 ## [4.1.1] - Build 19 (2026-12)
 
 ### Unmistakable Apple iOS 26 Liquid Glass Visual Overhaul (Atmospheric Studio Canvas & True-Translucent Optics)

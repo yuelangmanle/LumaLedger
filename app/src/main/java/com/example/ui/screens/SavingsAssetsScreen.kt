@@ -204,18 +204,16 @@ fun SavingsAssetsScreen(
                                     color = jarColor
                                 )
                                 Spacer(Modifier.height(8.dp))
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { depositingGoal = goal },
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = luma.fabContainer,
-                                            contentColor = luma.fabContent
-                                        )
-                                    ) {
-                                        Text("+ 存入一笔")
-                                    }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    LumaCompactGlassActionPill(
+                                        text = "存入一笔",
+                                        icon = Icons.Rounded.Add,
+                                        filled = true,
+                                        onClick = { depositingGoal = goal }
+                                    )
                                     if (goal.achieved) {
                                         Box(
                                             modifier = Modifier
