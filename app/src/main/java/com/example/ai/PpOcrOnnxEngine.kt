@@ -366,6 +366,7 @@ object PpOcrOnnxEngine {
         cachedPack = null
 
         val env = OrtEnvironment.getEnvironment()
+        runCatching { env.setTelemetry(false) }
         val opts = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(threads.coerceIn(1, 8))
             setInterOpNumThreads(1)

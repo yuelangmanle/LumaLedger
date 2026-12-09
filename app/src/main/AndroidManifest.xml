@@ -184,6 +184,14 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Remove onnxruntime-android's TelemetryInitializer ContentProvider whose missing native
+             telemetry JNI symbol leaves HttpClient half-initialized and crashes FinalizerDaemon
+             with IllegalArgumentException: Receiver not registered: null. -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
+
         <!-- Payment Notification Listener for Automatic Bookkeeping -->
         <service
             android:name=".auto.PaymentNotificationListenerService"
