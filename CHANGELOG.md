@@ -2,6 +2,14 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [4.1.0] - Build 18 (2026-12)
+
+### Liquid Glass Optical Refraction, Multi-Tier Card Depth & 120Hz Spring Gesture Physics
+- **Size-Aware Optical Refraction Engine (`LumaGlassModifiers`)**: Upgraded `lumaLiquidGlass` and `lumaFrostedGlass` with dynamically cached 135° Fresnel catchlights, subtle inner bevel dispersion, and bottom caustic light-exit rims that scale cleanly from compact pills to full-width dialogs with zero per-frame shader allocation; added genuine Android 12+ GPU `BlurEffect` depth recession behind active dialogs and bottom sheets.
+- **3D Touch-Reactive Hero Card & Multi-Tier Elevation (`GlassComponents`)**: Added zero-idle-cost touch-reactive 3D optical tilt and specular spotlight tracking (`lumaOpticalTilt`) to the Obsidian Hero Card alongside elevated floating glass hierarchy tiers.
+- **120Hz Volume-Conserving Liquid Gestures (`LumaFloatingDock`, `LumaSegmentedControl`, `LumaBottomSheet`, `LumaDynamicToast`, `MainActivity`)**: Added velocity-driven liquid squash-and-stretch physics to the 5-tab dock droplet and segmented capsule, interactive drag-to-dismiss with upward rubber-band resistance and velocity fling on Bottom Sheets and Dynamic Toasts, plus high-damping 120Hz spring snapping and subtle depth parallax on the main `HorizontalPager`.
+- **ONNX Runtime Telemetry Stability Fix**: Stripped `onnxruntime-android`'s broken auto-registered `TelemetryInitializer` provider via manifest merger and disabled ORT telemetry on startup, eliminating missing-JNI and `FinalizerDaemon` `unregisterReceiver(null)` errors.
+
 ## [4.0.0] - Build 17 (2026-12)
 
 ### Cross-Generational 4.0 Performance Engine (10x–100x Hot-Path Acceleration)

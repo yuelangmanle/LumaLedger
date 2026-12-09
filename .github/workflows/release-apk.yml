@@ -126,7 +126,7 @@ jobs:
 
       - name: Run Core & OCR Unit Tests before release
         if: steps.meta.outputs.should_release == 'true'
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.CoreLogicUnitTest" --tests "com.example.V29UpgradeTest" --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.CoreLogicUnitTest" --tests "com.example.V29UpgradeTest" --tests "com.example.V33UpgradeTest" --tests "com.example.V40UpgradeTest" --stacktrace
 
       - name: Build APK (Release if keystore configured, else installable Debug APK)
         if: steps.meta.outputs.should_release == 'true'
