@@ -733,22 +733,34 @@ class FinanceRepository(
      */
     suspend fun bookAutoRecordDirectly(
         record: PendingAutoRecordEntity,
-        ledgerIdOverride: Long? = null
+        ledgerIdOverride: Long? = null,
+        explicitTags: List<String> = emptyList()
     ): Long {
         val bankAliases = runCatching { secureStore.getPreferencesOnce().accountBankAliases }.getOrDefault(emptyMap())
         val insertedId = db.withTransaction {
             val ledgers = dao.getLedgersOnce()
             val accounts = dao.getAccountsOnce()
             val targetLedgerId = ledgerIdOverride ?: ledgers.firstOrNull { it.isDefault }?.id ?: ledgers.firstOrNull()?.id ?: 1L
-            val fundingHint = com.example.auto.FundingAccountResolver.extractFundingHint("${record.accountHint} ${record.rawText}")
-                ?: record.accountHint
-            val matchedAccount = com.example.auto.FundingAccountResolver.resolveAccount(
-                fundingHint = fundingHint,
-                platformFallback = record.sourceApp,
-                accounts = accounts,
-                bankAliases = bankAliases
-            ) ?: accounts.firstOrNull()
-            val targetAccountId = matchedAccount?.id ?: 1L
+            val trimmedHint = record.accountHint.trim()
+            val targetAccountId = when {
+                trimmedHint == "不记账户" || trimmedHint == "不记录账户" -> TransactionEntity.NO_ACCOUNT_ID
+                else -> {
+                    val exactAccount = accounts.firstOrNull { it.name.equals(trimmedHint, ignoreCase = true) }
+                    if (exactAccount != null) {
+                        exactAccount.id
+                    } else {
+                        val fundingHint = com.example.auto.FundingAccountResolver.extractFundingHint("${record.accountHint} ${record.rawText}")
+                            ?: record.accountHint
+                        val matchedAccount = com.example.auto.FundingAccountResolver.resolveAccount(
+                            fundingHint = fundingHint,
+                            platformFallback = record.sourceApp,
+                            accounts = accounts,
+                            bankAliases = bankAliases
+                        ) ?: accounts.firstOrNull()
+                        matchedAccount?.id ?: 1L
+                    }
+                }
+            }
 
             if (record.type == "REFUND") {
                 val recent = dao.getAllTransactionsOnce()
@@ -789,11 +801,15 @@ class FinanceRepository(
                 }
             }
 
-            val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
-                rawText = "${record.merchant} ${record.rawText}",
-                categoryId = record.categoryId,
-                type = record.type
-            ).joinToString(",")
+            val autoTagsCsv = if (explicitTags.isNotEmpty()) {
+                normalizeTagsCsv(explicitTags.joinToString(","))
+            } else {
+                com.example.ai.SmartTaggingEngine.inferTags(
+                    rawText = "${record.merchant} ${record.rawText}",
+                    categoryId = record.categoryId,
+                    type = record.type
+                ).joinToString(",")
+            }
             val effectiveType = if (record.type == "REFUND") "INCOME" else record.type
             val tx = normalizeTx(
                 TransactionEntity(

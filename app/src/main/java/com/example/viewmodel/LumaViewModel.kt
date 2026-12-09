@@ -265,8 +265,13 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val _quickEntryTab = MutableStateFlow(QuickEntryTab.MANUAL)
     val quickEntryTab: StateFlow<QuickEntryTab> = _quickEntryTab.asStateFlow()
 
+    private val _quickEntryInitialFlowIdx = MutableStateFlow(0)
+    val quickEntryInitialFlowIdx: StateFlow<Int> = _quickEntryInitialFlowIdx.asStateFlow()
+
     private val _editingTransaction = MutableStateFlow<TransactionEntity?>(null)
     val editingTransaction: StateFlow<TransactionEntity?> = _editingTransaction.asStateFlow()
+
+    private var editingPendingAutoRecordId: Long? = null
 
     private val _incomingSharedText = MutableStateFlow<String?>(null)
     val incomingSharedText: StateFlow<String?> = _incomingSharedText.asStateFlow()
@@ -532,15 +537,81 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _selectedDayMillis.value = null
     }
 
-    fun openQuickEntry(tab: QuickEntryTab = QuickEntryTab.MANUAL, editTx: TransactionEntity? = null) {
+    fun openQuickEntry(
+        tab: QuickEntryTab = QuickEntryTab.MANUAL,
+        editTx: TransactionEntity? = null,
+        initialFlowIdx: Int = 0
+    ) {
+        editingPendingAutoRecordId = null
+        _quickEntryInitialFlowIdx.value = initialFlowIdx.coerceIn(0, 2)
         _editingTransaction.value = editTx
         _quickEntryTab.value = tab
+        _quickEntryVisible.value = true
+    }
+
+    fun openPendingAutoRecordForEdit(record: PendingAutoRecordEntity) {
+        val state = dashboard.value
+        val accounts = state.accounts
+        val hintTrimmed = record.accountHint.trim()
+        val resolvedAccountId = when {
+            hintTrimmed == "不记账户" || hintTrimmed == "不记录账户" -> TransactionEntity.NO_ACCOUNT_ID
+            else -> accounts.firstOrNull { hintTrimmed.isNotBlank() && it.name.equals(hintTrimmed, ignoreCase = true) }?.id
+                ?: com.example.auto.FundingAccountResolver.resolveAccount(
+                    fundingHint = hintTrimmed,
+                    platformFallback = record.sourceApp,
+                    accounts = accounts,
+                    bankAliases = state.prefs.accountBankAliases
+                )?.id
+                ?: accounts.firstOrNull { it.id == state.prefs.lastUsedAccountId }?.id
+                ?: accounts.firstOrNull()?.id
+                ?: TransactionEntity.NO_ACCOUNT_ID
+        }
+        val effectiveType = when (record.type.uppercase(Locale.ROOT)) {
+            "INCOME", "REFUND" -> "INCOME"
+            "TRANSFER" -> "TRANSFER"
+            else -> "EXPENSE"
+        }
+        val resolvedCategoryId = if (effectiveType == "INCOME" && record.categoryId == "other_exp") {
+            "other_in"
+        } else {
+            record.categoryId
+        }
+        val inferredTags = com.example.ai.SmartTaggingEngine.inferTags(
+            record.merchant,
+            resolvedCategoryId,
+            effectiveType
+        )
+        val draftTx = TransactionEntity(
+            id = 0L,
+            ledgerId = state.selectedLedger?.id ?: 1L,
+            accountId = resolvedAccountId,
+            type = effectiveType,
+            amountCny = record.amount,
+            originalAmount = record.amount,
+            currencyCode = "CNY",
+            exchangeRate = 1.0,
+            categoryId = resolvedCategoryId,
+            note = record.merchant,
+            timestamp = record.createdAt,
+            entrySource = "AUTO_NOTIFY",
+            tagsCsv = normalizeTagsCsv(inferredTags.joinToString(","))
+        )
+        editingPendingAutoRecordId = record.id
+        _quickEntryInitialFlowIdx.value = when (effectiveType) {
+            "INCOME" -> 1
+            "TRANSFER" -> 2
+            else -> 0
+        }
+        _editingTransaction.value = draftTx
+        _quickEntryTab.value = QuickEntryTab.MANUAL
         _quickEntryVisible.value = true
     }
 
     fun closeQuickEntry() {
         _quickEntryVisible.value = false
         _editingTransaction.value = null
+        _quickEntryInitialFlowIdx.value = 0
+        editingPendingAutoRecordId = null
         _incomingSharedText.value = null
         _incomingSharedImageUri.value = null
         _aiState.update { it.copy(parseResult = null, parseError = null) }
@@ -667,15 +738,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             showToast("转出账户和转入账户不能相同", isWarning = true)
             return
         }
+        val isUpdatingExisting = originalIfEditing != null && originalIfEditing.id > 0L
+        val pendingRecordIdToDismiss = editingPendingAutoRecordId
         val now = System.currentTimeMillis()
-        if (originalIfEditing == null && now - lastBookSubmitMs < 650L) return
+        if (!isUpdatingExisting && now - lastBookSubmitMs < 650L) return
         lastBookSubmitMs = now
 
         viewModelScope.launch {
             if (tx.accountId > 0L) {
                 secureStore.setLastUsedAccountId(tx.accountId)
             }
-            if (originalIfEditing != null) {
+            if (isUpdatingExisting && originalIfEditing != null) {
                 financeRepo.updateTransaction(originalIfEditing, tx)
                 // Continuous self-learning: teach personal memory when user corrects type, category, or tags
                 if (tx.type != "TRANSFER" && tx.note.isNotBlank() &&
@@ -693,6 +766,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } else {
                 val (inserted, streakPair) = financeRepo.addTransaction(tx)
+                if (pendingRecordIdToDismiss != null) {
+                    financeRepo.dismissPendingAutoRecord(pendingRecordIdToDismiss)
+                    if (originalIfEditing != null && tx.type != "TRANSFER" && tx.note.isNotBlank() &&
+                        (originalIfEditing.type != tx.type || originalIfEditing.categoryId != tx.categoryId || originalIfEditing.tagsCsv != tx.tagsCsv)
+                    ) {
+                        val chosenAccountName = dashboard.value.accounts.firstOrNull { it.id == tx.accountId }?.name.orEmpty()
+                        secureStore.recordLearnedCorrection(
+                            sourceText = tx.note,
+                            correctedType = tx.type,
+                            correctedCategoryId = tx.categoryId,
+                            correctedTags = tx.parsedTags,
+                            correctedAccountHint = chosenAccountName
+                        )
+                    }
+                }
                 val (streak, _) = streakPair
                 checkBudgetAlertAfterExpense(inserted)
                 showToast(
@@ -738,7 +826,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             refundDrafts.forEach { draft ->
                 val cur = FinanceCatalog.findCurrency(draft.currencyCode)
                 val amtCny = draft.amount * cur.defaultRateToCny
+                val hintTrim = draft.accountHint.trim()
+                val explicitNoAccount = hintTrim == "不记账户" || hintTrim == "不记录账户"
+                val exactHintAccId = accounts.firstOrNull { hintTrim.isNotBlank() && it.name.equals(hintTrim, ignoreCase = true) }?.id
                 val receiveAccountId = when {
+                    explicitNoAccount -> TransactionEntity.NO_ACCOUNT_ID
+                    exactHintAccId != null -> exactHintAccId
                     accountIdOverride != null && accountIdOverride > 0L -> accountIdOverride
                     else -> com.example.auto.FundingAccountResolver.resolveAccount(
                         fundingHint = draft.accountHint,
@@ -792,7 +885,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
             val txs = standardDrafts.map { draft ->
                 val cur = FinanceCatalog.findCurrency(draft.currencyCode)
+                val hintTrim = draft.accountHint.trim()
+                val explicitNoAccount = hintTrim == "不记账户" || hintTrim == "不记录账户"
+                val exactHintAccId = accounts.firstOrNull { hintTrim.isNotBlank() && it.name.equals(hintTrim, ignoreCase = true) }?.id
                 val resolvedAccountId = when {
+                    explicitNoAccount && draft.type != "TRANSFER" -> TransactionEntity.NO_ACCOUNT_ID
+                    exactHintAccId != null -> exactHintAccId
                     accountIdOverride != null && draft.type != "TRANSFER" -> accountIdOverride
                     else -> com.example.auto.FundingAccountResolver.resolveAccount(
                         fundingHint = draft.accountHint,

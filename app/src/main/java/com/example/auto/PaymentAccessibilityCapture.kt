@@ -1451,15 +1451,24 @@ class PaymentAccessibilityService : AccessibilityService() {
             return
         }
         serviceScope.launch {
+            val prefs = runCatching { LocalSecureStore(applicationContext).getPreferencesOnce() }.getOrNull()
+            if (prefs != null) {
+                FinanceCatalog.setCustomCategories(prefs.customCategories)
+            }
             val accountNames = runCatching {
                 AppDatabase.getInstance(applicationContext).financeDao().getAccountsOnce().map { it.name }
             }.getOrDefault(emptyList())
+            val knownTags = buildList {
+                prefs?.customTags?.forEach { if (it.isNotBlank() && it !in this) add(it) }
+                com.example.viewmodel.FinanceDashboardState.DEFAULT_KNOWN_TAGS.forEach { if (it !in this) add(it) }
+            }
             overlay.showFloatingConfirmCard(
                 record = record,
                 stageLabel = stageLabel,
                 darkTheme = darkTheme,
                 extraHint = extraHint,
                 accountOptions = accountNames,
+                knownTags = knownTags,
                 canRescan = canRescan,
                 onRescanRequested = if (canRescan) {
                     { mode, callback -> handleIslandRescan(mode, callback) }
@@ -1573,7 +1582,10 @@ class PaymentAccessibilityService : AccessibilityService() {
             rawText = parsed.rawText,
             createdAt = System.currentTimeMillis()
         )
-        val txId = repo.bookAutoRecordDirectly(entity)
+        val txId = repo.bookAutoRecordDirectly(
+            record = entity,
+            explicitTags = parsed.tags
+        )
         val bookedRecord = parsed.copy(categoryId = categoryId)
         val (budgetHint, budgetRatio) = computeMonthlyBudgetAlertForIsland(db, bookedRecord.type)
 

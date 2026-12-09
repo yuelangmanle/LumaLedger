@@ -2,6 +2,13 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [4.1.3] - Build 21 (2026-12)
+
+### Super Island Visual Grid Pickers & End-to-End Interaction Friction Overhaul
+- **Super Island Visual Category & Account Grid Pickers (`CrossAppEdgeOverlayManager.kt` / `PaymentAccessibilityCapture.kt` / `FinanceRepository.kt`)**: Completely replaced tedious one-by-one `↻` tap-cycling on the auto-accounting Super Island with smooth in-island expandable visual grid pickers (`分类 ▾` 4-column color-coded grid for all built-in + custom categories; `账户 ▾` 3-column grid with `不记账户` + all user accounts), automatic keyword search bar when options exceed a dozen, automatic 18s timer pause while picking, and inline `#标签` chips inside `✎ 编辑`; fixed persistence so manual Super Island account selections (`不记账户` or exact account name) and edited tags are never overwritten by raw-text fallback heuristics.
+- **Zero Blind Cycling in Quick Entry & Batch AI Drafts (`QuickEntrySheet.kt` / `LumaViewModel.kt`)**: Replaced `2人AA ↻` cycling (previously capped at 6) with a crisp `−  N人AA  +` stepper (2–20 people) with live per-person amount preview; replaced blind 4-way Type cycling and Refund candidate cycling in batch AI draft cards with 1-tap expandable visual selectors; upgraded batch Category & Tag pickers from narrow horizontal strips to full multi-row `FlowRow` grids with category color dots; added per-draft Account Picker chips; fixed Edit-Mode category validation when switching between Expense and Income.
+- **Pending Auto-Record Editing, Transaction Detail Timestamp & Direct Transfer Flow (`LedgerScreen.kt` / `SavingsAssetsScreen.kt` / `MainActivity.kt` / `LumaViewModel.kt`)**: Added an `编辑` action and account hint display directly on `PendingAutoRecordBanner` so users can tweak amount/category/account/tags before booking (automatically clearing the pending card and teaching self-learning memory on save); added formatted `yyyy年M月d日 HH:mm` date & time inside the Transaction Detail modal; fixed `账户互转` in Assets so it opens directly on the `互转` tab with valid distinct source/target accounts pre-selected, and unified Assets account icons with frosted crystal medallions.
+
 ## [4.1.2] - Build 20 (2026-12)
 
 ### 120Hz Silky Transitions, Seamless Edge-to-Edge Settings Overlays, Donut Chart Haptic Fix & App-Wide Frontend Craft

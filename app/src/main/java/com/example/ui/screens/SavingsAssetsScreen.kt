@@ -50,6 +50,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -574,9 +575,26 @@ fun SavingsAssetsScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(accColor.copy(alpha = 0.15f)),
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(15.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(
+                                                    accColor.copy(alpha = 0.22f),
+                                                    accColor.copy(alpha = 0.08f)
+                                                )
+                                            )
+                                        )
+                                        .border(
+                                            width = 0.9.dp,
+                                            brush = Brush.verticalGradient(
+                                                listOf(
+                                                    Color.White.copy(alpha = if (luma.isDark) 0.24f else 0.72f),
+                                                    accColor.copy(alpha = 0.18f)
+                                                )
+                                            ),
+                                            shape = RoundedCornerShape(15.dp)
+                                        ),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(FinanceCatalog.accountIcon(acc.iconKey), contentDescription = null, tint = accColor)

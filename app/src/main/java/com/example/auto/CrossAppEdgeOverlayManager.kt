@@ -14,8 +14,12 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
+import android.transition.AutoTransition
+import android.transition.TransitionManager
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -26,12 +30,15 @@ import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.PathInterpolator
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import androidx.compose.ui.graphics.toArgb
 import com.example.R
 import com.example.ai.ParsedNotificationRecord
 import com.example.data.FinanceCatalog
@@ -466,10 +473,11 @@ class CrossAppEdgeOverlayManager(
 
     /**
      * Unified Luma Super Island Confirmation Capsule anchored cleanly around the camera cutout.
-     * v3.3.0 upgrades:
+     * v4.1.3 upgrades:
+     * - 1-tap expandable visual grid pickers for ALL Categories (including custom) and ALL Accounts (plus 不记账户),
+     *   with instant keyword search when lists are large — completely eliminating tedious one-by-one cycling.
+     * - Smooth island height morphing (`TransitionManager`), inline `#标签` chips, and keyboard Done commit.
      * - Quick in-capsule mode/model switcher (`离线OCR` / `云端视觉` / `换模型`) to re-recognize without dismissing.
-     * - Inline editor (`编辑`) to refine type, merchant/note, and amount right inside the floating capsule.
-     * - 1-tap category & account cycling, tactile actions, and silky swipe-up collapse.
      */
     fun showFloatingConfirmCard(
         record: ParsedNotificationRecord,
@@ -477,6 +485,7 @@ class CrossAppEdgeOverlayManager(
         darkTheme: Boolean,
         extraHint: String = "",
         accountOptions: List<String> = emptyList(),
+        knownTags: List<String> = emptyList(),
         canRescan: Boolean = false,
         onRescanRequested: ((IslandRescanMode, (ParsedNotificationRecord?, String, String?) -> Unit) -> Unit)? = null,
         onConfirm: (finalRecord: ParsedNotificationRecord, finalCategoryId: String, finalAccountHint: String) -> Unit,
@@ -489,19 +498,28 @@ class CrossAppEdgeOverlayManager(
             var currentRecord = record
             var currentStageLabel = stageLabel
             var chosenCategoryId = record.categoryId
-            var candidateCategories = (if (record.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories).take(12)
-            var catIndex = candidateCategories.indexOfFirst { it.id == chosenCategoryId }.coerceAtLeast(0)
+            var candidateCategories = if (record.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
 
             val normalizedAccounts = buildList {
                 val initial = record.accountHint.trim().ifBlank { record.sourceApp.trim() }
                 if (initial.isNotBlank()) add(initial)
                 accountOptions.map { it.trim() }.filter { it.isNotBlank() }.forEach { if (it !in this) add(it) }
+                if ("不记账户" !in this) add("不记账户")
                 listOf("微信", "支付宝", "储蓄卡", "信用卡", "现金").forEach { if (it !in this) add(it) }
             }.toMutableList()
-            var acctIndex = 0
             var chosenAccountHint = normalizedAccounts.firstOrNull().orEmpty()
+            val selectedTags = linkedSetOf<String>().apply { addAll(record.tags.filter { it.isNotBlank() }) }
+            val allTagOptions = buildList {
+                addAll(selectedTags)
+                knownTags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.forEach { if (it !in this) add(it) }
+                listOf("日常", "外卖", "咖啡", "网购", "报销", "聚餐", "交通", "会员").forEach { if (it !in this) add(it) }
+            }
+
             var isEditing = false
             var isRescanning = false
+            // "NONE", "CATEGORY", "ACCOUNT"
+            var activePickerMode = "NONE"
+            var pickerSearchQuery = ""
 
             val islandBg = Color.parseColor("#FA08090C")
             val islandBorder = Color.parseColor("#44E5C898")
@@ -531,7 +549,7 @@ class CrossAppEdgeOverlayManager(
 
             fun scheduleAutoDismiss(timeoutMs: Long = 18_000L) {
                 autoDismissIslandRunnable?.let { mainHandler.removeCallbacks(it) }
-                if (isEditing || isRescanning) {
+                if (isEditing || isRescanning || activePickerMode != "NONE") {
                     autoDismissIslandRunnable = null
                     return
                 }
@@ -543,6 +561,18 @@ class CrossAppEdgeOverlayManager(
                 }
                 autoDismissIslandRunnable = dismissTask
                 mainHandler.postDelayed(dismissTask, timeoutMs)
+            }
+
+            fun beginMorphTransition() {
+                runCatching {
+                    TransitionManager.beginDelayedTransition(
+                        card,
+                        AutoTransition().apply {
+                            duration = 190L
+                            interpolator = luxurySpring
+                        }
+                    )
+                }
             }
 
             fun hideIme(target: View) {
@@ -726,6 +756,7 @@ class CrossAppEdgeOverlayManager(
                 setTextColor(textPrimary)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 isSingleLine = true
+                imeOptions = EditorInfo.IME_ACTION_DONE
                 setPadding(dp(10), dp(7), dp(10), dp(7))
                 background = GradientDrawable().apply {
                     cornerRadius = dp(11).toFloat()
@@ -745,6 +776,7 @@ class CrossAppEdgeOverlayManager(
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 fontFeatureSettings = "tnum"
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                imeOptions = EditorInfo.IME_ACTION_DONE
                 isSingleLine = true
                 setPadding(dp(10), dp(7), dp(10), dp(7))
                 background = GradientDrawable().apply {
@@ -756,9 +788,111 @@ class CrossAppEdgeOverlayManager(
             }
             editFieldsRow.addView(merchantInput)
             editFieldsRow.addView(amountInput)
+
+            // Inline #Tag quick toggle strip inside Edit Panel
+            val tagScroll = HorizontalScrollView(context).apply {
+                isHorizontalScrollBarEnabled = false
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(8)
+                }
+            }
+            val tagRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            tagScroll.addView(tagRow)
+
             editPanel.addView(typeToggleRow)
             editPanel.addView(editFieldsRow)
+            editPanel.addView(tagScroll)
             card.addView(editPanel)
+
+            // In-Island Visual Grid Picker Panel (Category / Account — replaces slow 1-by-1 cycling!)
+            val pickerPanel = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                visibility = View.GONE
+                setPadding(dp(10), dp(9), dp(10), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(Color.parseColor("#16FFFFFF"))
+                    setStroke(dp(1), Color.parseColor("#38E5C898"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = dp(9)
+                }
+            }
+            val pickerHeaderRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(7)
+                }
+            }
+            val pickerTitleView = TextView(context).apply {
+                setTextColor(Color.parseColor("#F3DFBA"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val pickerCloseBtn = TextView(context).apply {
+                text = "收起"
+                setTextColor(textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setPadding(dp(9), dp(3), dp(9), dp(3))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(10).toFloat()
+                    setColor(Color.parseColor("#1AFFFFFF"))
+                }
+            }
+            pickerHeaderRow.addView(pickerTitleView)
+            pickerHeaderRow.addView(pickerCloseBtn)
+
+            val pickerSearchInput = EditText(context).apply {
+                visibility = View.GONE
+                hint = "输入关键字快速筛选…"
+                setHintTextColor(Color.parseColor("#737B8C"))
+                setTextColor(textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                isSingleLine = true
+                imeOptions = EditorInfo.IME_ACTION_DONE
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(11).toFloat()
+                    setColor(Color.parseColor("#CC111318"))
+                    setStroke(dp(1), Color.parseColor("#32FFFFFF"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = dp(7)
+                }
+            }
+
+            val pickerGridScroll = ScrollView(context).apply {
+                isVerticalScrollBarEnabled = true
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                )
+            }
+            val pickerGridContainer = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+            pickerGridScroll.addView(pickerGridContainer)
+            pickerPanel.addView(pickerHeaderRow)
+            pickerPanel.addView(pickerSearchInput)
+            pickerPanel.addView(pickerGridScroll)
+            card.addView(pickerPanel)
 
             // Subtle hairline divider
             val hairline = View(context).apply {
@@ -785,6 +919,7 @@ class CrossAppEdgeOverlayManager(
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
+                maxWidth = dp(108)
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(10), dp(7), dp(10), dp(7))
                 background = GradientDrawable().apply {
@@ -806,6 +941,7 @@ class CrossAppEdgeOverlayManager(
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
+                maxWidth = dp(108)
                 ellipsize = TextUtils.TruncateAt.END
                 setPadding(dp(10), dp(7), dp(10), dp(7))
                 background = GradientDrawable().apply {
@@ -862,6 +998,59 @@ class CrossAppEdgeOverlayManager(
                 }
             }
 
+            fun updatePickerChipStyles() {
+                val catOpen = activePickerMode == "CATEGORY"
+                val accOpen = activePickerMode == "ACCOUNT"
+                categoryChip.text = "${FinanceCatalog.findCategory(chosenCategoryId).name} ${if (catOpen) "▲" else "▾"}"
+                categoryChip.background = GradientDrawable().apply {
+                    cornerRadius = dp(15).toFloat()
+                    setColor(Color.parseColor(if (catOpen) "#38E5C898" else "#1CE5C898"))
+                    setStroke(dp(1), Color.parseColor(if (catOpen) "#CCE5C898" else "#38E5C898"))
+                }
+                val accLabel = chosenAccountHint.ifBlank { "账户" }
+                accountChip.text = "$accLabel ${if (accOpen) "▲" else "▾"}"
+                accountChip.background = GradientDrawable().apply {
+                    cornerRadius = dp(15).toFloat()
+                    setColor(Color.parseColor(if (accOpen) "#3460A5FA" else "#1A60A5FA"))
+                    setStroke(dp(1), Color.parseColor(if (accOpen) "#BF60A5FA" else "#3860A5FA"))
+                }
+            }
+
+            fun rebuildTagChips() {
+                tagRow.removeAllViews()
+                allTagOptions.forEach { tagName ->
+                    val active = tagName in selectedTags
+                    val chip = TextView(context).apply {
+                        text = if (active) "#$tagName ✓" else "#$tagName"
+                        setTextColor(if (active) Color.parseColor("#0A0B0E") else textSecondary)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                        typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
+                        setPadding(dp(9), dp(4), dp(9), dp(4))
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(11).toFloat()
+                            setColor(if (active) Color.parseColor("#E5C898") else Color.parseColor("#18FFFFFF"))
+                            setStroke(dp(1), Color.parseColor(if (active) "#E5C898" else "#26FFFFFF"))
+                        }
+                        layoutParams = LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.WRAP_CONTENT,
+                            LinearLayout.LayoutParams.WRAP_CONTENT
+                        ).apply {
+                            marginEnd = dp(6)
+                        }
+                        setOnClickListener {
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            if (active) selectedTags.remove(tagName) else if (selectedTags.size < 5) selectedTags.add(tagName)
+                            currentRecord = currentRecord.copy(tags = selectedTags.toList())
+                            rebuildTagChips()
+                            val badge = if (currentRecord.type == "REFUND") "退款冲抵" else currentStageLabel
+                            val tagsPart = currentRecord.tags.take(2).joinToString(" ") { "#$it" }
+                            eyebrow.text = if (tagsPart.isNotBlank()) "$badge · $tagsPart" else "${chosenAccountHint.ifBlank { currentRecord.sourceApp }} · $badge"
+                        }
+                    }
+                    tagRow.addView(chip)
+                }
+            }
+
             fun refreshCardDisplay(syncInputs: Boolean = false) {
                 val isPositive = currentRecord.type == "INCOME" || currentRecord.type == "REFUND"
                 val signStr = if (isPositive) "+" else "-"
@@ -873,13 +1062,11 @@ class CrossAppEdgeOverlayManager(
                 amountText.text = String.format(Locale.US, "%s¥%.2f", signStr, currentRecord.amount)
                 amountText.setTextColor(amountColorForType(currentRecord.type))
 
-                candidateCategories = (if (currentRecord.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories).take(12)
+                candidateCategories = if (currentRecord.type == "INCOME") FinanceCatalog.incomeCategories else FinanceCatalog.expenseCategories
                 if (candidateCategories.none { it.id == chosenCategoryId }) {
                     chosenCategoryId = candidateCategories.firstOrNull()?.id ?: chosenCategoryId
                 }
-                catIndex = candidateCategories.indexOfFirst { it.id == chosenCategoryId }.coerceAtLeast(0)
-                categoryChip.text = "${FinanceCatalog.findCategory(chosenCategoryId).name} ↻"
-                accountChip.text = "${chosenAccountHint.take(5).ifBlank { "账户" }} ↻"
+                updatePickerChipStyles()
 
                 confirmBtn.text = if (currentRecord.type == "REFUND") "冲抵" else "入账"
                 confirmBtn.background = GradientDrawable().apply {
@@ -887,6 +1074,7 @@ class CrossAppEdgeOverlayManager(
                     setColor(accentColor)
                 }
                 refreshTypeChips()
+                rebuildTagChips()
                 if (syncInputs) {
                     merchantInput.setText(currentRecord.merchant)
                     amountInput.setText(String.format(Locale.US, "%.2f", currentRecord.amount))
@@ -900,8 +1088,239 @@ class CrossAppEdgeOverlayManager(
                     merchant = if (editedMerchant.isNotBlank()) editedMerchant else currentRecord.merchant,
                     amount = if (editedAmount != null && editedAmount > 0.0 && editedAmount <= 999_999.99) editedAmount else currentRecord.amount,
                     categoryId = chosenCategoryId,
-                    accountHint = chosenAccountHint
+                    accountHint = chosenAccountHint,
+                    tags = selectedTags.toList()
                 )
+            }
+
+            fun closePickerPanel() {
+                if (activePickerMode == "NONE") return
+                beginMorphTransition()
+                activePickerMode = "NONE"
+                pickerSearchQuery = ""
+                hideIme(pickerSearchInput)
+                pickerPanel.visibility = View.GONE
+                if (!isEditing) {
+                    setWindowFocusable(false)
+                }
+                updatePickerChipStyles()
+                scheduleAutoDismiss(18_000L)
+            }
+
+            fun populatePickerGrid() {
+                pickerGridContainer.removeAllViews()
+                val q = pickerSearchQuery.trim().lowercase(Locale.ROOT)
+                if (activePickerMode == "CATEGORY") {
+                    val filtered = if (q.isBlank()) candidateCategories else candidateCategories.filter {
+                        it.name.lowercase(Locale.ROOT).contains(q)
+                    }
+                    pickerTitleView.text = "选择分类 · 共 ${filtered.size} 项（点选即刻生效）"
+                    val showSearch = candidateCategories.size > 12
+                    pickerSearchInput.visibility = if (showSearch) View.VISIBLE else View.GONE
+                    val cols = 4
+                    val rows = filtered.chunked(cols)
+                    if (rows.isEmpty()) {
+                        pickerGridContainer.addView(TextView(context).apply {
+                            text = "无匹配分类"
+                            setTextColor(textSecondary)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                            setPadding(dp(8), dp(12), dp(8), dp(12))
+                        })
+                    } else {
+                        rows.forEachIndexed { rowIdx, rowItems ->
+                            val rowLayout = LinearLayout(context).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply {
+                                    if (rowIdx > 0) topMargin = dp(6)
+                                }
+                            }
+                            for (c in 0 until cols) {
+                                val cat = rowItems.getOrNull(c)
+                                if (cat == null) {
+                                    rowLayout.addView(View(context).apply {
+                                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                                            if (c < cols - 1) marginEnd = dp(6)
+                                        }
+                                    })
+                                } else {
+                                    val selected = cat.id == chosenCategoryId
+                                    val catColorArgb = cat.color.toArgb()
+                                    val tile = LinearLayout(context).apply {
+                                        orientation = LinearLayout.HORIZONTAL
+                                        gravity = Gravity.CENTER
+                                        setPadding(dp(6), dp(8), dp(6), dp(8))
+                                        background = GradientDrawable().apply {
+                                            cornerRadius = dp(12).toFloat()
+                                            setColor(if (selected) Color.parseColor("#32E5C898") else Color.parseColor("#14FFFFFF"))
+                                            setStroke(
+                                                dp(1),
+                                                if (selected) Color.parseColor("#E5C898") else Color.parseColor("#24FFFFFF")
+                                            )
+                                        }
+                                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                            if (c < cols - 1) marginEnd = dp(6)
+                                        }
+                                        setOnClickListener { v ->
+                                            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            chosenCategoryId = cat.id
+                                            currentRecord = currentRecord.copy(categoryId = cat.id)
+                                            closePickerPanel()
+                                            refreshCardDisplay(syncInputs = false)
+                                        }
+                                    }
+                                    val dot = View(context).apply {
+                                        background = GradientDrawable().apply {
+                                            shape = GradientDrawable.OVAL
+                                            setColor(catColorArgb)
+                                        }
+                                        layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
+                                            marginEnd = dp(5)
+                                        }
+                                    }
+                                    val label = TextView(context).apply {
+                                        text = cat.name
+                                        setTextColor(if (selected) Color.parseColor("#F5DFBA") else textPrimary)
+                                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                                        typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+                                        maxLines = 1
+                                        ellipsize = TextUtils.TruncateAt.END
+                                    }
+                                    tile.addView(dot)
+                                    tile.addView(label)
+                                    rowLayout.addView(tile)
+                                }
+                            }
+                            pickerGridContainer.addView(rowLayout)
+                        }
+                    }
+                    // Cap height neatly so large category sets scroll smoothly inside the island
+                    val maxH = if (rows.size > 5) dp(200) else LinearLayout.LayoutParams.WRAP_CONTENT
+                    pickerGridScroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxH)
+                } else if (activePickerMode == "ACCOUNT") {
+                    val filtered = if (q.isBlank()) normalizedAccounts else normalizedAccounts.filter {
+                        it.lowercase(Locale.ROOT).contains(q)
+                    }
+                    pickerTitleView.text = "选择资金账户 · 共 ${filtered.size} 项（点选即刻生效）"
+                    val showSearch = normalizedAccounts.size > 9
+                    pickerSearchInput.visibility = if (showSearch) View.VISIBLE else View.GONE
+                    val cols = 3
+                    val rows = filtered.chunked(cols)
+                    if (rows.isEmpty()) {
+                        pickerGridContainer.addView(TextView(context).apply {
+                            text = "无匹配账户"
+                            setTextColor(textSecondary)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                            setPadding(dp(8), dp(12), dp(8), dp(12))
+                        })
+                    } else {
+                        rows.forEachIndexed { rowIdx, rowItems ->
+                            val rowLayout = LinearLayout(context).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply {
+                                    if (rowIdx > 0) topMargin = dp(6)
+                                }
+                            }
+                            for (c in 0 until cols) {
+                                val accName = rowItems.getOrNull(c)
+                                if (accName == null) {
+                                    rowLayout.addView(View(context).apply {
+                                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                                            if (c < cols - 1) marginEnd = dp(6)
+                                        }
+                                    })
+                                } else {
+                                    val selected = accName == chosenAccountHint
+                                    val isNone = accName == "不记账户"
+                                    val tile = TextView(context).apply {
+                                        text = if (selected) "✓ $accName" else accName
+                                        gravity = Gravity.CENTER
+                                        setTextColor(
+                                            when {
+                                                selected -> Color.parseColor("#BFDBFE")
+                                                isNone -> textSecondary
+                                                else -> textPrimary
+                                            }
+                                        )
+                                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                                        typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+                                        maxLines = 1
+                                        ellipsize = TextUtils.TruncateAt.END
+                                        setPadding(dp(8), dp(8), dp(8), dp(8))
+                                        background = GradientDrawable().apply {
+                                            cornerRadius = dp(12).toFloat()
+                                            setColor(if (selected) Color.parseColor("#2E60A5FA") else Color.parseColor("#14FFFFFF"))
+                                            setStroke(
+                                                dp(1),
+                                                if (selected) Color.parseColor("#60A5FA") else Color.parseColor("#24FFFFFF")
+                                            )
+                                        }
+                                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                            if (c < cols - 1) marginEnd = dp(6)
+                                        }
+                                        setOnClickListener { v ->
+                                            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            chosenAccountHint = accName
+                                            currentRecord = currentRecord.copy(accountHint = accName)
+                                            closePickerPanel()
+                                            refreshCardDisplay(syncInputs = false)
+                                        }
+                                    }
+                                    rowLayout.addView(tile)
+                                }
+                            }
+                            pickerGridContainer.addView(rowLayout)
+                        }
+                    }
+                    val maxH = if (rows.size > 4) dp(176) else LinearLayout.LayoutParams.WRAP_CONTENT
+                    pickerGridScroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxH)
+                }
+            }
+
+            fun openPickerPanel(mode: String) {
+                if (activePickerMode == mode) {
+                    closePickerPanel()
+                    return
+                }
+                beginMorphTransition()
+                activePickerMode = mode
+                pickerSearchQuery = ""
+                pickerSearchInput.setText("")
+                pickerPanel.visibility = View.VISIBLE
+                autoDismissIslandRunnable?.let { mainHandler.removeCallbacks(it) }
+                populatePickerGrid()
+                val needsSearchFocus = pickerSearchInput.visibility == View.VISIBLE
+                setWindowFocusable(isEditing || needsSearchFocus)
+                updatePickerChipStyles()
+            }
+
+            pickerCloseBtn.setOnClickListener { v ->
+                v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                closePickerPanel()
+            }
+
+            pickerSearchInput.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    val next = s?.toString().orEmpty()
+                    if (next != pickerSearchQuery) {
+                        pickerSearchQuery = next
+                        populatePickerGrid()
+                    }
+                }
+            })
+
+            pickerSearchInput.setOnEditorActionListener { v, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    hideIme(v)
+                    true
+                } else false
             }
 
             typeOptions.forEach { (typeKey, label) ->
@@ -988,9 +1407,10 @@ class CrossAppEdgeOverlayManager(
                                 if (nextAcct !in normalizedAccounts) {
                                     normalizedAccounts.add(0, nextAcct)
                                 }
-                                acctIndex = normalizedAccounts.indexOf(nextAcct).coerceAtLeast(0)
                                 chosenAccountHint = nextAcct
                             }
+                            selectedTags.clear()
+                            selectedTags.addAll(newRecord.tags.filter { it.isNotBlank() })
                             refreshCardDisplay(syncInputs = true)
                             statusBanner.visibility = View.VISIBLE
                             statusBanner.setTextColor(Color.parseColor("#86EFAC"))
@@ -1026,9 +1446,45 @@ class CrossAppEdgeOverlayManager(
             }
 
             lateinit var editPill: TextView
+            fun finishInlineEdit() {
+                if (!isEditing) return
+                beginMorphTransition()
+                isEditing = false
+                commitEditsToRecord()
+                hideIme(amountInput)
+                hideIme(merchantInput)
+                if (activePickerMode == "NONE") {
+                    setWindowFocusable(false)
+                }
+                editPanel.visibility = View.GONE
+                editPill.text = "✎ 编辑"
+                editPill.setTextColor(Color.parseColor("#F8F6F2"))
+                editPill.background = GradientDrawable().apply {
+                    cornerRadius = dp(13).toFloat()
+                    setColor(Color.parseColor("#22FFFFFF"))
+                    setStroke(dp(1), Color.parseColor("#3AFFFFFF"))
+                }
+                refreshCardDisplay(syncInputs = false)
+                scheduleAutoDismiss(20_000L)
+            }
+
+            merchantInput.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    finishInlineEdit()
+                    true
+                } else false
+            }
+            amountInput.setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    finishInlineEdit()
+                    true
+                } else false
+            }
+
             editPill = buildQuickToolPill("✎ 编辑", "#F8F6F2", "#22FFFFFF", "#3AFFFFFF") {
-                isEditing = !isEditing
-                if (isEditing) {
+                if (!isEditing) {
+                    beginMorphTransition()
+                    isEditing = true
                     autoDismissIslandRunnable?.let { mainHandler.removeCallbacks(it) }
                     merchantInput.setText(currentRecord.merchant)
                     amountInput.setText(String.format(Locale.US, "%.2f", currentRecord.amount))
@@ -1040,55 +1496,26 @@ class CrossAppEdgeOverlayManager(
                         setColor(Color.parseColor("#E5C898"))
                     }
                     setWindowFocusable(true)
-                    amountInput.requestFocus()
-                    amountInput.setSelection(amountInput.text?.length ?: 0)
-                    mainHandler.postDelayed({
-                        runCatching {
-                            val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                            imm?.showSoftInput(amountInput, InputMethodManager.SHOW_IMPLICIT)
-                        }
-                    }, 90L)
                 } else {
-                    commitEditsToRecord()
-                    hideIme(amountInput)
-                    setWindowFocusable(false)
-                    editPanel.visibility = View.GONE
-                    editPill.text = "✎ 编辑"
-                    editPill.setTextColor(Color.parseColor("#F8F6F2"))
-                    editPill.background = GradientDrawable().apply {
-                        cornerRadius = dp(13).toFloat()
-                        setColor(Color.parseColor("#22FFFFFF"))
-                        setStroke(dp(1), Color.parseColor("#3AFFFFFF"))
-                    }
-                    refreshCardDisplay(syncInputs = false)
-                    scheduleAutoDismiss(20_000L)
+                    finishInlineEdit()
                 }
             }
             quickToolsRow.addView(editPill)
 
             categoryChip.setOnClickListener { v ->
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                if (candidateCategories.isNotEmpty()) {
-                    catIndex = (catIndex + 1) % candidateCategories.size
-                    chosenCategoryId = candidateCategories[catIndex].id
-                    categoryChip.text = "${candidateCategories[catIndex].name} ↻"
-                }
-                scheduleAutoDismiss(18_000L)
+                openPickerPanel("CATEGORY")
             }
 
             accountChip.setOnClickListener { v ->
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                if (normalizedAccounts.isNotEmpty()) {
-                    acctIndex = (acctIndex + 1) % normalizedAccounts.size
-                    chosenAccountHint = normalizedAccounts[acctIndex]
-                    accountChip.text = "${chosenAccountHint.take(5)} ↻"
-                }
-                scheduleAutoDismiss(18_000L)
+                openPickerPanel("ACCOUNT")
             }
 
             cancelBtn.setOnClickListener { v ->
                 v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 hideIme(amountInput)
+                hideIme(pickerSearchInput)
                 animateIslandExit(card) {
                     dismissIslandInternal()
                     onDismiss()
@@ -1101,9 +1528,11 @@ class CrossAppEdgeOverlayManager(
                     commitEditsToRecord()
                     hideIme(amountInput)
                 }
+                hideIme(pickerSearchInput)
                 val finalRecord = currentRecord.copy(
                     categoryId = chosenCategoryId,
-                    accountHint = chosenAccountHint.ifBlank { currentRecord.accountHint }
+                    accountHint = chosenAccountHint.ifBlank { currentRecord.accountHint },
+                    tags = selectedTags.toList()
                 )
                 animateIslandExit(card) {
                     dismissIslandInternal()
@@ -1121,6 +1550,7 @@ class CrossAppEdgeOverlayManager(
             refreshCardDisplay(syncInputs = true)
             attachSwipeUpToDismiss(card) {
                 hideIme(amountInput)
+                hideIme(pickerSearchInput)
                 onDismiss()
             }
 

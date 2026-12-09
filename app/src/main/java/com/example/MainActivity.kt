@@ -120,6 +120,7 @@ class MainActivity : FragmentActivity() {
             val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
             val quickEntryVisible by viewModel.quickEntryVisible.collectAsStateWithLifecycle()
             val quickEntryTab by viewModel.quickEntryTab.collectAsStateWithLifecycle()
+            val quickEntryInitialFlowIdx by viewModel.quickEntryInitialFlowIdx.collectAsStateWithLifecycle()
             val editingTx by viewModel.editingTransaction.collectAsStateWithLifecycle()
             val incomingText by viewModel.incomingSharedText.collectAsStateWithLifecycle()
             val incomingImage by viewModel.incomingSharedImageUri.collectAsStateWithLifecycle()
@@ -294,6 +295,7 @@ class MainActivity : FragmentActivity() {
                                                 onSettleReimburse = viewModel::settleReimbursement,
                                                 onConfirmAutoRecord = viewModel::confirmPendingAutoRecord,
                                                 onConfirmAllAutoRecords = viewModel::confirmAllPendingAutoRecords,
+                                                onEditAutoRecord = viewModel::openPendingAutoRecordForEdit,
                                                 onDismissAutoRecord = viewModel::dismissPendingAutoRecord,
                                                 backgroundParseRunningCount = backgroundParseRunningCount,
                                                 onSimulateAutoNotify = {
@@ -355,7 +357,7 @@ class MainActivity : FragmentActivity() {
                                                 onCreateAccount = viewModel::createAccount,
                                                 onUpdateAccount = viewModel::updateAccount,
                                                 onDeleteAccount = viewModel::deleteAccount,
-                                                onOpenTransferEntry = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) }
+                                                onOpenTransferEntry = { viewModel.openQuickEntry(QuickEntryTab.MANUAL, initialFlowIdx = 2) }
                                             )
 
                                             MainTab.PROFILE -> ProfileHubScreen(
@@ -616,6 +618,7 @@ class MainActivity : FragmentActivity() {
                             state = dashboard,
                             aiState = aiState,
                             initialTab = quickEntryTab,
+                            initialManualFlowIdx = quickEntryInitialFlowIdx,
                             editingTx = editingTx,
                             incomingText = incomingText,
                             incomingImageUri = incomingImage,

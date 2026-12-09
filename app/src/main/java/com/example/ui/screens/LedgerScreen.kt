@@ -150,6 +150,7 @@ fun LedgerScreen(
     onSettleReimburse: (TransactionEntity, Long) -> Unit,
     onConfirmAutoRecord: (Long) -> Unit,
     onConfirmAllAutoRecords: () -> Unit = {},
+    onEditAutoRecord: (PendingAutoRecordEntity) -> Unit = {},
     onDismissAutoRecord: (Long) -> Unit,
     backgroundParseRunningCount: Int = 0,
     onSimulateAutoNotify: () -> Unit,
@@ -647,6 +648,7 @@ fun LedgerScreen(
                     record = pending,
                     privacyMask = state.prefs.privacyMask,
                     onConfirm = { onConfirmAutoRecord(pending.id) },
+                    onEdit = { onEditAutoRecord(pending) },
                     onDismiss = { onDismissAutoRecord(pending.id) }
                 )
             }
@@ -1206,6 +1208,14 @@ fun LedgerScreen(
                             color = luma.textSecondary
                         )
                     }
+                    val formattedFullDate = remember(tx.timestamp) {
+                        SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA).format(Date(tx.timestamp))
+                    }
+                    Text(
+                        text = "时间：$formattedFullDate",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = luma.textSecondary
+                    )
                 }
             }
 
@@ -1448,10 +1458,17 @@ private fun PendingAutoRecordBanner(
     record: PendingAutoRecordEntity,
     privacyMask: Boolean,
     onConfirm: () -> Unit,
+    onEdit: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val luma = LocalLumaColors.current
     val cat = FinanceCatalog.findCategory(record.categoryId)
+    val accountHintLabel = record.accountHint.trim().takeIf { it.isNotBlank() }
+    val sourceSubtitle = if (accountHintLabel != null && !accountHintLabel.equals(record.sourceApp, ignoreCase = true)) {
+        "自动捕获 · ${record.sourceApp} · $accountHintLabel"
+    } else {
+        "自动捕获 · ${record.sourceApp}"
+    }
     LumaGlassCard(
         cornerRadius = 22.dp,
         contentPadding = 14.dp,
@@ -1480,10 +1497,12 @@ private fun PendingAutoRecordBanner(
                 }
                 Column {
                     Text(
-                        text = "自动捕获 · ${record.sourceApp}",
+                        text = sourceSubtitle,
                         style = MaterialTheme.typography.labelMedium,
                         color = luma.sapphire,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "${record.merchant} · ${cat.name}",
@@ -1508,16 +1527,24 @@ private fun PendingAutoRecordBanner(
         ) {
             LumaFrostedButton(
                 text = "忽略",
-                horizontalPadding = 12.dp,
+                horizontalPadding = 10.dp,
                 onClick = onDismiss,
-                modifier = Modifier.weight(0.85f)
+                modifier = Modifier.weight(0.72f)
+            )
+            LumaFrostedButton(
+                text = "编辑",
+                horizontalPadding = 10.dp,
+                onClick = onEdit,
+                modifier = Modifier
+                    .weight(0.78f)
+                    .testTag("edit_auto_record_${record.id}")
             )
             LumaPrimaryButton(
                 text = "一键入账",
                 icon = Icons.Rounded.Check,
                 onClick = onConfirm,
                 modifier = Modifier
-                    .weight(1.35f)
+                    .weight(1.30f)
                     .testTag("confirm_auto_record_${record.id}")
             )
         }
