@@ -131,7 +131,8 @@ fun QuickEntrySheet(
     onPreviewLocalRules: (String) -> RuleTraceReport = { LocalRuleEngine.evaluateWithTrace(it) },
     onOpenRuleStudio: () -> Unit = {},
     onSetReceiptCloudVisionFallback: (Boolean) -> Unit = {},
-    onSetScenarioRoute: (AiScenario, String) -> Unit = { _, _ -> }
+    onSetScenarioRoute: (AiScenario, String) -> Unit = { _, _ -> },
+    wrapInDialogSheet: Boolean = true
 ) {
     val luma = LocalLumaColors.current
     var activeTabIdx by remember(initialTab) { mutableIntStateOf(QuickEntryTab.entries.indexOf(initialTab).coerceAtLeast(0)) }
@@ -231,7 +232,7 @@ fun QuickEntrySheet(
         }
     }
 
-    LumaBottomSheet(onDismiss = onDismiss) {
+    val sheetBody: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1350,6 +1351,12 @@ fun QuickEntrySheet(
 
             Spacer(Modifier.height(28.dp))
         }
+    }
+
+    if (wrapInDialogSheet) {
+        LumaBottomSheet(onDismiss = onDismiss, content = sheetBody)
+    } else {
+        Column(modifier = Modifier.fillMaxWidth(), content = sheetBody)
     }
 
     // Manual Entry Full Calendar Day Picker

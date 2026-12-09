@@ -7,4 +7,5 @@
     <string name="biometric_subtitle">请验证指纹、面容或设备密码以查看账本</string>
     <string name="qs_tile_gesture_label">光羽手势记账</string>
     <string name="widget_luma_summary_desc">显示本周期收支概览，一键极速记账、AI 速记与全局手势画板</string>
+    <string name="nfc_hce_sync_description">光羽记账双机 NFC 碰一碰快速配对同步</string>
 </resources>

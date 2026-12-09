@@ -2,6 +2,13 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [4.2.0] - Build 22 (2026-12)
+
+### Zero-Hitch Quick Entry Return & Dual-Phone Near-Field Bidirectional Sync Hub
+- **Zero-Hitch 1-Frame Return Fix on Quick Entry (`LumaDialogComponents.kt` / `QuickEntrySheet.kt` / `MainActivity.kt` / `LumaViewModel.kt`)**: Migrated `QuickEntrySheet` from a standalone Android `Dialog` window into an in-window full-height `LumaBottomSheetOverlay` with full-height exit travel (`slideOutVertically` to 100% height + `0f` alpha) and deferred post-exit state cleanup (`240ms`), completely eliminating the 1-frame visual hitch/jump when closing 「记一笔」 via Back, Close, Swipe-down, or Save; also upgraded dialog-backed `LumaBottomSheet` to measure true container height via `onSizeChanged`.
+- **Dual-Phone Near-Field Bidirectional Sync Hub (`DualPhoneSyncScreen.kt` / `DualPhoneSyncCoordinator.kt` / `NearFieldSyncTransports.kt` / `LumaNfcHceService.kt`)**: Added a full App-to-App dual-phone sync center supporting all 4 near-field transports — **NFC Tap-to-Pair** (Android 8–16 HCE Type 4 NDEF + private AID `<40ms` ReaderMode handshake + `luma://sync` deep link), **Wi-Fi LAN** (NSD `_lumasync._tcp.` auto-discovery + high-speed HMAC-SHA256 authenticated TCP), **Wi-Fi Direct** (`WifiP2pManager` routerless P2P), and **Bluetooth Classic RFCOMM** offline fallback — plus a pure-Kotlin ISO/IEC 18004 **QR Code generator** (`LumaQrCodeGenerator.kt`) and built-in **CameraX + ML Kit optical scanner** (`DualPhoneOpticalScannerDialog.kt`) with 6-digit PIN and clipboard paste pairing.
+- **2-Tier Smart Deduplication & Visual Bidirectional Diff Preview (`SyncModelsAndDiffEngine.kt` / `FinanceRepository.kt` / `LocalSecureStore.kt`)**: Before writing anything to disk, both phones exchange GZIP-compressed snapshots and compute an exact SHA-256 + ±120s fuzzy same-payment deduplication diff showing new bills, skipped duplicates, merged/new accounts, and peer expected additions; supports choosing between 「按新增流水自动调账（推荐）」 and 「仅补流水，不改已有余额」 plus optional toggles for Custom Categories/Tags and Local Custom Rules/Self-Learning Memory before atomic Room + DataStore commit.
+
 ## [4.1.3] - Build 21 (2026-12)
 
 ### Super Island Visual Grid Pickers & End-to-End Interaction Friction Overhaul

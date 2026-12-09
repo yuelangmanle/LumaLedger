@@ -69,9 +69,13 @@ import com.example.domain.DailyBudgetAllowance
 import com.example.update.AppUpdateChecker
 import com.example.update.ReleaseInfo
 import com.example.update.UpdateCheckResult
+import com.example.sync.DualPhoneSyncCoordinator
+import com.example.sync.DualPhoneSyncUiState
+import com.example.sync.SyncPairingTicket
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -247,6 +251,31 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingApilotImport = MutableStateFlow<com.example.ai.PendingApilotImport?>(null)
     val pendingApilotImport: StateFlow<com.example.ai.PendingApilotImport?> = _pendingApilotImport.asStateFlow()
+
+    val dualPhoneSyncCoordinator: DualPhoneSyncCoordinator = DualPhoneSyncCoordinator(
+        context = application.applicationContext,
+        financeRepo = financeRepo,
+        scope = viewModelScope,
+        onSyncCommitted = { summary ->
+            val msg = buildString {
+                append("双机同步完成：新增 ${summary.importedTxCount} 笔账单")
+                if (summary.skippedDuplicateCount > 0) {
+                    append(" · 智能去重 ${summary.skippedDuplicateCount} 笔")
+                }
+                if (summary.createdAccountCount > 0) {
+                    append(" · 新增 ${summary.createdAccountCount} 个账户")
+                }
+            }
+            showToast(msg)
+            LumaSummaryWidgetProvider.requestRefresh(getApplication())
+        }
+    )
+    val dualPhoneSyncState: StateFlow<DualPhoneSyncUiState> = dualPhoneSyncCoordinator.state
+
+    private val _dualPhoneSyncOpen = MutableStateFlow(false)
+    val dualPhoneSyncOpen: StateFlow<Boolean> = _dualPhoneSyncOpen.asStateFlow()
+
+    private var quickEntryCleanupJob: Job? = null
 
     private var cloudObserveJob: Job? = null
 
@@ -537,11 +566,32 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _selectedDayMillis.value = null
     }
 
+    fun openDualPhoneSync() {
+        dualPhoneSyncCoordinator.refreshLocalNetwork()
+        _dualPhoneSyncOpen.value = true
+    }
+
+    fun closeDualPhoneSync() {
+        _dualPhoneSyncOpen.value = false
+        dualPhoneSyncCoordinator.stopActiveTransports()
+    }
+
+    fun handleIncomingSyncDeepLink(uriString: String) {
+        val ticket = SyncPairingTicket.parseFromUriOrText(uriString)
+        if (ticket == null) {
+            showToast("未能识别双机配对链接，请重新碰一碰或扫码", isWarning = true)
+            return
+        }
+        _dualPhoneSyncOpen.value = true
+        dualPhoneSyncCoordinator.connectWithTicket(ticket, sourceLabel = "碰一碰 / 扫码拉起")
+    }
+
     fun openQuickEntry(
         tab: QuickEntryTab = QuickEntryTab.MANUAL,
         editTx: TransactionEntity? = null,
         initialFlowIdx: Int = 0
     ) {
+        quickEntryCleanupJob?.cancel()
         editingPendingAutoRecordId = null
         _quickEntryInitialFlowIdx.value = initialFlowIdx.coerceIn(0, 2)
         _editingTransaction.value = editTx
@@ -596,6 +646,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             entrySource = "AUTO_NOTIFY",
             tagsCsv = normalizeTagsCsv(inferredTags.joinToString(","))
         )
+        quickEntryCleanupJob?.cancel()
         editingPendingAutoRecordId = record.id
         _quickEntryInitialFlowIdx.value = when (effectiveType) {
             "INCOME" -> 1
@@ -609,12 +660,20 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeQuickEntry() {
         _quickEntryVisible.value = false
-        _editingTransaction.value = null
-        _quickEntryInitialFlowIdx.value = 0
-        editingPendingAutoRecordId = null
-        _incomingSharedText.value = null
-        _incomingSharedImageUri.value = null
-        _aiState.update { it.copy(parseResult = null, parseError = null) }
+        // Defer state teardown until after the 190ms exit slide finishes so zero recompositions
+        // occur mid-animation (eliminates the 1-frame return hitch).
+        quickEntryCleanupJob?.cancel()
+        quickEntryCleanupJob = viewModelScope.launch {
+            delay(240L)
+            if (!_quickEntryVisible.value) {
+                _editingTransaction.value = null
+                _quickEntryInitialFlowIdx.value = 0
+                editingPendingAutoRecordId = null
+                _incomingSharedText.value = null
+                _incomingSharedImageUri.value = null
+                _aiState.update { it.copy(parseResult = null, parseError = null) }
+            }
+        }
     }
 
     fun handleIncomingShareText(text: String) {
@@ -2529,6 +2588,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        dualPhoneSyncCoordinator.shutdown()
         localModelStore.shutdown()
         localEngineManager.shutdown()
     }

@@ -51,6 +51,17 @@ fun ChangelogDialog(
     val luma = LocalLumaColors.current
     val releases = listOf(
         ReleaseNoteEntry(
+            version = "v4.2.0",
+            buildLabel = "Build 22 · 双机近场碰一碰去重同步中心与记一笔零卡帧返回版",
+            date = "2026-12",
+            headline = "彻底根治「记一笔」关闭时的 1 帧卡滞与跳变；全新打造双机近场双向同步中心，集成 NFC 碰一碰、局域网自动发现、Wi-Fi 直连与蓝牙离线四大近场通道，并内置两级智能去重与同步前可视化差异预览",
+            highlights = listOf(
+                "彻底消除「记一笔」返回 1 帧卡顿：将极速记账面板由独立 Dialog 窗口重构为同窗口原生动画层（LumaBottomSheetOverlay），全高度平滑收起至 0% 透明度，并延迟至退出动画结束后再清理编辑态，告别窗口销毁撕裂与中途重组跳帧。",
+                "全套近场双机互传通道：支持 NFC 碰一碰秒连（HCE 模拟 Type 4 NDEF + 私有极速 AID 握手）、同 Wi-Fi 局域网 NSD 自动发现 + 6 位安全码校验、无路由器 Wi-Fi 直连、以及纯无网蓝牙 RFCOMM 离线互传；同时内置纯 Kotlin 标准二维码生成与相机光学识码直连。",
+                "双向增量合并与同步前可视化差异预览：支持同步账单、账户与账本，并可选同步自定义分类/标签与本地规则工坊/自学习记忆；采用 SHA-256 精确指纹 + ±120 秒同笔消费模糊防重双层去重，同步前清晰预览新增、去重跳过与账户变动，支持「按新增流水自动调账」或「仅补流水不改余额」策略后原子入库。"
+            )
+        ),
+        ReleaseNoteEntry(
             version = "v4.1.3",
             buildLabel = "Build 21 · 超级岛可视化宫格选择重构与全场景交互去繁提速版",
             date = "2026-12",

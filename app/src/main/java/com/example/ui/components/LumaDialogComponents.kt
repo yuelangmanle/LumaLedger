@@ -14,7 +14,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,6 +75,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
@@ -631,6 +634,150 @@ fun LumaGlassChip(
 }
 
 /**
+ * Zero-hitch in-window Apple iOS Liquid Glass Bottom Sheet Overlay.
+ * Runs inside the main Activity Window via [AnimatedVisibility] so enter/exit motion stays
+ * locked on the exact same 120Hz VSync as [lumaDepthLayer] with zero SurfaceFlinger Dialog
+ * window creation/teardown frames.
+ */
+@Composable
+fun LumaBottomSheetOverlay(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val luma = LocalLumaColors.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val sheetShape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+    val dismissDistancePx = with(density) { 108.dp.toPx() }
+    val dragOffsetY = remember { Animatable(0f) }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            dragOffsetY.snapTo(0f)
+        }
+    }
+
+    BackHandler(enabled = visible, onBack = onDismiss)
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(animationSpec = tween(durationMillis = 165, easing = FastOutSlowInEasing)),
+        exit = fadeOut(animationSpec = tween(durationMillis = 185, easing = FastOutSlowInEasing)),
+        modifier = Modifier.fillMaxSize()
+    ) {
+        val dragFade = (1f - (dragOffsetY.value / (dismissDistancePx * 2.8f)).coerceIn(0f, 0.85f))
+        val scrimAlpha = (if (luma.isDark) 0.54f else 0.30f) * dragFade
+
+        CompositionLocalProvider(LocalLumaDismiss provides onDismiss) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss
+                    )
+                    .padding(top = 42.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                val velocityTracker = remember { VelocityTracker() }
+                var rawPullY by remember { mutableFloatStateOf(0f) }
+
+                Column(
+                    modifier = modifier
+                        .animateEnterExit(
+                            enter = slideInVertically(
+                                initialOffsetY = { it },
+                                animationSpec = spring(dampingRatio = 0.88f, stiffness = 430f)
+                            ),
+                            exit = slideOutVertically(
+                                targetOffsetY = { it },
+                                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                            )
+                        )
+                        .fillMaxWidth()
+                        .widthIn(max = 620.dp)
+                        .graphicsLayer {
+                            translationY = dragOffsetY.value
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { /* consume taps inside sheet */ }
+                        )
+                        .lumaLiquidGlass(
+                            shape = sheetShape,
+                            elevation = 24.dp,
+                            tintAlpha = if (luma.isDark) 0.94f else 0.97f,
+                            borderWidth = 1.15.dp
+                        )
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(bottom = 12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .pointerInput(Unit) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        velocityTracker.resetTracking()
+                                        rawPullY = dragOffsetY.value
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        rawPullY += dragAmount
+                                        val visualY = if (rawPullY < 0f) {
+                                            -sqrt((-rawPullY).toDouble()).toFloat() * 3.2f
+                                        } else {
+                                            rawPullY
+                                        }
+                                        scope.launch { dragOffsetY.snapTo(visualY) }
+                                    },
+                                    onDragEnd = {
+                                        val velY = velocityTracker.calculateVelocity().y
+                                        if (dragOffsetY.value > dismissDistancePx || velY > 850f) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onDismiss()
+                                        } else {
+                                            rawPullY = 0f
+                                            scope.launch {
+                                                dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet)
+                                            }
+                                        }
+                                    },
+                                    onDragCancel = {
+                                        rawPullY = 0f
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet)
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(42.dp)
+                                .height(4.5.dp)
+                                .clip(CircleShape)
+                                .background(luma.textTertiary.copy(alpha = 0.42f))
+                        )
+                    }
+                    content()
+                }
+            }
+        }
+    }
+}
+
+/**
  * Crash-proof Apple iOS Liquid Glass Bottom Sheet built directly on Compose Dialog + BackHandler.
  * Completely eliminates the Material3 1.3.0 ModalBottomSheet PredictiveBack / dismissal crashes
  * on Android 14–15 devices while delivering true frosted optical glass polish and safe insets.
@@ -646,7 +793,7 @@ fun LumaBottomSheet(
     val haptic = LocalHapticFeedback.current
     val sheetShape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
     val dismissDistancePx = with(density) { 108.dp.toPx() }
-    val exitDistancePx = with(density) { 520.dp.toPx() }
+    val fallbackExitPx = with(density) { 640.dp.toPx() }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -703,15 +850,17 @@ fun LumaBottomSheet(
             ) {
                 val velocityTracker = remember { VelocityTracker() }
                 var rawPullY by remember { mutableFloatStateOf(0f) }
+                var measuredHeightPx by remember { mutableFloatStateOf(fallbackExitPx) }
 
                 Column(
                     modifier = modifier
                         .fillMaxWidth()
                         .widthIn(max = 620.dp)
+                        .onSizeChanged { if (it.height > 0) measuredHeightPx = it.height.toFloat() }
                         .graphicsLayer {
-                            val baseSlide = (1f - sp) * 260f
+                            val baseSlide = (1f - sp) * measuredHeightPx
                             translationY = baseSlide + dragOffsetY.value
-                            alpha = (0.30f + 0.70f * sp).coerceIn(0f, 1f)
+                            alpha = sp.coerceIn(0f, 1f)
                         }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -758,7 +907,7 @@ fun LumaBottomSheet(
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 scope.launch {
                                                     dragOffsetY.animateTo(
-                                                        targetValue = exitDistancePx,
+                                                        targetValue = measuredHeightPx,
                                                         initialVelocity = velY.coerceAtLeast(450f),
                                                         animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
                                                     )

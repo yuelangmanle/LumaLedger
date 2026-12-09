@@ -1567,4 +1567,237 @@ class FinanceRepository(
             mergedCount
         }
     }
+
+    // --- Dual-Phone Near-Field Bidirectional Sync & Deduplicated Atomic Merge ---
+
+    suspend fun buildSyncSnapshot(
+        deviceName: String,
+        scope: com.example.sync.SyncScopeOptions
+    ): com.example.sync.SyncSnapshotPayload {
+        val ledgers = dao.getLedgersOnce()
+        val accounts = dao.getAccountsOnce()
+        val txs = dao.getAllTransactionsOnce()
+        val prefs = secureStore.getPreferencesOnce()
+
+        val txDtos = com.example.sync.SyncFingerprint.toSyncTxDtos(ledgers, accounts, txs)
+        return com.example.sync.SyncSnapshotPayload(
+            protocolVersion = 1,
+            deviceName = deviceName,
+            exportedAt = System.currentTimeMillis(),
+            ledgers = ledgers.map {
+                com.example.sync.SyncLedgerDto(
+                    name = it.name,
+                    accentHex = it.accentHex,
+                    iconKey = it.iconKey,
+                    defaultCurrency = it.defaultCurrency,
+                    isDefault = it.isDefault
+                )
+            },
+            accounts = accounts.map {
+                com.example.sync.SyncAccountDto(
+                    name = it.name,
+                    type = it.type,
+                    balance = MoneyMath.roundCents(it.balance),
+                    accentHex = it.accentHex,
+                    iconKey = it.iconKey,
+                    isLiability = it.isLiability
+                )
+            },
+            transactions = txDtos,
+            includeCategoriesAndTags = scope.includeCategoriesAndTags,
+            customCategories = if (scope.includeCategoriesAndTags) prefs.customCategories else emptyList(),
+            customTags = if (scope.includeCategoriesAndTags) prefs.customTags else emptyList(),
+            includeRulesAndMemory = scope.includeRulesAndMemory,
+            customRules = if (scope.includeRulesAndMemory) prefs.customRules else emptyList(),
+            learnedRules = if (scope.includeRulesAndMemory) prefs.learnedRules else emptyList()
+        )
+    }
+
+    suspend fun applySyncMerge(
+        diff: com.example.sync.SyncDiffReport,
+        balancePolicy: com.example.sync.AccountBalanceMergePolicy
+    ): com.example.sync.SyncCommitSummary {
+        val dbSummary = db.withTransaction {
+            val existingLedgers = dao.getLedgersOnce().toMutableList()
+            val ledgerIdByKey = existingLedgers
+                .associate { com.example.sync.SyncFingerprint.normalizeKey(it.name) to it.id }
+                .toMutableMap()
+            var createdLedgers = 0
+            diff.newLedgers.forEach { l ->
+                val k = com.example.sync.SyncFingerprint.normalizeKey(l.name)
+                if (k.isNotBlank() && k !in ledgerIdByKey) {
+                    val insertedId = dao.insertLedger(
+                        LedgerEntity(
+                            name = l.name.trim(),
+                            accentHex = l.accentHex,
+                            iconKey = l.iconKey,
+                            defaultCurrency = l.defaultCurrency,
+                            isDefault = false
+                        )
+                    )
+                    ledgerIdByKey[k] = insertedId
+                    createdLedgers++
+                }
+            }
+            val fallbackLedgerId = existingLedgers.firstOrNull { it.isDefault }?.id
+                ?: ledgerIdByKey.values.firstOrNull()
+                ?: 1L
+
+            val existingAccounts = dao.getAccountsOnce().toMutableList()
+            val existingAccByKey = existingAccounts
+                .associateBy { com.example.sync.SyncDiffEngine.accountKey(it.name, it.isLiability) }
+                .toMutableMap()
+            val existingAccByNormName = existingAccounts
+                .associateBy { com.example.sync.SyncFingerprint.normalizeKey(it.name) }
+                .toMutableMap()
+            val newlyCreatedAccIds = HashSet<Long>()
+            var createdAccounts = 0
+
+            diff.newAccounts.forEach { a ->
+                val accKey = com.example.sync.SyncDiffEngine.accountKey(a.name, a.isLiability)
+                val normName = com.example.sync.SyncFingerprint.normalizeKey(a.name)
+                if (accKey !in existingAccByKey && normName !in existingAccByNormName) {
+                    val entity = AccountEntity(
+                        name = a.name.trim(),
+                        type = a.type,
+                        balance = MoneyMath.roundCents(a.balance),
+                        accentHex = a.accentHex,
+                        iconKey = a.iconKey,
+                        isLiability = a.isLiability
+                    )
+                    val insertedId = dao.insertAccount(entity)
+                    val saved = entity.copy(id = insertedId)
+                    existingAccByKey[accKey] = saved
+                    existingAccByNormName[normName] = saved
+                    newlyCreatedAccIds.add(insertedId)
+                    createdAccounts++
+                }
+            }
+
+            // Build lookup of existing tx hashes for cross-device refund target re-linking
+            val allExistingLedgers = dao.getLedgersOnce()
+            val allExistingAccounts = dao.getAccountsOnce()
+            val allExistingTxs = dao.getAllTransactionsOnce()
+            val txIdByHash = HashMap<String, Long>(allExistingTxs.size + diff.newTransactions.size)
+            val existingDtos = com.example.sync.SyncFingerprint.toSyncTxDtos(
+                allExistingLedgers,
+                allExistingAccounts,
+                allExistingTxs
+            )
+            existingDtos.forEachIndexed { idx, dto ->
+                txIdByHash[dto.syncHash] = allExistingTxs[idx].id
+            }
+
+            val pendingRefundFixups = mutableListOf<Pair<Long, String>>()
+            var importedTxCount = 0
+
+            // Insert non-refunds first so refund targets are already in txIdByHash
+            val orderedTxs = diff.newTransactions.sortedBy { if (it.type == "REFUND") 1 else 0 }
+            orderedTxs.forEach { dto ->
+                if (dto.amountCny <= 0.0) return@forEach
+                if (dto.syncHash in txIdByHash) return@forEach
+
+                val mappedLedgerId = ledgerIdByKey[com.example.sync.SyncFingerprint.normalizeKey(dto.ledgerName)]
+                    ?: fallbackLedgerId
+                val mappedAccount = if (dto.accountName.isBlank()) {
+                    null
+                } else {
+                    existingAccByNormName[com.example.sync.SyncFingerprint.normalizeKey(dto.accountName)]
+                }
+                val mappedAccountId = mappedAccount?.id ?: TransactionEntity.NO_ACCOUNT_ID
+                val mappedTarget = if (dto.type == "TRANSFER" && dto.targetAccountName.isNotBlank()) {
+                    existingAccByNormName[com.example.sync.SyncFingerprint.normalizeKey(dto.targetAccountName)]
+                        ?.takeIf { it.id != mappedAccountId }
+                } else null
+
+                val effectiveType = if (dto.type == "TRANSFER" && mappedTarget == null) "EXPENSE" else dto.type
+                val resolvedRefundTargetId = if (effectiveType == "REFUND" && dto.refundTargetHash.isNotBlank()) {
+                    txIdByHash[dto.refundTargetHash]
+                } else null
+
+                val txEntity = normalizeTx(
+                    TransactionEntity(
+                        ledgerId = mappedLedgerId,
+                        accountId = mappedAccountId,
+                        targetAccountId = mappedTarget?.id,
+                        type = effectiveType,
+                        amountCny = MoneyMath.roundCents(dto.amountCny),
+                        originalAmount = MoneyMath.roundCents(dto.originalAmount),
+                        currencyCode = dto.currencyCode,
+                        exchangeRate = dto.exchangeRate,
+                        categoryId = dto.categoryId,
+                        note = dto.note,
+                        timestamp = dto.timestamp,
+                        entrySource = dto.entrySource,
+                        reimburseStatus = dto.reimburseStatus,
+                        splitAmount = MoneyMath.roundCents(dto.splitAmount),
+                        tagsCsv = normalizeTagsCsv(dto.tagsCsv),
+                        refundTargetTxId = resolvedRefundTargetId,
+                        refundedAmountCny = MoneyMath.roundCents(dto.refundedAmountCny)
+                    )
+                )
+
+                val newId = dao.insertTransaction(txEntity)
+                txIdByHash[dto.syncHash] = newId
+                importedTxCount++
+
+                if (effectiveType == "REFUND" && resolvedRefundTargetId == null && dto.refundTargetHash.isNotBlank()) {
+                    pendingRefundFixups.add(newId to dto.refundTargetHash)
+                }
+
+                // Adjust existing (merged) account balances when incremental delta policy is active.
+                // Newly created accounts already inherited the peer's current balance as-is!
+                if (balancePolicy == com.example.sync.AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA) {
+                    if (mappedAccount != null && mappedAccount.id !in newlyCreatedAccIds) {
+                        val rawDelta = when (effectiveType) {
+                            "EXPENSE", "TRANSFER" -> -txEntity.amountCny
+                            "INCOME", "REFUND" -> txEntity.amountCny
+                            else -> 0.0
+                        }
+                        val signedDelta = if (mappedAccount.isLiability) -rawDelta else rawDelta
+                        if (signedDelta != 0.0) {
+                            dao.adjustAccountBalance(mappedAccount.id, MoneyMath.roundCents(signedDelta))
+                        }
+                    }
+                    if (effectiveType == "TRANSFER" && mappedTarget != null && mappedTarget.id !in newlyCreatedAccIds) {
+                        val signedTarget = if (mappedTarget.isLiability) -txEntity.amountCny else txEntity.amountCny
+                        dao.adjustAccountBalance(mappedTarget.id, MoneyMath.roundCents(signedTarget))
+                    }
+                }
+            }
+
+            // Second-pass refund link fixups
+            pendingRefundFixups.forEach { (newRefundId, targetHash) ->
+                val targetId = txIdByHash[targetHash]
+                if (targetId != null) {
+                    dao.getTransactionById(newRefundId)?.let { r ->
+                        dao.updateTransaction(r.copy(refundTargetTxId = targetId))
+                    }
+                }
+            }
+
+            Triple(importedTxCount, createdAccounts, createdLedgers)
+        }
+
+        // Merge optional preferences (categories, tags, custom rules, learned memory)
+        secureStore.mergeSyncedPreferences(
+            newCategories = diff.newCustomCategories,
+            newTags = diff.newCustomTags,
+            newCustomRules = diff.newCustomRules,
+            newLearnedRules = diff.newLearnedRules
+        )
+
+        return com.example.sync.SyncCommitSummary(
+            importedTxCount = dbSummary.first,
+            skippedDuplicateCount = diff.totalDuplicateTxCount,
+            createdAccountCount = dbSummary.second,
+            mergedAccountCount = diff.mergedExistingAccountCount,
+            createdLedgerCount = dbSummary.third,
+            importedCategoryCount = diff.newCustomCategories.size,
+            importedTagCount = diff.newCustomTags.size,
+            importedRuleCount = diff.newCustomRules.size,
+            importedLearnedCount = diff.newLearnedRules.size,
+            peerDeviceName = diff.peerDeviceName
+        )
+    }
 }

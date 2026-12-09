@@ -817,6 +817,64 @@ object LumaIcons {
         }
     }
 
+    // ---- v4.2.0 Dual-Phone Near-Field Sync Icons ----
+    val Wifi: ImageVector by lazy {
+        strokeIcon("Wifi") {
+            moveTo(3.5f, 9.8f); quadTo(12f, 3.2f, 20.5f, 9.8f)
+            moveTo(6.5f, 13f); quadTo(12f, 8.2f, 17.5f, 13f)
+            moveTo(9.5f, 16f); quadTo(12f, 13.6f, 14.5f, 16f)
+            circlePath(12f, 19f, 0.9f)
+        }
+    }
+    val Bluetooth: ImageVector by lazy {
+        strokeIcon("Bluetooth") {
+            moveTo(7f, 7.5f); lineTo(17f, 16.5f); lineTo(12f, 20.5f)
+            lineTo(12f, 3.5f); lineTo(17f, 7.5f); lineTo(7f, 16.5f)
+        }
+    }
+    val Nfc: ImageVector by lazy {
+        strokeIcon("Nfc") {
+            roundRectPath(4f, 4f, 20f, 20f, 3.5f)
+            moveTo(9.5f, 16f); lineTo(9.5f, 8f); lineTo(14.5f, 16f); lineTo(14.5f, 8f)
+        }
+    }
+    val QrCode: ImageVector by lazy {
+        strokeIcon("QrCode") {
+            roundRectPath(4f, 4f, 10f, 10f, 1.2f)
+            roundRectPath(14f, 4f, 20f, 10f, 1.2f)
+            roundRectPath(4f, 14f, 10f, 20f, 1.2f)
+            moveTo(14f, 14f); lineTo(16.5f, 14f); lineTo(16.5f, 16.5f)
+            moveTo(19.5f, 14f); lineTo(19.5f, 20f); lineTo(14f, 20f)
+        }
+    }
+    val QrCodeScanner: ImageVector by lazy {
+        strokeIcon("QrCodeScanner") {
+            moveTo(4f, 8f); lineTo(4f, 5.5f); quadTo(4f, 4f, 5.5f, 4f); lineTo(8f, 4f)
+            moveTo(16f, 4f); lineTo(18.5f, 4f); quadTo(20f, 4f, 20f, 5.5f); lineTo(20f, 8f)
+            moveTo(20f, 16f); lineTo(20f, 18.5f); quadTo(20f, 20f, 18.5f, 20f); lineTo(16f, 20f)
+            moveTo(8f, 20f); lineTo(5.5f, 20f); quadTo(4f, 20f, 4f, 18.5f); lineTo(4f, 16f)
+            moveTo(6.5f, 12f); lineTo(17.5f, 12f)
+        }
+    }
+    val ContentCopy: ImageVector by lazy {
+        strokeIcon("ContentCopy") {
+            roundRectPath(8.5f, 7.5f, 19.5f, 20.5f, 2f)
+            moveTo(15.5f, 7.5f); lineTo(15.5f, 5.5f); quadTo(15.5f, 4f, 14f, 4f)
+            lineTo(6f, 4f); quadTo(4.5f, 4f, 4.5f, 5.5f); lineTo(4.5f, 15.5f)
+            quadTo(4.5f, 17f, 6f, 17f); lineTo(8.5f, 17f)
+        }
+    }
+    val Sync: ImageVector by lazy {
+        strokeIcon("Sync") {
+            moveTo(6.5f, 9.5f)
+            arcTo(6.5f, 6.5f, 0f, false, true, 17.8f, 8.2f)
+            moveTo(18f, 5.2f); lineTo(18f, 8.5f); lineTo(14.7f, 8.5f)
+            moveTo(17.5f, 14.5f)
+            arcTo(6.5f, 6.5f, 0f, false, true, 6.2f, 15.8f)
+            moveTo(6f, 18.8f); lineTo(6f, 15.5f); lineTo(9.3f, 15.5f)
+        }
+    }
+
     /**
      * 36 curated icons available for built-in and custom user categories.
      */

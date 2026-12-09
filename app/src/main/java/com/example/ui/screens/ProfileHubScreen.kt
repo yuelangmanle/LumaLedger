@@ -76,6 +76,7 @@ fun ProfileHubScreen(
     onOpenRuleStudio: () -> Unit = {},
     onOpenAutoAccountingHub: () -> Unit,
     onOpenGestureStudio: () -> Unit,
+    onOpenDualPhoneSync: () -> Unit = {},
     onOpenLedgerPreferences: () -> Unit,
     onOpenChangelog: () -> Unit,
     onCheckForUpdate: () -> Unit,
@@ -272,6 +273,23 @@ fun ProfileHubScreen(
                     badgeColor = if (islandCap.canRenderSuperIsland) luma.incomeGreen else luma.champagne,
                     onClick = onOpenGestureStudio,
                     modifier = Modifier.testTag("open_gesture_studio_card")
+                )
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
+                    thickness = 0.5.dp,
+                    color = luma.hairline
+                )
+
+                HubNavigationRow(
+                    icon = LumaIcons.Sync,
+                    iconTint = luma.sapphire,
+                    title = "双机近场同步与去重互传",
+                    subtitle = "NFC碰一碰 · 局域网 · Wi-Fi直连 · 蓝牙 · 双向差异预览去重",
+                    badgeText = "碰一碰",
+                    badgeColor = luma.sapphire,
+                    onClick = onOpenDualPhoneSync,
+                    modifier = Modifier.testTag("open_dual_phone_sync_card")
                 )
 
                 HorizontalDivider(

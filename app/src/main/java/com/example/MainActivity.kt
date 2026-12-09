@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.nfc.NfcAdapter
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
@@ -68,6 +69,7 @@ import com.example.firebase.safeFirebaseAuth
 import com.example.firebase.signInWithGoogleInteractive
 import com.example.firebase.signOutGoogle
 import com.example.ui.components.LumaAmbientBackdrop
+import com.example.ui.components.LumaBottomSheetOverlay
 import com.example.ui.components.LumaDynamicToast
 import com.example.ui.components.LumaFloatingDock
 import com.example.ui.components.LumaFullScreenPageOverlay
@@ -80,6 +82,7 @@ import com.example.ui.screens.AiAdvisorScreen
 import com.example.ui.screens.AiEngineHubDialog
 import com.example.ui.screens.AutoAccountingHubDialog
 import com.example.ui.screens.ChangelogDialog
+import com.example.ui.screens.DualPhoneSyncScreen
 import com.example.ui.screens.GestureStudioDialog
 import com.example.ui.screens.LedgerPreferencesDialog
 import com.example.ui.screens.LedgerScreen
@@ -137,6 +140,8 @@ class MainActivity : FragmentActivity() {
             val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
             val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
             val pendingApilotImport by viewModel.pendingApilotImport.collectAsStateWithLifecycle()
+            val dualPhoneSyncState by viewModel.dualPhoneSyncState.collectAsStateWithLifecycle()
+            val dualPhoneSyncOpen by viewModel.dualPhoneSyncOpen.collectAsStateWithLifecycle()
 
             val scope = rememberCoroutineScope()
             var apiHubOpen by remember { mutableStateOf(false) }
@@ -232,7 +237,7 @@ class MainActivity : FragmentActivity() {
                     )
                 } else {
                     val anyFullScreenOpen = apiHubOpen || ruleStudioOpen || autoAccountingHubOpen ||
-                        ledgerPreferencesOpen || gestureStudioOpen || changelogOpen
+                        ledgerPreferencesOpen || gestureStudioOpen || changelogOpen || dualPhoneSyncOpen
                     val anyModalOpen = quickEntryVisible || updateDialogOpen ||
                         pendingApilotImport != null || anyFullScreenOpen
                     Box(
@@ -369,6 +374,7 @@ class MainActivity : FragmentActivity() {
                                                 onOpenRuleStudio = { ruleStudioOpen = true },
                                                 onOpenAutoAccountingHub = { autoAccountingHubOpen = true },
                                                 onOpenGestureStudio = { gestureStudioOpen = true },
+                                                onOpenDualPhoneSync = viewModel::openDualPhoneSync,
                                                 onOpenLedgerPreferences = { ledgerPreferencesOpen = true },
                                                 onOpenChangelog = { changelogOpen = true },
                                                 onCheckForUpdate = {
@@ -611,39 +617,54 @@ class MainActivity : FragmentActivity() {
                                 onDismiss = { changelogOpen = false }
                             )
                         }
-                    }
 
-                    if (quickEntryVisible) {
-                        QuickEntrySheet(
-                            state = dashboard,
-                            aiState = aiState,
-                            initialTab = quickEntryTab,
-                            initialManualFlowIdx = quickEntryInitialFlowIdx,
-                            editingTx = editingTx,
-                            incomingText = incomingText,
-                            incomingImageUri = incomingImage,
-                            backgroundParseRunningCount = backgroundParseRunningCount,
-                            onDismiss = viewModel::closeQuickEntry,
-                            onSaveSingle = viewModel::saveTransaction,
-                            onSaveQuickTemplate = viewModel::saveQuickTemplate,
-                            onCreateCustomCategory = viewModel::createCustomCategory,
-                            onDeleteCustomCategory = viewModel::deleteCustomCategory,
-                            onAddCustomTags = viewModel::addCustomTags,
-                            onParseNaturalText = viewModel::parseNaturalLanguage,
-                            onParseLocalTextOnly = viewModel::parseNaturalLanguageLocalOnly,
-                            onParseReceiptUris = viewModel::parseReceiptUris,
-                            onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
-                            onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
-                            onUpdateDraft = viewModel::updateParsedDraft,
-                            onSaveBatchDrafts = viewModel::saveParsedDraftsBatch,
-                            onPreviewLocalRules = viewModel::previewLocalRules,
-                            onOpenRuleStudio = {
-                                viewModel.closeQuickEntry()
-                                ruleStudioOpen = true
-                            },
-                            onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
-                            onSetScenarioRoute = viewModel::setScenarioRouting
-                        )
+                        LumaFullScreenPageOverlay(visible = dualPhoneSyncOpen) {
+                            DualPhoneSyncScreen(
+                                activity = this@MainActivity,
+                                syncState = dualPhoneSyncState,
+                                coordinator = viewModel.dualPhoneSyncCoordinator,
+                                onShowToast = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
+                                onDismiss = viewModel::closeDualPhoneSync
+                            )
+                        }
+
+                        // Zero-hitch in-window Quick Entry Sheet (no separate Android Dialog window teardown)
+                        LumaBottomSheetOverlay(
+                            visible = quickEntryVisible,
+                            onDismiss = viewModel::closeQuickEntry
+                        ) {
+                            QuickEntrySheet(
+                                state = dashboard,
+                                aiState = aiState,
+                                initialTab = quickEntryTab,
+                                initialManualFlowIdx = quickEntryInitialFlowIdx,
+                                editingTx = editingTx,
+                                incomingText = incomingText,
+                                incomingImageUri = incomingImage,
+                                backgroundParseRunningCount = backgroundParseRunningCount,
+                                onDismiss = viewModel::closeQuickEntry,
+                                onSaveSingle = viewModel::saveTransaction,
+                                onSaveQuickTemplate = viewModel::saveQuickTemplate,
+                                onCreateCustomCategory = viewModel::createCustomCategory,
+                                onDeleteCustomCategory = viewModel::deleteCustomCategory,
+                                onAddCustomTags = viewModel::addCustomTags,
+                                onParseNaturalText = viewModel::parseNaturalLanguage,
+                                onParseLocalTextOnly = viewModel::parseNaturalLanguageLocalOnly,
+                                onParseReceiptUris = viewModel::parseReceiptUris,
+                                onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
+                                onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
+                                onUpdateDraft = viewModel::updateParsedDraft,
+                                onSaveBatchDrafts = viewModel::saveParsedDraftsBatch,
+                                onPreviewLocalRules = viewModel::previewLocalRules,
+                                onOpenRuleStudio = {
+                                    viewModel.closeQuickEntry()
+                                    ruleStudioOpen = true
+                                },
+                                onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
+                                onSetScenarioRoute = viewModel::setScenarioRouting,
+                                wrapInDialogSheet = false
+                            )
+                        }
                     }
 
                     if (!apiHubOpen && pendingApilotImport != null) {
@@ -700,6 +721,17 @@ class MainActivity : FragmentActivity() {
 
         val action = intent.action.orEmpty()
         val mime = intent.type.orEmpty()
+        val dataUri = intent.data
+
+        // 0. Handle Dual-Phone Near-Field Sync deep link (NFC NDEF tap or system camera QR scan)
+        if ((action == Intent.ACTION_VIEW || action == NfcAdapter.ACTION_NDEF_DISCOVERED) &&
+            dataUri != null &&
+            dataUri.scheme.equals("luma", ignoreCase = true) &&
+            dataUri.host.equals("sync", ignoreCase = true)
+        ) {
+            viewModel.handleIncomingSyncDeepLink(dataUri.toString())
+            return
+        }
 
         // 1. Handle direct incoming Apilot V2 IMPORT_API_CONFIGS or JSON file share/open
         if (action.endsWith("IMPORT_API_CONFIGS") ||

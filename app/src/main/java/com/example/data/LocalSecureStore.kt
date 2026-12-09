@@ -1101,6 +1101,50 @@ class LocalSecureStore(private val context: Context) {
         return generator.generateKey()
     }
 
+    suspend fun mergeSyncedPreferences(
+        newCategories: List<CustomCategorySpec>,
+        newTags: List<String>,
+        newCustomRules: List<CustomLocalRule>,
+        newLearnedRules: List<LearnedCorrectionRule>
+    ) {
+        if (newCategories.isEmpty() && newTags.isEmpty() && newCustomRules.isEmpty() && newLearnedRules.isEmpty()) return
+        context.lumaDataStore.edit { prefs ->
+            if (newCategories.isNotEmpty()) {
+                val existing = CustomCategorySpec.deserializeList(prefs[Keys.CUSTOM_CATEGORIES_JSON])
+                val existingIds = existing.map { it.id }.toSet()
+                val merged = existing + newCategories.filter { it.id !in existingIds }
+                prefs[Keys.CUSTOM_CATEGORIES_JSON] = CustomCategorySpec.serializeList(merged)
+                FinanceCatalog.setCustomCategories(merged)
+            }
+            if (newTags.isNotEmpty()) {
+                val existingTags = (prefs[Keys.CUSTOM_TAGS_CSV] ?: "")
+                    .split(",").map { it.trim() }.filter { it.isNotBlank() }
+                val mergedTags = (existingTags + newTags).distinct().take(60)
+                prefs[Keys.CUSTOM_TAGS_CSV] = mergedTags.joinToString(",")
+            }
+            if (newCustomRules.isNotEmpty()) {
+                val raw = prefs[Keys.CUSTOM_RULES_JSON]
+                val existingRules = if (raw == null) LocalRuleEngine.defaultStarterCustomRules() else LocalRuleEngine.deserializeCustomRules(raw)
+                val existingIds = existingRules.map { it.id }.toSet()
+                val mergedRules = existingRules + newCustomRules.filter { it.id !in existingIds }
+                prefs[Keys.CUSTOM_RULES_JSON] = LocalRuleEngine.serializeCustomRules(mergedRules)
+            }
+            if (newLearnedRules.isNotEmpty()) {
+                val existingLearned = UserLearningEngine.deserializeRules(prefs[Keys.LEARNED_RULES_JSON])
+                val byKey = existingLearned.associateBy { it.pattern.trim().lowercase() }.toMutableMap()
+                newLearnedRules.forEach { incoming ->
+                    val k = incoming.pattern.trim().lowercase()
+                    val prev = byKey[k]
+                    if (prev == null || incoming.updatedAt > prev.updatedAt) {
+                        byKey[k] = incoming
+                    }
+                }
+                val mergedLearned = byKey.values.sortedByDescending { it.updatedAt }.take(200)
+                prefs[Keys.LEARNED_RULES_JSON] = UserLearningEngine.serializeRules(mergedLearned)
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "LocalSecureStore"
         private const val KEY_ALIAS = "luma_ledger_api_secret_key"
