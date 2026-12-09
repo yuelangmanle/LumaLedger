@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,7 +44,12 @@ import android.view.WindowManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +57,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -62,6 +71,8 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import com.example.ui.theme.LocalLumaColors
+import kotlinx.coroutines.launch
+import kotlin.math.sqrt
 
 /**
  * Forces edge-to-edge WindowInsets delivery inside Jetpack Compose Dialog windows across
@@ -112,10 +123,7 @@ fun LumaGlassDialog(
         LaunchedEffect(Unit) {
             enterProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                animationSpec = LumaMotionSpecs.ModalSpring
             )
         }
         val p = enterProgress.value.coerceIn(0f, 1.05f)
@@ -523,7 +531,11 @@ fun LumaBottomSheet(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val luma = LocalLumaColors.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val sheetShape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+    val dismissDistancePx = with(density) { 108.dp.toPx() }
+    val exitDistancePx = with(density) { 520.dp.toPx() }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -535,19 +547,36 @@ fun LumaBottomSheet(
         )
     ) {
         LumaEdgeToEdgeDialogWindowEffect()
-        androidx.activity.compose.BackHandler(onBack = onDismiss)
+        val scope = rememberCoroutineScope()
         val sheetProgress = remember { Animatable(0f) }
+        val dragOffsetY = remember { Animatable(0f) }
+        var isDismissing by remember { mutableStateOf(false) }
+
+        fun animateDismiss() {
+            if (isDismissing) return
+            isDismissing = true
+            scope.launch {
+                sheetProgress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = 0.92f, stiffness = 560f)
+                )
+                onDismiss()
+            }
+        }
+
+        androidx.activity.compose.BackHandler(onBack = { animateDismiss() })
+
         LaunchedEffect(Unit) {
             sheetProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = 0.82f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                animationSpec = LumaMotionSpecs.SheetSpring
             )
         }
+
         val sp = sheetProgress.value.coerceIn(0f, 1.04f)
-        val sheetScrimAlpha = (if (luma.isDark) 0.56f else 0.34f) * sp.coerceIn(0f, 1f)
+        val dragFade = (1f - (dragOffsetY.value / (dismissDistancePx * 2.6f)).coerceIn(0f, 0.85f))
+        val sheetScrimAlpha = (if (luma.isDark) 0.56f else 0.34f) * sp.coerceIn(0f, 1f) * dragFade
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -555,17 +584,21 @@ fun LumaBottomSheet(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = { animateDismiss() }
                 )
                 .padding(top = 42.dp),
             contentAlignment = Alignment.BottomCenter
         ) {
+            val velocityTracker = remember { VelocityTracker() }
+            var rawPullY by remember { mutableFloatStateOf(0f) }
+
             Column(
                 modifier = modifier
                     .fillMaxWidth()
                     .widthIn(max = 620.dp)
                     .graphicsLayer {
-                        translationY = (1f - sp) * 180f
+                        val baseSlide = (1f - sp) * 210f
+                        translationY = baseSlide + dragOffsetY.value
                         alpha = (0.35f + 0.65f * sp).coerceIn(0f, 1f)
                     }
                     .clickable(
@@ -575,30 +608,83 @@ fun LumaBottomSheet(
                     )
                     .lumaLiquidGlass(
                         shape = sheetShape,
-                        elevation = 24.dp,
-                        tintAlpha = if (luma.isDark) 0.95f else 0.98f,
-                        borderWidth = 0.9.dp
+                        elevation = 26.dp,
+                        tintAlpha = if (luma.isDark) 0.94f else 0.97f,
+                        borderWidth = 0.95.dp
                     )
                     .animateContentSize(
                         animationSpec = spring(
-                            dampingRatio = 0.86f,
-                            stiffness = Spring.StiffnessMediumLow
+                            dampingRatio = 0.84f,
+                            stiffness = 380f
                         )
                     )
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(top = 10.dp, bottom = 12.dp)
+                    .padding(bottom = 12.dp)
             ) {
-                // iOS Grab Handle
+                // Interactive 120Hz Grab Handle Zone (generous touch target with rubber-band resistance & velocity fling)
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .width(40.dp)
-                        .height(4.5.dp)
-                        .clip(CircleShape)
-                        .background(luma.textTertiary.copy(alpha = 0.38f))
-                )
-                Spacer(Modifier.height(10.dp))
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .pointerInput(Unit) {
+                            detectVerticalDragGestures(
+                                onDragStart = {
+                                    velocityTracker.resetTracking()
+                                    rawPullY = dragOffsetY.value
+                                },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    rawPullY += dragAmount
+                                    val visualY = if (rawPullY < 0f) {
+                                        // Smooth iOS rubber-band resistance when pulling upward
+                                        -sqrt((-rawPullY).toDouble()).toFloat() * 3.2f
+                                    } else {
+                                        rawPullY
+                                    }
+                                    scope.launch { dragOffsetY.snapTo(visualY) }
+                                },
+                                onDragEnd = {
+                                    val velY = velocityTracker.calculateVelocity().y
+                                    if (dragOffsetY.value > dismissDistancePx || velY > 850f) {
+                                        if (!isDismissing) {
+                                            isDismissing = true
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            scope.launch {
+                                                dragOffsetY.animateTo(
+                                                    targetValue = exitDistancePx,
+                                                    initialVelocity = velY.coerceAtLeast(400f),
+                                                    animationSpec = spring(dampingRatio = 0.95f, stiffness = 460f)
+                                                )
+                                                onDismiss()
+                                            }
+                                        }
+                                    } else {
+                                        rawPullY = 0f
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet)
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    rawPullY = 0f
+                                    scope.launch {
+                                        dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet)
+                                    }
+                                }
+                            )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(4.5.dp)
+                            .clip(CircleShape)
+                            .background(luma.textTertiary.copy(alpha = 0.42f))
+                    )
+                }
                 content()
             }
         }

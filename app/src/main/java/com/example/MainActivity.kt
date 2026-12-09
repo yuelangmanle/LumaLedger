@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -71,6 +72,7 @@ import com.example.ui.components.LumaDynamicToast
 import com.example.ui.components.LumaFloatingDock
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
+import com.example.ui.components.LumaMotionSpecs
 import com.example.ui.components.LumaQuickAddOrb
 import com.example.ui.components.lumaDepthLayer
 import com.example.ui.screens.AiAdvisorScreen
@@ -245,6 +247,10 @@ class MainActivity : FragmentActivity() {
                                     state = pagerState,
                                     beyondViewportPageCount = 2,
                                     userScrollEnabled = !ledgerBatchMode,
+                                    flingBehavior = PagerDefaults.flingBehavior(
+                                        state = pagerState,
+                                        snapAnimationSpec = LumaMotionSpecs.PagerSnap
+                                    ),
                                     modifier = Modifier.fillMaxSize()
                                 ) { pageIdx ->
                                     val tab = MainTab.entries[pageIdx]
@@ -252,13 +258,13 @@ class MainActivity : FragmentActivity() {
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .graphicsLayer {
-                                                val pageOffset = abs(
-                                                    (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
-                                                ).coerceIn(0f, 1f)
-                                                val scale = 1f - 0.028f * pageOffset
+                                                val signedOffset = (pagerState.currentPage - pageIdx) + pagerState.currentPageOffsetFraction
+                                                val pageOffset = abs(signedOffset).coerceIn(0f, 1f)
+                                                val scale = 1f - 0.032f * pageOffset
                                                 scaleX = scale
                                                 scaleY = scale
-                                                alpha = 1f - 0.14f * pageOffset
+                                                alpha = 1f - 0.16f * pageOffset
+                                                translationX = signedOffset * size.width * 0.04f
                                             }
                                     ) {
                                         when (tab) {

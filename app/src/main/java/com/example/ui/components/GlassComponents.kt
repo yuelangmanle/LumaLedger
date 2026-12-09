@@ -23,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,12 +89,16 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.MainTab
 import com.example.viewmodel.ToastBanner
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 fun formatMoney(
     amount: Double,
@@ -332,12 +337,12 @@ fun LumaGlassCard(
     Column(
         modifier = modifier
             .then(
-                if (onClick != null) Modifier.lumaTactilePress(interactionSource, pressedScale = 0.985f)
+                if (onClick != null) Modifier.lumaTactilePress(interactionSource, pressedScale = 0.982f)
                 else Modifier
             )
             .lumaFrostedGlass(
                 shape = shape,
-                elevation = if (elevated) 10.dp else 4.dp,
+                elevation = if (elevated) 14.dp else 6.dp,
                 elevated = elevated
             )
             .then(
@@ -357,7 +362,9 @@ fun LumaGlassCard(
 }
 
 /**
- * Matte Obsidian Architectural Hero Card (Private-Bank Black Card Aesthetic).
+ * Matte Obsidian Architectural Hero Card (Private-Bank Black Card Aesthetic)
+ * with zero-idle-cost touch-reactive 3D optical tilt, champagne titanium bevel,
+ * and Fresnel top catchlight.
  */
 @Composable
 fun LumaAuroraHeroCard(
@@ -379,51 +386,86 @@ fun LumaAuroraHeroCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .lumaOpticalTilt(maxTiltDeg = 2.0f)
             .shadow(
-                elevation = if (luma.isDark) 8.dp else 14.dp,
+                elevation = if (luma.isDark) 12.dp else 18.dp,
                 shape = shape,
-                ambientColor = Color(0x2B000000),
-                spotColor = Color(0x2B000000)
+                ambientColor = Color(0x38000000),
+                spotColor = Color(0x32000000)
             )
             .clip(shape)
             .background(surfaceBrush)
             .drawWithCache {
+                val w = size.width.coerceAtLeast(1f)
+                val h = size.height.coerceAtLeast(1f)
                 val sheenBrush = Brush.linearGradient(
                     colors = listOf(
                         Color.Transparent,
-                        Color.White.copy(alpha = 0.068f),
+                        Color.White.copy(alpha = 0.085f),
                         Color.Transparent
                     ),
-                    start = Offset(0f, size.height * 0.16f),
-                    end = Offset(size.width, size.height * 0.84f)
+                    start = Offset(0f, h * 0.14f),
+                    end = Offset(w, h * 0.86f)
                 )
-                val glowCenter = Offset(size.width * 0.90f, size.height * 0.10f)
-                val glowRadius = (size.width * 0.58f).coerceAtLeast(1f)
+                val glowCenter = Offset(w * 0.88f, h * 0.12f)
+                val glowRadius = (w * 0.62f).coerceAtLeast(1f)
                 val glowBrush = Brush.radialGradient(
-                    colors = listOf(accentPrimary.copy(alpha = 0.24f), Color.Transparent),
+                    colors = listOf(accentPrimary.copy(alpha = 0.28f), Color.Transparent),
                     center = glowCenter,
                     radius = glowRadius
+                )
+                val topTitaniumRidge = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        Color(0x99EAD4AB),
+                        Color.White.copy(alpha = 0.42f),
+                        Color.Transparent
+                    ),
+                    startX = w * 0.06f,
+                    endX = w * 0.94f
+                )
+                val bottomWarmBounce = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        accentPrimary.copy(alpha = 0.24f),
+                        Color.Transparent
+                    ),
+                    startX = w * 0.18f,
+                    endX = w * 0.82f
                 )
                 onDrawBehind {
                     drawLine(
                         brush = sheenBrush,
-                        start = Offset(-size.width * 0.12f, size.height * 0.14f),
-                        end = Offset(size.width * 1.12f, size.height * 0.80f),
-                        strokeWidth = size.height * 0.42f
+                        start = Offset(-w * 0.12f, h * 0.14f),
+                        end = Offset(w * 1.12f, h * 0.80f),
+                        strokeWidth = h * 0.42f
                     )
                     drawCircle(
                         brush = glowBrush,
                         radius = glowRadius,
                         center = glowCenter
                     )
+                    drawLine(
+                        brush = topTitaniumRidge,
+                        start = Offset(w * 0.08f, 1.4f),
+                        end = Offset(w * 0.92f, 1.4f),
+                        strokeWidth = 1.8f
+                    )
+                    drawLine(
+                        brush = bottomWarmBounce,
+                        start = Offset(w * 0.20f, h - 1.5f),
+                        end = Offset(w * 0.80f, h - 1.5f),
+                        strokeWidth = 1.6f
+                    )
                 }
             }
             .border(
-                width = 0.85.dp,
+                width = 0.9.dp,
                 brush = Brush.verticalGradient(
                     listOf(
-                        Color(0x52D4B98C),
-                        Color.White.copy(alpha = 0.06f)
+                        Color(0x68DFC597),
+                        Color.White.copy(alpha = 0.08f),
+                        accentPrimary.copy(alpha = 0.20f)
                     )
                 ),
                 shape = shape
@@ -483,28 +525,30 @@ fun LumaSegmentedControl(
 
     var isDragging by remember { mutableStateOf(false) }
     var dragPos by remember(selectedIndex, count) { mutableFloatStateOf(selectedIndex.toFloat()) }
+    var dragVelStretch by remember { mutableFloatStateOf(0f) }
     var lastHapticIdx by remember(selectedIndex) { mutableIntStateOf(selectedIndex) }
 
     val targetPos = if (isDragging) dragPos else selectedIndex.toFloat()
     val animatedPos by animateFloatAsState(
         targetValue = targetPos.coerceIn(0f, (count - 1).toFloat()),
-        animationSpec = if (isDragging) {
-            spring(dampingRatio = 0.92f, stiffness = Spring.StiffnessHigh)
-        } else {
-            spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
-        },
+        animationSpec = if (isDragging) LumaMotionSpecs.LiquidTrack else LumaMotionSpecs.LiquidDroplet,
         label = "seg_liquid_pos"
     )
-    val lensStretch by animateFloatAsState(
-        targetValue = if (isDragging) 1.07f else 1f,
-        animationSpec = spring(dampingRatio = 0.70f, stiffness = Spring.StiffnessMedium),
-        label = "seg_stretch"
+    val lensStretchX by animateFloatAsState(
+        targetValue = if (isDragging) (1.045f + dragVelStretch.coerceIn(0f, 0.085f)) else 1f,
+        animationSpec = LumaMotionSpecs.LiquidDroplet,
+        label = "seg_stretch_x"
+    )
+    val lensStretchY by animateFloatAsState(
+        targetValue = if (isDragging) (1f / sqrt((1.045f + dragVelStretch.coerceIn(0f, 0.085f)).toDouble()).toFloat()) else 1f,
+        animationSpec = LumaMotionSpecs.LiquidDroplet,
+        label = "seg_stretch_y"
     )
 
     val trackColor = if (luma.isDark) {
-        Color.White.copy(alpha = 0.09f)
+        Color.White.copy(alpha = 0.095f)
     } else {
-        Color(0xFFE7E3DA).copy(alpha = 0.88f)
+        Color(0xFFE6E1D7).copy(alpha = 0.90f)
     }
     val thumbShape = RoundedCornerShape(13.dp)
 
@@ -520,7 +564,7 @@ fun LumaSegmentedControl(
         val segmentWidthPx = with(density) { (maxWidth / count).toPx().coerceAtLeast(1f) }
         val segmentWidth = maxWidth / count
 
-        // Drag-to-slide across the track
+        // Drag-to-slide across the track with 120Hz velocity-driven liquid surface tension
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -530,11 +574,13 @@ fun LumaSegmentedControl(
                             isDragging = true
                             val idxPos = (offset.x / segmentWidthPx - 0.5f).coerceIn(0f, (count - 1).toFloat())
                             dragPos = idxPos
+                            dragVelStretch = 0.02f
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
                             val nextPos = (dragPos + dragAmount / segmentWidthPx).coerceIn(0f, (count - 1).toFloat())
                             dragPos = nextPos
+                            dragVelStretch = (abs(dragAmount) / 28f).coerceIn(0f, 0.085f)
                             val nearest = nextPos.roundToInt().coerceIn(0, count - 1)
                             if (nearest != lastHapticIdx) {
                                 lastHapticIdx = nearest
@@ -544,34 +590,52 @@ fun LumaSegmentedControl(
                         },
                         onDragEnd = {
                             isDragging = false
+                            dragVelStretch = 0f
                             val finalIdx = dragPos.roundToInt().coerceIn(0, count - 1)
                             if (finalIdx != selectedIndex) onSelect(finalIdx)
                         },
-                        onDragCancel = { isDragging = false }
+                        onDragCancel = {
+                            isDragging = false
+                            dragVelStretch = 0f
+                        }
                     )
                 }
         ) {
-            // High-contrast sculpted Obsidian / Ivory active pill (unmistakable in both Light & Dark mode!)
+            // High-contrast sculpted Obsidian / Ivory active pill with optical Fresnel top edge
             Box(
                 modifier = Modifier
-                    .offset { IntOffset((animatedPos * segmentWidthPx).roundToInt(), 0) }
                     .width(segmentWidth)
                     .fillMaxHeight()
                     .graphicsLayer {
-                        scaleX = lensStretch
-                        scaleY = if (isDragging) 1.03f else 1f
+                        translationX = animatedPos * segmentWidthPx
+                        scaleX = lensStretchX
+                        scaleY = lensStretchY
                     }
                     .shadow(
-                        elevation = 4.dp,
+                        elevation = if (isDragging) 8.dp else 5.dp,
                         shape = thumbShape,
-                        ambientColor = Color.Black.copy(alpha = 0.22f),
+                        ambientColor = Color.Black.copy(alpha = 0.24f),
                         spotColor = Color.Black.copy(alpha = 0.22f)
                     )
                     .clip(thumbShape)
                     .background(luma.fabContainer)
+                    .drawBehind {
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                listOf(
+                                    Color.Transparent,
+                                    Color.White.copy(alpha = if (luma.isDark) 0.55f else 0.30f),
+                                    Color.Transparent
+                                )
+                            ),
+                            start = Offset(size.width * 0.14f, 1.2f),
+                            end = Offset(size.width * 0.86f, 1.2f),
+                            strokeWidth = 1.6f
+                        )
+                    }
                     .border(
                         width = 0.75.dp,
-                        color = if (luma.isDark) Color.White.copy(alpha = 0.25f) else luma.champagne.copy(alpha = 0.42f),
+                        color = if (luma.isDark) Color.White.copy(alpha = 0.30f) else luma.champagne.copy(alpha = 0.45f),
                         shape = thumbShape
                     )
             )
@@ -603,7 +667,7 @@ fun LumaSegmentedControl(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.graphicsLayer {
-                                val s = 0.98f + 0.04f * proximity
+                                val s = 0.97f + 0.05f * proximity
                                 scaleX = s
                                 scaleY = s
                             }
@@ -723,6 +787,7 @@ fun LumaFloatingDock(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPos by remember { mutableFloatStateOf(dockPosition) }
     var scrubVelocityStretch by remember { mutableFloatStateOf(0f) }
+    var scrubDirection by remember { mutableFloatStateOf(0f) }
     var lastHapticTabIdx by remember { mutableIntStateOf(tabs.indexOf(selectedTab).coerceAtLeast(0)) }
 
     LaunchedEffect(dockPosition, isScrubbing) {
@@ -734,21 +799,27 @@ fun LumaFloatingDock(
 
     val effectivePos = (if (isScrubbing) scrubPos else dockPosition).coerceIn(0f, maxIdx.toFloat())
 
-    // Smooth spring expansion when finger presses & glides (matches Apple iOS 26 magnifying droplet)
+    // 120Hz volume-conserving Apple iOS 26 liquid droplet spring physics
     val lensExpandProgress by animateFloatAsState(
         targetValue = if (isScrubbing) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = Spring.StiffnessMedium),
+        animationSpec = LumaMotionSpecs.LiquidDroplet,
         label = "liquid_lens_expand"
     )
     val animatedStretchX by animateFloatAsState(
-        targetValue = if (isScrubbing) (1.22f + scrubVelocityStretch.coerceIn(0f, 0.14f)) else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (isScrubbing) (1.20f + scrubVelocityStretch.coerceIn(0f, 0.18f)) else 1f,
+        animationSpec = LumaMotionSpecs.LiquidDroplet,
         label = "liquid_lens_stretch_x"
     )
+    // Conserve droplet volume: as velocity stretches X wider, Y subtly compresses from 1.32 -> 1.24
     val animatedStretchY by animateFloatAsState(
-        targetValue = if (isScrubbing) 1.32f else 1f,
-        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+        targetValue = if (isScrubbing) (1.33f - scrubVelocityStretch.coerceIn(0f, 0.14f) * 0.45f) else 1f,
+        animationSpec = LumaMotionSpecs.LiquidDroplet,
         label = "liquid_lens_stretch_y"
+    )
+    val animatedTiltBias by animateFloatAsState(
+        targetValue = if (isScrubbing) scrubDirection.coerceIn(-1f, 1f) else 0f,
+        animationSpec = LumaMotionSpecs.LiquidDroplet,
+        label = "liquid_lens_tilt"
     )
 
     val activeAccent = if (luma.isDark) Color(0xFFE4C58D) else Color(0xFF0E9F6E)
@@ -766,7 +837,7 @@ fun LumaFloatingDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 560.dp)
-                .height(82.dp),
+                .height(84.dp),
             contentAlignment = Alignment.Center
         ) {
             val trackHorizontalPad = 5.dp
@@ -774,34 +845,70 @@ fun LumaFloatingDock(
             val itemWidth = innerWidth / tabs.size
             val itemWidthPx = with(density) { itemWidth.toPx().coerceAtLeast(1f) }
 
-            // 1. Base Frosted Translucent Capsule Dock Track (64dp tall)
+            // 1. Base Frosted Translucent Capsule Dock Track (64dp tall) with optical Fresnel top & bottom rims
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(64.dp)
                     .shadow(
-                        elevation = if (luma.isDark) 12.dp else 18.dp,
+                        elevation = if (luma.isDark) 16.dp else 22.dp,
                         shape = dockShape,
-                        ambientColor = Color(0x28000000),
-                        spotColor = Color(0x22000000)
+                        ambientColor = Color(0x32000000),
+                        spotColor = Color(0x28000000)
                     )
                     .clip(dockShape)
                     .background(
                         brush = Brush.verticalGradient(
                             colors = if (luma.isDark) {
-                                listOf(Color(0xE823252C), Color(0xE017181E))
+                                listOf(Color(0xEB262831), Color(0xE417181E))
                             } else {
-                                listOf(Color(0xF5FFFFFF), Color(0xEBF7F8FA))
+                                listOf(Color(0xFAFFFFFF), Color(0xEEF5F4F0))
                             }
                         )
                     )
+                    .drawWithCache {
+                        val w = size.width.coerceAtLeast(1f)
+                        val h = size.height.coerceAtLeast(1f)
+                        val topFresnel = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.White.copy(alpha = if (luma.isDark) 0.36f else 0.98f),
+                                Color.Transparent
+                            ),
+                            startX = w * 0.08f,
+                            endX = w * 0.92f
+                        )
+                        val bottomCaustic = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                if (luma.isDark) luma.champagne.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.72f),
+                                Color.Transparent
+                            ),
+                            startX = w * 0.16f,
+                            endX = w * 0.84f
+                        )
+                        onDrawBehind {
+                            drawLine(
+                                brush = topFresnel,
+                                start = Offset(w * 0.08f, 1.5f),
+                                end = Offset(w * 0.92f, 1.5f),
+                                strokeWidth = 1.8f
+                            )
+                            drawLine(
+                                brush = bottomCaustic,
+                                start = Offset(w * 0.16f, h - 1.5f),
+                                end = Offset(w * 0.84f, h - 1.5f),
+                                strokeWidth = 1.5f
+                            )
+                        }
+                    }
                     .border(
-                        width = 0.9.dp,
+                        width = 0.95.dp,
                         brush = Brush.verticalGradient(
                             colors = if (luma.isDark) {
-                                listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.06f))
+                                listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f), luma.champagne.copy(alpha = 0.16f))
                             } else {
-                                listOf(Color.White.copy(alpha = 0.98f), Color(0x18000000))
+                                listOf(Color.White.copy(alpha = 0.99f), Color(0x14000000), Color(0x22000000))
                             }
                         ),
                         shape = dockShape
@@ -812,7 +919,7 @@ fun LumaFloatingDock(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(82.dp)
+                    .height(84.dp)
                     .padding(horizontal = trackHorizontalPad)
                     .pointerInput(tabs.size) {
                         detectHorizontalDragGestures(
@@ -821,7 +928,8 @@ fun LumaFloatingDock(
                                 onDragStateChanged(true)
                                 val touchedIdx = (startOffset.x / itemWidthPx - 0.5f).coerceIn(0f, maxIdx.toFloat())
                                 scrubPos = touchedIdx
-                                scrubVelocityStretch = 0.05f
+                                scrubVelocityStretch = 0.04f
+                                scrubDirection = 0f
                                 val crossedIdx = touchedIdx.roundToInt().coerceIn(0, maxIdx)
                                 if (crossedIdx != lastHapticTabIdx) {
                                     lastHapticTabIdx = crossedIdx
@@ -833,7 +941,8 @@ fun LumaFloatingDock(
                                 change.consume()
                                 val next = (scrubPos + dragAmount / itemWidthPx).coerceIn(0f, maxIdx.toFloat())
                                 scrubPos = next
-                                scrubVelocityStretch = (abs(dragAmount) / 26f).coerceIn(0f, 0.14f)
+                                scrubVelocityStretch = (abs(dragAmount) / 22f).coerceIn(0f, 0.18f)
+                                scrubDirection = (dragAmount / 18f).coerceIn(-1f, 1f)
 
                                 val crossedIdx = next.roundToInt().coerceIn(0, maxIdx)
                                 if (crossedIdx != lastHapticTabIdx) {
@@ -846,6 +955,7 @@ fun LumaFloatingDock(
                                 val targetTabIdx = scrubPos.roundToInt().coerceIn(0, maxIdx)
                                 isScrubbing = false
                                 scrubVelocityStretch = 0f
+                                scrubDirection = 0f
                                 onDragStateChanged(false)
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 onSelectTab(tabs[targetTabIdx])
@@ -854,14 +964,16 @@ fun LumaFloatingDock(
                                 val targetTabIdx = scrubPos.roundToInt().coerceIn(0, maxIdx)
                                 isScrubbing = false
                                 scrubVelocityStretch = 0f
+                                scrubDirection = 0f
                                 onDragStateChanged(false)
                                 onSelectTab(tabs[targetTabIdx])
                             }
                         )
                     }
             ) {
-                // 2a. Rest-State Recessed Pill Highlight (fades out cleanly as magnifying lens rises)
+                // 2a. Rest-State Recessed Liquid Pill Highlight with Fresnel specular rim
                 if (lensExpandProgress < 0.96f) {
+                    val restPillShape = RoundedCornerShape(28.dp)
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -871,15 +983,25 @@ fun LumaFloatingDock(
                                 translationX = effectivePos * itemWidthPx
                                 alpha = (1f - lensExpandProgress).coerceIn(0f, 1f)
                             }
-                            .clip(RoundedCornerShape(28.dp))
+                            .clip(restPillShape)
                             .background(
-                                if (luma.isDark) Color.White.copy(alpha = 0.14f)
-                                else Color(0xFFE4E6EB).copy(alpha = 0.78f)
+                                brush = Brush.verticalGradient(
+                                    colors = if (luma.isDark) {
+                                        listOf(Color.White.copy(alpha = 0.17f), Color.White.copy(alpha = 0.09f))
+                                    } else {
+                                        listOf(Color(0xFFECEAE3).copy(alpha = 0.92f), Color(0xFFE2E0D8).copy(alpha = 0.78f))
+                                    }
+                                )
+                            )
+                            .border(
+                                width = 0.65.dp,
+                                color = if (luma.isDark) Color.White.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.85f),
+                                shape = restPillShape
                             )
                     )
                 }
 
-                // 2b. Tab Icons & Labels (smoothly magnified when lens glides over them)
+                // 2b. Tab Icons & Labels (smoothly magnified when lens glides over them + spring pop on selection)
                 Row(
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -897,7 +1019,12 @@ fun LumaFloatingDock(
                             MainTab.SAVINGS -> if (active) LumaIcons.Savings else LumaIcons.SavingsOutlined
                             MainTab.PROFILE -> if (active) LumaIcons.Tune else LumaIcons.TuneOutlined
                         }
-                        val magnifyScale = 1f + proximity * (0.06f + lensExpandProgress * 0.22f)
+                        val selectionPop by animateFloatAsState(
+                            targetValue = if (active && !isScrubbing) 1.07f else 1f,
+                            animationSpec = LumaMotionSpecs.LiquidDroplet,
+                            label = "dock_tab_pop_$idx"
+                        )
+                        val magnifyScale = selectionPop + proximity * (0.04f + lensExpandProgress * 0.24f)
                         val tintColor = if (proximity > 0.45f) activeAccent else inactiveInk
 
                         Column(
@@ -925,6 +1052,7 @@ fun LumaFloatingDock(
                                     .graphicsLayer {
                                         scaleX = magnifyScale
                                         scaleY = magnifyScale
+                                        translationY = -proximity * lensExpandProgress * 2.5f
                                     }
                             )
                             Spacer(Modifier.height(2.dp))
@@ -949,13 +1077,13 @@ fun LumaFloatingDock(
                     val bubbleShape = RoundedCornerShape(36.dp)
                     val prismaticRim = Brush.sweepGradient(
                         colors = listOf(
-                            Color.White.copy(alpha = 0.95f * lensExpandProgress),
-                            Color(0xFF7BE8FF).copy(alpha = 0.52f * lensExpandProgress),
-                            Color(0xFFB59CFF).copy(alpha = 0.45f * lensExpandProgress),
-                            Color.White.copy(alpha = 0.85f * lensExpandProgress),
-                            Color(0xFFFFD39B).copy(alpha = 0.48f * lensExpandProgress),
-                            Color(0xFF6FE4C6).copy(alpha = 0.46f * lensExpandProgress),
-                            Color.White.copy(alpha = 0.95f * lensExpandProgress)
+                            Color.White.copy(alpha = 0.98f * lensExpandProgress),
+                            Color(0xFF7BE8FF).copy(alpha = 0.56f * lensExpandProgress),
+                            Color(0xFFB59CFF).copy(alpha = 0.48f * lensExpandProgress),
+                            Color.White.copy(alpha = 0.88f * lensExpandProgress),
+                            Color(0xFFFFD39B).copy(alpha = 0.54f * lensExpandProgress),
+                            Color(0xFF6FE4C6).copy(alpha = 0.50f * lensExpandProgress),
+                            Color.White.copy(alpha = 0.98f * lensExpandProgress)
                         )
                     )
                     Box(
@@ -967,34 +1095,65 @@ fun LumaFloatingDock(
                                 translationX = effectivePos * itemWidthPx
                                 scaleX = animatedStretchX
                                 scaleY = animatedStretchY
+                                rotationZ = animatedTiltBias * 2.2f
                                 alpha = lensExpandProgress.coerceIn(0f, 1f)
                             }
                             .shadow(
-                                elevation = 14.dp,
+                                elevation = 18.dp,
                                 shape = bubbleShape,
-                                ambientColor = Color(0x2A000000),
-                                spotColor = Color(0x22000000)
+                                ambientColor = Color(0x32000000),
+                                spotColor = Color(0x28000000)
                             )
                             .clip(bubbleShape)
                             .background(
                                 brush = Brush.verticalGradient(
                                     colors = if (luma.isDark) {
                                         listOf(
-                                            Color.White.copy(alpha = 0.20f),
-                                            Color.White.copy(alpha = 0.05f),
-                                            Color.White.copy(alpha = 0.16f)
+                                            Color.White.copy(alpha = 0.25f),
+                                            Color.White.copy(alpha = 0.04f),
+                                            Color.White.copy(alpha = 0.19f)
                                         )
                                     } else {
                                         listOf(
-                                            Color.White.copy(alpha = 0.56f),
-                                            Color.White.copy(alpha = 0.14f),
-                                            Color.White.copy(alpha = 0.48f)
+                                            Color.White.copy(alpha = 0.64f),
+                                            Color.White.copy(alpha = 0.12f),
+                                            Color.White.copy(alpha = 0.52f)
                                         )
                                     }
                                 )
                             )
+                            .drawWithCache {
+                                val w = size.width.coerceAtLeast(1f)
+                                val h = size.height.coerceAtLeast(1f)
+                                val convexHighlight = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color.White.copy(alpha = if (luma.isDark) 0.34f else 0.78f),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(w * 0.5f, h * 0.12f),
+                                    radius = w * 0.55f
+                                )
+                                val bottomCaustic = Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = if (luma.isDark) 0.42f else 0.88f),
+                                        Color.Transparent
+                                    ),
+                                    startX = w * 0.15f,
+                                    endX = w * 0.85f
+                                )
+                                onDrawBehind {
+                                    drawCircle(brush = convexHighlight, radius = w * 0.55f, center = Offset(w * 0.5f, h * 0.12f))
+                                    drawLine(
+                                        brush = bottomCaustic,
+                                        start = Offset(w * 0.18f, h - 2.2f),
+                                        end = Offset(w * 0.82f, h - 2.2f),
+                                        strokeWidth = 2.2f
+                                    )
+                                }
+                            }
                             .border(
-                                width = 1.6.dp,
+                                width = 1.65.dp,
                                 brush = prismaticRim,
                                 shape = bubbleShape
                             )
@@ -1014,6 +1173,11 @@ fun LumaDynamicToast(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 36.dp.toPx() }
+    val dragOffsetY = remember(toast?.id) { androidx.compose.animation.core.Animatable(0f) }
+
     LaunchedEffect(toast?.id) {
         if (toast != null) {
             delay(if (toast.actionLabel != null) 4200 else 3200)
@@ -1032,22 +1196,71 @@ fun LumaDynamicToast(
             visible = toast != null,
             enter = slideInVertically(
                 initialOffsetY = { -it },
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
-            ) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut()
+                animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f)
+            ) + fadeIn(animationSpec = tween(160)),
+            exit = slideOutVertically(
+                targetOffsetY = { -it },
+                animationSpec = spring(dampingRatio = 0.90f, stiffness = 520f)
+            ) + fadeOut(animationSpec = tween(140))
         ) {
             if (toast != null) {
                 val pillColor = if (toast.isWarning) Color(0xFF281E17) else Color(0xFF17181B)
                 val accent = if (toast.isWarning) Color(0xFFDAA44A) else Color(0xFF4BA87D)
+                val velocityTracker = remember(toast.id) { VelocityTracker() }
                 Row(
                     modifier = Modifier
-                        .shadow(14.dp, RoundedCornerShape(24.dp))
+                        .graphicsLayer {
+                            translationY = dragOffsetY.value
+                            val dismissProgress = (-dragOffsetY.value / (dismissThresholdPx * 2f)).coerceIn(0f, 1f)
+                            alpha = (1f - dismissProgress * 0.55f).coerceIn(0.3f, 1f)
+                            val s = 1f - dismissProgress * 0.04f
+                            scaleX = s
+                            scaleY = s
+                        }
+                        .pointerInput(toast.id) {
+                            detectVerticalDragGestures(
+                                onDragStart = { velocityTracker.resetTracking() },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                    val next = dragOffsetY.value + if (dragAmount > 0f) dragAmount * 0.22f else dragAmount
+                                    scope.launch { dragOffsetY.snapTo(next.coerceIn(-180f, 28f)) }
+                                },
+                                onDragEnd = {
+                                    val velY = velocityTracker.calculateVelocity().y
+                                    if (dragOffsetY.value < -dismissThresholdPx || velY < -600f) {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(-160f, LumaMotionSpecs.SheetSpring)
+                                            onDismiss()
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet)
+                                        }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch { dragOffsetY.animateTo(0f, LumaMotionSpecs.LiquidDroplet) }
+                                }
+                            )
+                        }
+                        .shadow(16.dp, RoundedCornerShape(24.dp), ambientColor = Color(0x40000000), spotColor = Color(0x36000000))
                         .clip(RoundedCornerShape(24.dp))
                         .background(pillColor.copy(alpha = 0.94f))
+                        .drawBehind {
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    listOf(Color.Transparent, Color.White.copy(alpha = 0.36f), Color.Transparent)
+                                ),
+                                start = Offset(size.width * 0.14f, 1.2f),
+                                end = Offset(size.width * 0.86f, 1.2f),
+                                strokeWidth = 1.6f
+                            )
+                        }
                         .border(
-                            0.8.dp,
+                            0.85.dp,
                             Brush.verticalGradient(
-                                listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f))
+                                listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.06f))
                             ),
                             RoundedCornerShape(24.dp)
                         )
