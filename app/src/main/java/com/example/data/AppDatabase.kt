@@ -19,7 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PendingAutoRecordEntity::class,
         QuickTemplateEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -61,6 +61,23 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive v2 -> v3 performance migration adding composite SQLite B-tree indices
+         * across transactions, budgets, recurring_rules, and quick_templates for O(log N) queries.
+         */
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_tx_ledger_ts` ON `transactions` (`ledgerId`, `timestamp`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_tx_ts_id` ON `transactions` (`timestamp`, `id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_tx_account` ON `transactions` (`accountId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_tx_target_account` ON `transactions` (`targetAccountId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_tx_refund_target` ON `transactions` (`refundTargetTxId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_budget_lookup` ON `budgets` (`ledgerId`, `monthKey`, `categoryId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_recurring_enabled_dom` ON `recurring_rules` (`enabled`, `dayOfMonth`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `idx_template_usage` ON `quick_templates` (`useCount`, `lastUsedAt`)")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -68,7 +85,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "luma_ledger.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

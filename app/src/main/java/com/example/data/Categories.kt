@@ -236,58 +236,102 @@ object FinanceCatalog {
         CategoryInfo("other_inc", "其他收入", "INCOME", LumaIcons.Savings, Color(0xFF575B7D), emptyList())
     )
 
+    private data class LoweredKeywordEntry(
+        val category: CategoryInfo,
+        val loweredKeywords: List<String>
+    )
+
+    private data class CatalogSnapshot(
+        val customSpecsSignature: List<CustomCategorySpec>,
+        val customCategories: List<CategoryInfo>,
+        val expenseCategories: List<CategoryInfo>,
+        val incomeCategories: List<CategoryInfo>,
+        val allCategories: List<CategoryInfo>,
+        val byId: Map<String, CategoryInfo>,
+        val customExpenseEntries: List<LoweredKeywordEntry>,
+        val customIncomeEntries: List<LoweredKeywordEntry>
+    )
+
+    private val builtInExpenseEntries: List<LoweredKeywordEntry> = builtInExpenseCategories.map { cat ->
+        LoweredKeywordEntry(cat, cat.keywords.mapNotNull { it.trim().takeIf(String::isNotEmpty)?.lowercase() })
+    }
+
+    private val builtInIncomeEntries: List<LoweredKeywordEntry> = builtInIncomeCategories.map { cat ->
+        LoweredKeywordEntry(cat, cat.keywords.mapNotNull { it.trim().takeIf(String::isNotEmpty)?.lowercase() })
+    }
+
+    private fun buildSnapshot(specs: List<CustomCategorySpec>): CatalogSnapshot {
+        val customInfos = specs.map { it.toCategoryInfo() }
+        val customExp = customInfos.filter { it.type == "EXPENSE" }
+        val customInc = customInfos.filter { it.type == "INCOME" }
+        val expAll = builtInExpenseCategories.dropLast(1) + customExp + builtInExpenseCategories.last()
+        val incAll = builtInIncomeCategories.dropLast(1) + customInc + builtInIncomeCategories.last()
+        val all = expAll + incAll
+        val map = HashMap<String, CategoryInfo>(all.size * 2)
+        all.forEach { map[it.id] = it }
+        return CatalogSnapshot(
+            customSpecsSignature = specs,
+            customCategories = customInfos,
+            expenseCategories = expAll,
+            incomeCategories = incAll,
+            allCategories = all,
+            byId = map,
+            customExpenseEntries = customExp.map { c ->
+                LoweredKeywordEntry(c, c.keywords.mapNotNull { it.trim().takeIf(String::isNotEmpty)?.lowercase() })
+            },
+            customIncomeEntries = customInc.map { c ->
+                LoweredKeywordEntry(c, c.keywords.mapNotNull { it.trim().takeIf(String::isNotEmpty)?.lowercase() })
+            }
+        )
+    }
+
     @Volatile
-    private var dynamicCustomCategories: List<CategoryInfo> = emptyList()
+    private var snapshot: CatalogSnapshot = buildSnapshot(emptyList())
 
     fun setCustomCategories(specs: List<CustomCategorySpec>) {
-        dynamicCustomCategories = specs.map { it.toCategoryInfo() }
+        if (snapshot.customSpecsSignature == specs) return
+        snapshot = buildSnapshot(specs)
     }
 
     val expenseCategories: List<CategoryInfo>
-        get() {
-            val customExp = dynamicCustomCategories.filter { it.type == "EXPENSE" }
-            val fallback = builtInExpenseCategories.last()
-            return builtInExpenseCategories.dropLast(1) + customExp + fallback
-        }
+        get() = snapshot.expenseCategories
 
     val incomeCategories: List<CategoryInfo>
-        get() {
-            val customInc = dynamicCustomCategories.filter { it.type == "INCOME" }
-            val fallback = builtInIncomeCategories.last()
-            return builtInIncomeCategories.dropLast(1) + customInc + fallback
-        }
+        get() = snapshot.incomeCategories
 
     val allCategories: List<CategoryInfo>
-        get() = expenseCategories + incomeCategories
+        get() = snapshot.allCategories
 
     fun findCategoryOrNull(id: String): CategoryInfo? =
-        allCategories.firstOrNull { it.id == id }
+        snapshot.byId[id]
 
     fun findCategory(id: String): CategoryInfo =
-        findCategoryOrNull(id) ?: builtInExpenseCategories.last()
+        snapshot.byId[id] ?: builtInExpenseCategories.last()
 
     fun guessCategory(text: String, type: String): CategoryInfo {
-        val list = if (type == "INCOME") incomeCategories else expenseCategories
+        val snap = snapshot
+        val isIncome = type == "INCOME"
         val lower = text.lowercase()
-        // Check custom categories first so user-created categories immediately match their own names
-        val customMatch = dynamicCustomCategories
-            .filter { it.type == type }
-            .firstOrNull { cat -> cat.keywords.any { kw -> kw.isNotBlank() && lower.contains(kw.lowercase()) } }
-        if (customMatch != null) return customMatch
+        val customEntries = if (isIncome) snap.customIncomeEntries else snap.customExpenseEntries
+        for (entry in customEntries) {
+            for (kw in entry.loweredKeywords) {
+                if (lower.contains(kw)) return entry.category
+            }
+        }
 
-        // Score built-in categories by longest matched keyword so "黄焖鸡" / "霸王茶姬" beat short 1-char fallbacks
+        // Score built-in categories by longest matched pre-lowercased keyword
+        val builtInEntries = if (isIncome) builtInIncomeEntries else builtInExpenseEntries
         var bestCat: CategoryInfo? = null
         var bestLen = 0
-        for (cat in list) {
-            if (cat.isCustom) continue
-            for (kw in cat.keywords) {
-                if (kw.isNotBlank() && lower.contains(kw.lowercase()) && kw.length > bestLen) {
+        for (entry in builtInEntries) {
+            for (kw in entry.loweredKeywords) {
+                if (kw.length > bestLen && lower.contains(kw)) {
                     bestLen = kw.length
-                    bestCat = cat
+                    bestCat = entry.category
                 }
             }
         }
-        return bestCat ?: list.last()
+        return bestCat ?: if (isIncome) builtInIncomeCategories.last() else builtInExpenseCategories.last()
     }
 
     val currencies = listOf(
@@ -299,8 +343,10 @@ object FinanceCatalog {
         CurrencyInfo("GBP", "£", "英镑", 9.18)
     )
 
+    private val currenciesByCode: Map<String, CurrencyInfo> = currencies.associateBy { it.code }
+
     fun findCurrency(code: String): CurrencyInfo =
-        currencies.firstOrNull { it.code == code } ?: currencies.first()
+        currenciesByCode[code] ?: currencies.first()
 
     val badges = listOf(
         AchievementBadge("first_record", "初露锋芒", "完成人生第一笔光羽记账", Color(0xFF4A6580), LumaIcons.AutoAwesome),

@@ -175,10 +175,8 @@ class FinanceRepository(
         if (normalizedList.isEmpty()) return 1 to emptyList()
 
         val totalCount = db.withTransaction {
-            normalizedList.forEach { tx ->
-                dao.insertTransaction(tx)
-                applyBalanceDelta(tx, sign = 1.0)
-            }
+            dao.insertTransactions(normalizedList)
+            applyAggregatedBalanceDeltas(normalizedList, sign = 1.0)
             dao.getTransactionCount()
         }
 
@@ -312,18 +310,30 @@ class FinanceRepository(
 
     // --- Batch Operations for Heavy-User Multi-Select ---
 
+    private suspend fun getTransactionsByIdsChunked(txIds: List<Long>): List<TransactionEntity> {
+        val uniqueIds = txIds.distinct()
+        if (uniqueIds.isEmpty()) return emptyList()
+        if (uniqueIds.size <= 500) return dao.getTransactionsByIds(uniqueIds)
+        val result = ArrayList<TransactionEntity>(uniqueIds.size)
+        uniqueIds.chunked(500).forEach { chunk ->
+            result.addAll(dao.getTransactionsByIds(chunk))
+        }
+        return result
+    }
+
     suspend fun bulkUpdateCategory(txIds: List<Long>, newCategoryId: String): Int {
         if (txIds.isEmpty()) return 0
         return db.withTransaction {
-            val rows = dao.getTransactionsByIds(txIds)
-            var count = 0
-            rows.forEach { tx ->
+            val rows = getTransactionsByIdsChunked(txIds)
+            val toUpdate = rows.mapNotNull { tx ->
                 if (tx.type != "TRANSFER" && tx.categoryId != newCategoryId) {
-                    dao.updateTransaction(tx.copy(categoryId = newCategoryId))
-                    count++
-                }
+                    tx.copy(categoryId = newCategoryId)
+                } else null
             }
-            count
+            if (toUpdate.isNotEmpty()) {
+                toUpdate.chunked(500).forEach { dao.updateTransactions(it) }
+            }
+            toUpdate.size
         }
     }
 
@@ -331,22 +341,26 @@ class FinanceRepository(
         if (txIds.isEmpty()) return 0
         return db.withTransaction {
             dao.getAccountById(newAccountId) ?: return@withTransaction 0
-            val rows = dao.getTransactionsByIds(txIds)
-            var count = 0
+            val rows = getTransactionsByIdsChunked(txIds)
+            val originals = ArrayList<TransactionEntity>(rows.size)
+            val updatedList = ArrayList<TransactionEntity>(rows.size)
             rows.forEach { tx ->
                 if (tx.accountId != newAccountId) {
-                    applyBalanceDelta(tx, sign = -1.0)
+                    originals.add(tx)
                     val updated = if (tx.type == "TRANSFER" && tx.targetAccountId == newAccountId) {
                         tx.copy(accountId = newAccountId, targetAccountId = tx.accountId)
                     } else {
                         tx.copy(accountId = newAccountId)
                     }
-                    dao.updateTransaction(updated)
-                    applyBalanceDelta(updated, sign = 1.0)
-                    count++
+                    updatedList.add(updated)
                 }
             }
-            count
+            if (updatedList.isNotEmpty()) {
+                applyAggregatedBalanceDeltas(originals, sign = -1.0)
+                updatedList.chunked(500).forEach { dao.updateTransactions(it) }
+                applyAggregatedBalanceDeltas(updatedList, sign = 1.0)
+            }
+            updatedList.size
         }
     }
 
@@ -354,16 +368,15 @@ class FinanceRepository(
         val cleanAdd = tagsToAdd.map { it.trim().removePrefix("#").take(24) }.filter { it.isNotBlank() }.distinct()
         if (txIds.isEmpty() || cleanAdd.isEmpty()) return 0
         return db.withTransaction {
-            val rows = dao.getTransactionsByIds(txIds)
-            var count = 0
-            rows.forEach { tx ->
+            val rows = getTransactionsByIdsChunked(txIds)
+            val toUpdate = rows.mapNotNull { tx ->
                 val merged = (tx.parsedTags + cleanAdd).distinct().joinToString(",")
-                if (merged != tx.tagsCsv) {
-                    dao.updateTransaction(tx.copy(tagsCsv = merged))
-                    count++
-                }
+                if (merged != tx.tagsCsv) tx.copy(tagsCsv = merged) else null
             }
-            count
+            if (toUpdate.isNotEmpty()) {
+                toUpdate.chunked(500).forEach { dao.updateTransactions(it) }
+            }
+            toUpdate.size
         }
     }
 
@@ -490,7 +503,7 @@ class FinanceRepository(
     }
 
     private suspend fun updateStreakNow(badges: Set<String>): Pair<Int, List<String>> {
-        val todayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val todayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         val cal = Calendar.getInstance()
         val today = todayFmt.format(cal.time)
         cal.add(Calendar.DAY_OF_YEAR, -1)
@@ -545,6 +558,54 @@ class FinanceRepository(
                     dao.adjustAccountBalance(fromAcc.id, MoneyMath.roundCents(if (fromAcc.isLiability) amount else -amount))
                     dao.adjustAccountBalance(toAcc.id, MoneyMath.roundCents(if (toAcc.isLiability) -amount else amount))
                 }
+            }
+        }
+    }
+
+    /**
+     * Aggregates per-account balance deltas in integer cents and performs at most 1 SQLite UPDATE
+     * per affected account (instead of 2*N queries during batch imports / bulk moves / sync commits).
+     */
+    private suspend fun applyAggregatedBalanceDeltas(
+        txs: List<TransactionEntity>,
+        sign: Double,
+        skipAccountIds: Set<Long> = emptySet()
+    ) {
+        if (txs.isEmpty()) return
+        val accountsById = dao.getAccountsOnce().associateBy { it.id }
+        val deltaCentsByAcc = HashMap<Long, Long>(accountsById.size)
+        val signInt = if (sign >= 0.0) 1L else -1L
+
+        fun addDelta(acc: AccountEntity, rawAssetDeltaCents: Long) {
+            if (acc.id in skipAccountIds || rawAssetDeltaCents == 0L) return
+            val signed = if (acc.isLiability) -rawAssetDeltaCents else rawAssetDeltaCents
+            deltaCentsByAcc[acc.id] = (deltaCentsByAcc[acc.id] ?: 0L) + signed
+        }
+
+        txs.forEach { tx ->
+            if (tx.accountId <= 0L) return@forEach
+            val cents = MoneyMath.toCents(tx.amountCny) * signInt
+            if (cents == 0L) return@forEach
+            when (tx.type) {
+                "EXPENSE" -> accountsById[tx.accountId]?.let { addDelta(it, -cents) }
+                "INCOME", "REFUND" -> accountsById[tx.accountId]?.let { addDelta(it, cents) }
+                "TRANSFER" -> {
+                    val targetId = tx.targetAccountId
+                    if (targetId != null && targetId != tx.accountId) {
+                        val fromAcc = accountsById[tx.accountId]
+                        val toAcc = accountsById[targetId]
+                        if (fromAcc != null && toAcc != null) {
+                            addDelta(fromAcc, -cents)
+                            addDelta(toAcc, cents)
+                        }
+                    }
+                }
+            }
+        }
+
+        deltaCentsByAcc.forEach { (accId, totalCents) ->
+            if (totalCents != 0L) {
+                dao.adjustAccountBalance(accId, MoneyMath.fromCents(totalCents))
             }
         }
     }
@@ -610,6 +671,8 @@ class FinanceRepository(
             val fallbackId = all.firstOrNull { it.id != account.id }?.id ?: return@withTransaction false
             dao.reassignTransactionsAccount(account.id, fallbackId)
             dao.reassignTransferTargetsAccount(account.id, fallbackId)
+            dao.clearDegenerateSelfTransfers()
+            dao.reassignRecurringAccount(account.id, fallbackId)
             dao.reassignTemplatesAccount(account.id, fallbackId)
             dao.deleteAccount(account)
             true
@@ -653,15 +716,40 @@ class FinanceRepository(
     suspend fun updateRecurringRule(rule: RecurringRuleEntity) = dao.updateRecurringRule(rule)
     suspend fun deleteRecurringRule(rule: RecurringRuleEntity) = dao.deleteRecurringRule(rule)
 
-    suspend fun processDueRecurringRules(): Int {
-        val cal = Calendar.getInstance()
-        val currentMonthKey = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(cal.time)
+    suspend fun processDueRecurringRules(nowMillis: Long = System.currentTimeMillis()): Int {
+        val cal = Calendar.getInstance(Locale.US).apply {
+            firstDayOfWeek = Calendar.MONDAY
+            minimalDaysInFirstWeek = 4
+            timeInMillis = nowMillis
+        }
+        val year = cal.get(Calendar.YEAR)
+        val month = cal.get(Calendar.MONTH) + 1
+        val currentMonthKey = String.format(Locale.US, "%04d-%02d", year, month)
+        val isoWeekYear = cal.weekYear
+        val isoWeek = cal.get(Calendar.WEEK_OF_YEAR)
+        val currentWeekKey = String.format(Locale.US, "%04d-W%02d", isoWeekYear, isoWeek)
         val todayDom = cal.get(Calendar.DAY_OF_MONTH)
+        val maxDomInMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val calDow = cal.get(Calendar.DAY_OF_WEEK)
+        val todayMon1 = if (calDow == Calendar.SUNDAY) 7 else (calDow - 1) // 1=Mon..7=Sun
+
         var executed = 0
         db.withTransaction {
             val rules = dao.getEnabledRecurringRules()
+            val newlyCreated = ArrayList<TransactionEntity>()
             for (rule in rules) {
-                if (rule.autoLog && rule.lastTriggeredMonth != currentMonthKey && todayDom >= rule.dayOfMonth) {
+                if (!rule.autoLog) continue
+                val isWeekly = rule.frequency.equals("WEEKLY", ignoreCase = true)
+                val periodKey = if (isWeekly) currentWeekKey else currentMonthKey
+                val due = if (isWeekly) {
+                    val targetDow = rule.dayOfMonth.coerceIn(1, 7)
+                    rule.lastTriggeredMonth != periodKey && todayMon1 >= targetDow
+                } else {
+                    // Clamp dayOfMonth (e.g. 31st -> Feb 28/29 or Apr 30) so month-end bills never silently skip!
+                    val effectiveDom = rule.dayOfMonth.coerceIn(1, maxDomInMonth)
+                    rule.lastTriggeredMonth != periodKey && todayDom >= effectiveDom
+                }
+                if (due) {
                     val tx = normalizeTx(
                         TransactionEntity(
                             ledgerId = rule.ledgerId,
@@ -673,15 +761,18 @@ class FinanceRepository(
                             exchangeRate = 1.0,
                             categoryId = rule.categoryId,
                             note = "[周期自动] ${rule.title}",
-                            timestamp = System.currentTimeMillis(),
+                            timestamp = nowMillis,
                             entrySource = "RECURRING"
                         )
                     )
-                    dao.insertTransaction(tx)
-                    applyBalanceDelta(tx, sign = 1.0)
-                    dao.updateRecurringRule(rule.copy(lastTriggeredMonth = currentMonthKey))
+                    newlyCreated.add(tx)
+                    dao.updateRecurringRule(rule.copy(lastTriggeredMonth = periodKey))
                     executed++
                 }
+            }
+            if (newlyCreated.isNotEmpty()) {
+                dao.insertTransactions(newlyCreated)
+                applyAggregatedBalanceDeltas(newlyCreated, sign = 1.0)
             }
         }
         return executed
@@ -1220,6 +1311,7 @@ class FinanceRepository(
             }
 
             val accountIdMap = mutableMapOf<Long, Long>()
+            val newlyCreatedAccIds = HashSet<Long>()
             val existingAccountsByName = dao.getAccountsOnce().associateBy { it.name }.toMutableMap()
             root.optJSONArray("accounts")?.let { aArr ->
                 for (i in 0 until aArr.length()) {
@@ -1241,6 +1333,7 @@ class FinanceRepository(
                         )
                         val insertedId = dao.insertAccount(newAccount)
                         existingAccountsByName[name] = newAccount.copy(id = insertedId)
+                        newlyCreatedAccIds.add(insertedId)
                         insertedId
                     }
                     if (oldId > 0L) accountIdMap[oldId] = localId
@@ -1311,14 +1404,19 @@ class FinanceRepository(
                 .toMutableSet()
 
             val oldTxToNewTx = mutableMapOf<Long, Long>()
-            val pendingRefundLinkFixups = mutableListOf<Pair<Long, Long>>()
+            val pendingRefundLinkFixups = mutableListOf<Triple<Long, Long, Double>>() // newRefundId, oldTargetId, refundAmount
+            val newlyImportedTxs = ArrayList<TransactionEntity>(arr.length())
             var imported = 0
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
                 val rawLedgerId = obj.optLong("ledgerId", fallbackLedgerId)
                 val mappedLedgerId = ledgerIdMap[rawLedgerId] ?: rawLedgerId.takeIf { it in validLedgerIds } ?: fallbackLedgerId
                 val rawAccountId = obj.optLong("accountId", fallbackAccountId)
-                val mappedAccountId = accountIdMap[rawAccountId] ?: rawAccountId.takeIf { it in validAccountIds } ?: fallbackAccountId
+                val mappedAccountId = if (rawAccountId == TransactionEntity.NO_ACCOUNT_ID) {
+                    TransactionEntity.NO_ACCOUNT_ID
+                } else {
+                    accountIdMap[rawAccountId] ?: rawAccountId.takeIf { it in validAccountIds } ?: fallbackAccountId
+                }
                 val mappedTargetId = if (obj.has("targetAccountId")) {
                     val rawT = obj.optLong("targetAccountId", -1L)
                     (accountIdMap[rawT] ?: rawT.takeIf { it in validAccountIds })?.takeIf { it != mappedAccountId }
@@ -1356,14 +1454,18 @@ class FinanceRepository(
                     )
                 )
                 val newId = dao.insertTransaction(tx)
-                applyBalanceDelta(tx, sign = 1.0)
+                newlyImportedTxs.add(tx.copy(id = newId))
                 if (oldLocalId > 0L) oldTxToNewTx[oldLocalId] = newId
                 if (type == "REFUND" && oldRefundTarget > 0L) {
-                    pendingRefundLinkFixups.add(newId to oldRefundTarget)
+                    pendingRefundLinkFixups.add(Triple(newId, oldRefundTarget, amountCny))
                 }
                 imported++
             }
-            pendingRefundLinkFixups.forEach { (newRefundId, oldTargetId) ->
+            // Apply aggregated balance deltas ONLY to pre-existing accounts; newly created accounts already inherited their snapshot balance!
+            if (newlyImportedTxs.isNotEmpty()) {
+                applyAggregatedBalanceDeltas(newlyImportedTxs, sign = 1.0, skipAccountIds = newlyCreatedAccIds)
+            }
+            pendingRefundLinkFixups.forEach { (newRefundId, oldTargetId, _) ->
                 val resolvedTarget = oldTxToNewTx[oldTargetId]
                 if (resolvedTarget != null) {
                     dao.getTransactionById(newRefundId)?.let { r ->
@@ -1678,6 +1780,8 @@ class FinanceRepository(
             val allExistingLedgers = dao.getLedgersOnce()
             val allExistingAccounts = dao.getAccountsOnce()
             val allExistingTxs = dao.getAllTransactionsOnce()
+            val preExistingTxIds = HashSet<Long>(allExistingTxs.size * 2)
+            allExistingTxs.forEach { preExistingTxIds.add(it.id) }
             val txIdByHash = HashMap<String, Long>(allExistingTxs.size + diff.newTransactions.size)
             val existingDtos = com.example.sync.SyncFingerprint.toSyncTxDtos(
                 allExistingLedgers,
@@ -1688,15 +1792,15 @@ class FinanceRepository(
                 txIdByHash[dto.syncHash] = allExistingTxs[idx].id
             }
 
-            val pendingRefundFixups = mutableListOf<Pair<Long, String>>()
-            var importedTxCount = 0
+            // Prepare entities in 2 fast batches (non-refunds first so refund targets exist in txIdByHash)
+            val nonRefundDtos = ArrayList<com.example.sync.SyncTxDto>(diff.newTransactions.size)
+            val refundDtos = ArrayList<com.example.sync.SyncTxDto>()
+            diff.newTransactions.forEach { dto ->
+                if (dto.amountCny <= 0.0 || dto.syncHash in txIdByHash) return@forEach
+                if (dto.type == "REFUND") refundDtos.add(dto) else nonRefundDtos.add(dto)
+            }
 
-            // Insert non-refunds first so refund targets are already in txIdByHash
-            val orderedTxs = diff.newTransactions.sortedBy { if (it.type == "REFUND") 1 else 0 }
-            orderedTxs.forEach { dto ->
-                if (dto.amountCny <= 0.0) return@forEach
-                if (dto.syncHash in txIdByHash) return@forEach
-
+            fun buildEntityForDto(dto: com.example.sync.SyncTxDto, refundTargetId: Long?): TransactionEntity {
                 val mappedLedgerId = ledgerIdByKey[com.example.sync.SyncFingerprint.normalizeKey(dto.ledgerName)]
                     ?: fallbackLedgerId
                 val mappedAccount = if (dto.accountName.isBlank()) {
@@ -1709,13 +1813,8 @@ class FinanceRepository(
                     existingAccByNormName[com.example.sync.SyncFingerprint.normalizeKey(dto.targetAccountName)]
                         ?.takeIf { it.id != mappedAccountId }
                 } else null
-
                 val effectiveType = if (dto.type == "TRANSFER" && mappedTarget == null) "EXPENSE" else dto.type
-                val resolvedRefundTargetId = if (effectiveType == "REFUND" && dto.refundTargetHash.isNotBlank()) {
-                    txIdByHash[dto.refundTargetHash]
-                } else null
-
-                val txEntity = normalizeTx(
+                return normalizeTx(
                     TransactionEntity(
                         ledgerId = mappedLedgerId,
                         accountId = mappedAccountId,
@@ -1732,51 +1831,84 @@ class FinanceRepository(
                         reimburseStatus = dto.reimburseStatus,
                         splitAmount = MoneyMath.roundCents(dto.splitAmount),
                         tagsCsv = normalizeTagsCsv(dto.tagsCsv),
-                        refundTargetTxId = resolvedRefundTargetId,
+                        refundTargetTxId = refundTargetId,
                         refundedAmountCny = MoneyMath.roundCents(dto.refundedAmountCny)
                     )
                 )
+            }
 
-                val newId = dao.insertTransaction(txEntity)
-                txIdByHash[dto.syncHash] = newId
-                importedTxCount++
+            val insertedEntities = ArrayList<TransactionEntity>(nonRefundDtos.size + refundDtos.size)
+            val seenHashes = HashSet<String>(nonRefundDtos.size + refundDtos.size)
 
-                if (effectiveType == "REFUND" && resolvedRefundTargetId == null && dto.refundTargetHash.isNotBlank()) {
-                    pendingRefundFixups.add(newId to dto.refundTargetHash)
+            // Batch 1: Non-refund transactions
+            val batchNonRefunds = ArrayList<Pair<com.example.sync.SyncTxDto, TransactionEntity>>(nonRefundDtos.size)
+            nonRefundDtos.forEach { dto ->
+                if (seenHashes.add(dto.syncHash)) {
+                    batchNonRefunds.add(dto to buildEntityForDto(dto, refundTargetId = null))
                 }
-
-                // Adjust existing (merged) account balances when incremental delta policy is active.
-                // Newly created accounts already inherited the peer's current balance as-is!
-                if (balancePolicy == com.example.sync.AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA) {
-                    if (mappedAccount != null && mappedAccount.id !in newlyCreatedAccIds) {
-                        val rawDelta = when (effectiveType) {
-                            "EXPENSE", "TRANSFER" -> -txEntity.amountCny
-                            "INCOME", "REFUND" -> txEntity.amountCny
-                            else -> 0.0
-                        }
-                        val signedDelta = if (mappedAccount.isLiability) -rawDelta else rawDelta
-                        if (signedDelta != 0.0) {
-                            dao.adjustAccountBalance(mappedAccount.id, MoneyMath.roundCents(signedDelta))
-                        }
-                    }
-                    if (effectiveType == "TRANSFER" && mappedTarget != null && mappedTarget.id !in newlyCreatedAccIds) {
-                        val signedTarget = if (mappedTarget.isLiability) -txEntity.amountCny else txEntity.amountCny
-                        dao.adjustAccountBalance(mappedTarget.id, MoneyMath.roundCents(signedTarget))
-                    }
+            }
+            if (batchNonRefunds.isNotEmpty()) {
+                val ids = dao.insertTransactions(batchNonRefunds.map { it.second })
+                batchNonRefunds.forEachIndexed { idx, (dto, entity) ->
+                    val newId = ids[idx]
+                    txIdByHash[dto.syncHash] = newId
+                    insertedEntities.add(entity.copy(id = newId))
                 }
             }
 
-            // Second-pass refund link fixups
-            pendingRefundFixups.forEach { (newRefundId, targetHash) ->
-                val targetId = txIdByHash[targetHash]
-                if (targetId != null) {
-                    dao.getTransactionById(newRefundId)?.let { r ->
-                        dao.updateTransaction(r.copy(refundTargetTxId = targetId))
+            // Batch 2: Refund transactions + automatic refundedAmountCny synchronization on pre-existing target expenses!
+            val batchRefunds = ArrayList<Pair<com.example.sync.SyncTxDto, TransactionEntity>>(refundDtos.size)
+            val preExistingTargetRefundIncrements = HashMap<Long, Long>()
+            refundDtos.forEach { dto ->
+                if (seenHashes.add(dto.syncHash)) {
+                    val targetId = dto.refundTargetHash.takeIf { it.isNotBlank() }?.let { txIdByHash[it] }
+                    val entity = buildEntityForDto(dto, refundTargetId = targetId)
+                    batchRefunds.add(dto to entity)
+                    if (targetId != null && targetId in preExistingTxIds) {
+                        preExistingTargetRefundIncrements[targetId] =
+                            (preExistingTargetRefundIncrements[targetId] ?: 0L) + MoneyMath.toCents(entity.amountCny)
                     }
                 }
             }
+            if (batchRefunds.isNotEmpty()) {
+                val ids = dao.insertTransactions(batchRefunds.map { it.second })
+                batchRefunds.forEachIndexed { idx, (dto, entity) ->
+                    val newId = ids[idx]
+                    txIdByHash[dto.syncHash] = newId
+                    insertedEntities.add(entity.copy(id = newId))
+                }
+            }
 
-            Triple(importedTxCount, createdAccounts, createdLedgers)
+            // Update refundedAmountCny on pre-existing local expenses that received a newly synced REFUND
+            if (preExistingTargetRefundIncrements.isNotEmpty()) {
+                val targetRows = getTransactionsByIdsChunked(preExistingTargetRefundIncrements.keys.toList())
+                val updatedTargets = targetRows.mapNotNull { target ->
+                    val incCents = preExistingTargetRefundIncrements[target.id] ?: return@mapNotNull null
+                    if (target.type != "EXPENSE") return@mapNotNull null
+                    val nextRefunded = MoneyMath.fromCents(
+                        (MoneyMath.toCents(target.refundedAmountCny) + incCents)
+                            .coerceIn(0L, MoneyMath.toCents(target.amountCny))
+                    )
+                    if (nextRefunded != target.refundedAmountCny) target.copy(refundedAmountCny = nextRefunded) else null
+                }
+                if (updatedTargets.isNotEmpty()) {
+                    dao.updateTransactions(updatedTargets)
+                }
+            }
+
+            // Single aggregated SQLite UPDATE per merged existing account when incremental delta policy is active.
+            // Newly created accounts already inherited the peer's current balance as-is!
+            if (balancePolicy == com.example.sync.AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA &&
+                insertedEntities.isNotEmpty()
+            ) {
+                applyAggregatedBalanceDeltas(
+                    txs = insertedEntities,
+                    sign = 1.0,
+                    skipAccountIds = newlyCreatedAccIds
+                )
+            }
+
+            Triple(insertedEntities.size, createdAccounts, createdLedgers)
         }
 
         // Merge optional preferences (categories, tags, custom rules, learned memory)

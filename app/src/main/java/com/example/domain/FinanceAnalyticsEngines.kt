@@ -26,38 +26,49 @@ data class BillingCycleRange(
     fun contains(timestampMillis: Long): Boolean = timestampMillis in startMillis..endMillis
 
     fun remainingDaysInclusive(nowMillis: Long): Int {
-        val nowDayStart = dayStartMillis(nowMillis)
-        val cycleStartDay = dayStartMillis(startMillis)
-        val cycleEndDay = dayStartMillis(endMillis)
+        val cal = Calendar.getInstance()
+        val nowDayStart = dayStartMillisWith(cal, nowMillis)
+        val cycleStartDay = dayStartMillisWith(cal, startMillis)
+        val cycleEndDay = dayStartMillisWith(cal, endMillis)
         if (nowDayStart < cycleStartDay) return totalDays
         if (nowDayStart > cycleEndDay) return 0
-        val diffDays = ((cycleEndDay - nowDayStart) / DAY_MS).toInt() + 1
-        return diffDays.coerceIn(1, totalDays)
+        return daysBetweenInclusive(nowDayStart, cycleEndDay).coerceIn(1, totalDays)
     }
 
     fun elapsedDaysInclusive(nowMillis: Long): Int {
-        val nowDayStart = dayStartMillis(nowMillis)
-        val cycleStartDay = dayStartMillis(startMillis)
-        val cycleEndDay = dayStartMillis(endMillis)
+        val cal = Calendar.getInstance()
+        val nowDayStart = dayStartMillisWith(cal, nowMillis)
+        val cycleStartDay = dayStartMillisWith(cal, startMillis)
+        val cycleEndDay = dayStartMillisWith(cal, endMillis)
         if (nowDayStart < cycleStartDay) return 0
         if (nowDayStart > cycleEndDay) return totalDays
-        val diffDays = ((nowDayStart - cycleStartDay) / DAY_MS).toInt() + 1
-        return diffDays.coerceIn(1, totalDays)
+        return daysBetweenInclusive(cycleStartDay, nowDayStart).coerceIn(1, totalDays)
     }
 
     companion object {
         const val DAY_MS = 86_400_000L
+        const val HALF_DAY_MS = DAY_MS / 2L
 
-        fun dayStartMillis(ts: Long): Long {
-            val cal = Calendar.getInstance().apply {
-                timeInMillis = ts
-                set(Calendar.HOUR_OF_DAY, 0)
-                set(Calendar.MINUTE, 0)
-                set(Calendar.SECOND, 0)
-                set(Calendar.MILLISECOND, 0)
-            }
+        /**
+         * DST-safe inclusive calendar-day span between two local midnight timestamps.
+         * Adding HALF_DAY_MS prevents 23-hour spring-forward days from truncating down by 1 day
+         * and 25-hour fall-back days from rounding up.
+         */
+        fun daysBetweenInclusive(startDayFloor: Long, endDayFloor: Long): Int {
+            if (endDayFloor < startDayFloor) return 0
+            return ((endDayFloor - startDayFloor + HALF_DAY_MS) / DAY_MS).toInt() + 1
+        }
+
+        fun dayStartMillisWith(cal: Calendar, ts: Long): Long {
+            cal.timeInMillis = ts
+            cal.set(Calendar.HOUR_OF_DAY, 0)
+            cal.set(Calendar.MINUTE, 0)
+            cal.set(Calendar.SECOND, 0)
+            cal.set(Calendar.MILLISECOND, 0)
             return cal.timeInMillis
         }
+
+        fun dayStartMillis(ts: Long): Long = dayStartMillisWith(Calendar.getInstance(), ts)
     }
 }
 
@@ -88,6 +99,30 @@ object BillingCycleEngine {
         return cal.get(Calendar.YEAR) to (cal.get(Calendar.MONTH) + 1)
     }
 
+    /**
+     * Computes exact local [Jan 1 00:00:00.000, Dec 31 23:59:59.999] epoch bounds for [year] once,
+     * enabling O(N) pure-Long timestamp range checks instead of per-transaction Calendar decomposition.
+     */
+    fun yearBoundsMillis(year: Int): Pair<Long, Long> {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, year)
+            set(Calendar.MONTH, Calendar.JANUARY)
+            set(Calendar.DAY_OF_MONTH, 1)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val startMs = cal.timeInMillis
+        cal.set(Calendar.MONTH, Calendar.DECEMBER)
+        cal.set(Calendar.DAY_OF_MONTH, 31)
+        cal.set(Calendar.HOUR_OF_DAY, 23)
+        cal.set(Calendar.MINUTE, 59)
+        cal.set(Calendar.SECOND, 59)
+        cal.set(Calendar.MILLISECOND, 999)
+        return startMs to cal.timeInMillis
+    }
+
     fun cycleFor(anchorYear: Int, anchorMonth: Int, paydayStartDay: Int): BillingCycleRange {
         val safePayday = paydayStartDay.coerceIn(1, 28)
         val startCal = Calendar.getInstance().apply {
@@ -99,18 +134,22 @@ object BillingCycleEngine {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
+        val startDayFloor = startCal.timeInMillis
         val endCal = (startCal.clone() as Calendar).apply {
             add(Calendar.MONTH, 1)
             add(Calendar.DAY_OF_MONTH, -1)
-            set(Calendar.HOUR_OF_DAY, 23)
-            set(Calendar.MINUTE, 59)
-            set(Calendar.SECOND, 59)
-            set(Calendar.MILLISECOND, 999)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
         }
+        val endDayFloor = endCal.timeInMillis
+        endCal.set(Calendar.HOUR_OF_DAY, 23)
+        endCal.set(Calendar.MINUTE, 59)
+        endCal.set(Calendar.SECOND, 59)
+        endCal.set(Calendar.MILLISECOND, 999)
 
-        val startDayFloor = BillingCycleRange.dayStartMillis(startCal.timeInMillis)
-        val endDayFloor = BillingCycleRange.dayStartMillis(endCal.timeInMillis)
-        val totalDays = (((endDayFloor - startDayFloor) / BillingCycleRange.DAY_MS).toInt() + 1).coerceIn(28, 31)
+        val totalDays = BillingCycleRange.daysBetweenInclusive(startDayFloor, endDayFloor).coerceIn(28, 31)
 
         val cycleKey = String.format(Locale.US, "%04d-%02d", anchorYear, anchorMonth)
         val sm = startCal.get(Calendar.MONTH) + 1
@@ -128,7 +167,7 @@ object BillingCycleEngine {
             anchorYear = anchorYear,
             anchorMonth = anchorMonth,
             paydayStartDay = safePayday,
-            startMillis = startCal.timeInMillis,
+            startMillis = startDayFloor,
             endMillis = endCal.timeInMillis,
             cycleKey = cycleKey,
             displayTitle = displayTitle,
@@ -141,19 +180,19 @@ object BillingCycleEngine {
         allTransactions: List<TransactionEntity>,
         ledgerId: Long,
         cycle: BillingCycleRange
-    ): List<TransactionEntity> =
-        allTransactions.filter { it.ledgerId == ledgerId && cycle.contains(it.timestamp) }
+    ): List<TransactionEntity> {
+        val start = cycle.startMillis
+        val end = cycle.endMillis
+        return allTransactions.filter { it.ledgerId == ledgerId && it.timestamp in start..end }
+    }
 
     fun filterTransactionsInYear(
         allTransactions: List<TransactionEntity>,
         ledgerId: Long,
         year: Int
     ): List<TransactionEntity> {
-        val cal = Calendar.getInstance()
-        return allTransactions.filter { tx ->
-            cal.timeInMillis = tx.timestamp
-            tx.ledgerId == ledgerId && cal.get(Calendar.YEAR) == year
-        }
+        val (startMs, endMs) = yearBoundsMillis(year)
+        return allTransactions.filter { it.ledgerId == ledgerId && it.timestamp in startMs..endMs }
     }
 }
 
@@ -172,6 +211,65 @@ data class DailyBudgetAllowance(
 
 object BudgetRolloverEngine {
 
+    /**
+     * Zero-scan fast path when callers (such as [LumaViewModel] single-pass dashboard reducer)
+     * have already accumulated exact integer-cent spent totals for the current & previous cycles.
+     */
+    fun calculateDailyAllowanceFromTotals(
+        budgets: List<BudgetEntity>,
+        ledgerId: Long,
+        currentCycle: BillingCycleRange,
+        prevCycleKey: String,
+        currentSpentCents: Long,
+        prevCycleSpentCents: Long,
+        globalRolloverEnabled: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ): DailyBudgetAllowance? {
+        var currentBudget: BudgetEntity? = null
+        var prevBudget: BudgetEntity? = null
+        for (i in budgets.indices) {
+            val b = budgets[i]
+            if (b.ledgerId == ledgerId && b.categoryId == "ALL") {
+                if (b.monthKey == currentCycle.cycleKey) currentBudget = b
+                else if (b.monthKey == prevCycleKey) prevBudget = b
+            }
+        }
+        val activeBudget = currentBudget ?: return null
+
+        val rolloverActive = globalRolloverEnabled || activeBudget.rolloverEnabled
+        val carryInCents = if (rolloverActive && prevBudget != null && prevBudget.limitAmount > 0.0) {
+            MoneyMath.toCents(prevBudget.limitAmount) - prevCycleSpentCents
+        } else 0L
+
+        val baseBudgetCents = MoneyMath.toCents(activeBudget.limitAmount)
+        val effectiveBudgetCents = (baseBudgetCents + carryInCents).coerceAtLeast(0L)
+        val remainingBudgetCents = effectiveBudgetCents - currentSpentCents
+        val remainingDays = currentCycle.remainingDaysInclusive(nowMillis)
+
+        val baseBudget = MoneyMath.fromCents(baseBudgetCents)
+        val carryIn = MoneyMath.fromCents(carryInCents)
+        val effectiveBudget = MoneyMath.fromCents(effectiveBudgetCents)
+        val currentSpent = MoneyMath.fromCents(currentSpentCents)
+        val remainingBudget = MoneyMath.fromCents(remainingBudgetCents)
+        val baselineDaily = MoneyMath.roundCents(baseBudget / currentCycle.totalDays.coerceAtLeast(1))
+        val dailyAllowance = if (remainingBudgetCents > 0L && remainingDays > 0) {
+            MoneyMath.roundCents(remainingBudget / remainingDays)
+        } else 0.0
+
+        return DailyBudgetAllowance(
+            baseBudget = baseBudget,
+            carryInRollover = carryIn,
+            effectiveBudget = effectiveBudget,
+            currentSpent = currentSpent,
+            remainingBudget = remainingBudget,
+            remainingDays = remainingDays,
+            dailyAllowance = dailyAllowance,
+            baselineDaily = baselineDaily,
+            isOverBudget = remainingBudgetCents < 0L,
+            rolloverActive = rolloverActive
+        )
+    }
+
     fun calculateDailyAllowance(
         allTransactions: List<TransactionEntity>,
         budgets: List<BudgetEntity>,
@@ -187,41 +285,37 @@ object BudgetRolloverEngine {
         val rolloverActive = globalRolloverEnabled || currentBudget.rolloverEnabled
         val (prevY, prevM) = BillingCycleEngine.shiftAnchor(currentCycle.anchorYear, currentCycle.anchorMonth, -1)
         val prevCycle = BillingCycleEngine.cycleFor(prevY, prevM, currentCycle.paydayStartDay)
+        val needPrev = rolloverActive && budgets.any {
+            it.ledgerId == ledgerId && it.monthKey == prevCycle.cycleKey && it.categoryId == "ALL" && it.limitAmount > 0.0
+        }
 
-        val carryIn = if (rolloverActive) {
-            val prevBudget = budgets.firstOrNull {
-                it.ledgerId == ledgerId && it.monthKey == prevCycle.cycleKey && it.categoryId == "ALL"
+        // Single pass across allTransactions instead of two full scans + intermediate lists
+        val curStart = currentCycle.startMillis
+        val curEnd = currentCycle.endMillis
+        val prevStart = prevCycle.startMillis
+        val prevEnd = prevCycle.endMillis
+        var curSpentCents = 0L
+        var prevSpentCents = 0L
+        for (i in allTransactions.indices) {
+            val tx = allTransactions[i]
+            if (tx.ledgerId != ledgerId || tx.type != "EXPENSE") continue
+            val ts = tx.timestamp
+            if (ts in curStart..curEnd) {
+                curSpentCents += MoneyMath.toCents(tx.netExpenseCny)
+            } else if (needPrev && ts in prevStart..prevEnd) {
+                prevSpentCents += MoneyMath.toCents(tx.netExpenseCny)
             }
-            if (prevBudget != null && prevBudget.limitAmount > 0.0) {
-                val prevSpent = BillingCycleEngine.filterTransactionsInCycle(allTransactions, ledgerId, prevCycle)
-                    .sumOf { it.netExpenseCny }
-                MoneyMath.roundCents(prevBudget.limitAmount - prevSpent)
-            } else 0.0
-        } else 0.0
+        }
 
-        val currentSpent = MoneyMath.roundCents(
-            BillingCycleEngine.filterTransactionsInCycle(allTransactions, ledgerId, currentCycle)
-                .sumOf { it.netExpenseCny }
-        )
-        val effectiveBudget = MoneyMath.roundCents((currentBudget.limitAmount + carryIn).coerceAtLeast(0.0))
-        val remainingBudget = MoneyMath.roundCents(effectiveBudget - currentSpent)
-        val remainingDays = currentCycle.remainingDaysInclusive(nowMillis)
-        val baselineDaily = MoneyMath.roundCents(currentBudget.limitAmount / currentCycle.totalDays.coerceAtLeast(1))
-        val dailyAllowance = if (remainingBudget > 0.0 && remainingDays > 0) {
-            MoneyMath.roundCents(remainingBudget / remainingDays)
-        } else 0.0
-
-        return DailyBudgetAllowance(
-            baseBudget = currentBudget.limitAmount,
-            carryInRollover = carryIn,
-            effectiveBudget = effectiveBudget,
-            currentSpent = currentSpent,
-            remainingBudget = remainingBudget,
-            remainingDays = remainingDays,
-            dailyAllowance = dailyAllowance,
-            baselineDaily = baselineDaily,
-            isOverBudget = remainingBudget < 0.0,
-            rolloverActive = rolloverActive
+        return calculateDailyAllowanceFromTotals(
+            budgets = budgets,
+            ledgerId = ledgerId,
+            currentCycle = currentCycle,
+            prevCycleKey = prevCycle.cycleKey,
+            currentSpentCents = curSpentCents,
+            prevCycleSpentCents = prevSpentCents,
+            globalRolloverEnabled = globalRolloverEnabled,
+            nowMillis = nowMillis
         )
     }
 }
@@ -291,6 +385,8 @@ data class TagStat(
 
 object HabitAnalyticsEngine {
 
+    private class CentsCountAcc(var cents: Long = 0L, var count: Int = 0)
+
     fun flowAmount(tx: TransactionEntity, targetType: String): Double = when (targetType) {
         "EXPENSE" -> tx.netExpenseCny
         "INCOME" -> if (tx.type == "INCOME") tx.amountCny else 0.0
@@ -302,31 +398,48 @@ object HabitAnalyticsEngine {
         return MoneyMath.roundCents(((current - baseline) / baseline) * 100.0)
     }
 
+    private fun sumByCategoryCents(txs: List<TransactionEntity>, targetType: String): HashMap<String, CentsCountAcc> {
+        val map = HashMap<String, CentsCountAcc>(16)
+        for (i in txs.indices) {
+            val tx = txs[i]
+            if (tx.type != targetType) continue
+            val amtCents = MoneyMath.toCents(flowAmount(tx, targetType))
+            val acc = map[tx.categoryId]
+            if (acc == null) {
+                map[tx.categoryId] = CentsCountAcc(amtCents, 1)
+            } else {
+                acc.cents += amtCents
+                acc.count++
+            }
+        }
+        return map
+    }
+
     fun computeCategoryBreakdown(
         currentTxs: List<TransactionEntity>,
         prevPeriodTxs: List<TransactionEntity>,
         prevYearTxs: List<TransactionEntity>,
         targetType: String
     ): List<CategoryStat> {
-        val currentMap = currentTxs.filter { it.type == targetType }
-            .groupBy { it.categoryId }
-        val prevMap = prevPeriodTxs.filter { it.type == targetType }
-            .groupBy { it.categoryId }
-            .mapValues { (_, list) -> MoneyMath.roundCents(list.sumOf { flowAmount(it, targetType) }) }
-        val yoyMap = prevYearTxs.filter { it.type == targetType }
-            .groupBy { it.categoryId }
-            .mapValues { (_, list) -> MoneyMath.roundCents(list.sumOf { flowAmount(it, targetType) }) }
+        val currentMap = sumByCategoryCents(currentTxs, targetType)
+        if (currentMap.isEmpty()) return emptyList()
+        val prevMap = if (prevPeriodTxs.isEmpty()) emptyMap() else sumByCategoryCents(prevPeriodTxs, targetType)
+        val yoyMap = if (prevYearTxs.isEmpty()) emptyMap() else sumByCategoryCents(prevYearTxs, targetType)
 
-        val rawEntries = currentMap.map { (catId, list) ->
-            val sum = MoneyMath.roundCents(list.sumOf { flowAmount(it, targetType) })
-            Triple(catId, sum, list.size)
-        }.filter { it.second > 0.0 }
-            .sortedByDescending { it.second }
+        val rawEntries = ArrayList<Triple<String, Double, Int>>(currentMap.size)
+        var grandTotalCents = 0L
+        currentMap.forEach { (catId, acc) ->
+            if (acc.cents > 0L) {
+                grandTotalCents += acc.cents
+                rawEntries.add(Triple(catId, MoneyMath.fromCents(acc.cents), acc.count))
+            }
+        }
+        rawEntries.sortByDescending { it.second }
 
-        val grandTotal = rawEntries.sumOf { it.second }.coerceAtLeast(0.01)
+        val grandTotal = MoneyMath.fromCents(grandTotalCents).coerceAtLeast(0.01)
         return rawEntries.map { (catId, sum, count) ->
-            val prev = prevMap[catId] ?: 0.0
-            val yoy = yoyMap[catId] ?: 0.0
+            val prev = prevMap[catId]?.let { MoneyMath.fromCents(it.cents) } ?: 0.0
+            val yoy = yoyMap[catId]?.let { MoneyMath.fromCents(it.cents) } ?: 0.0
             CategoryStat(
                 category = FinanceCatalog.findCategory(catId),
                 amount = sum,
@@ -338,15 +451,26 @@ object HabitAnalyticsEngine {
         }
     }
 
+    private fun sumFlowCents(txs: List<TransactionEntity>, targetType: String): Long {
+        var total = 0L
+        for (i in txs.indices) {
+            val tx = txs[i]
+            if (tx.type == targetType) {
+                total += MoneyMath.toCents(flowAmount(tx, targetType))
+            }
+        }
+        return total
+    }
+
     fun computePeriodComparison(
         currentTxs: List<TransactionEntity>,
         prevPeriodTxs: List<TransactionEntity>,
         prevYearTxs: List<TransactionEntity>,
         targetType: String
     ): PeriodComparisonSummary {
-        val cur = MoneyMath.roundCents(currentTxs.filter { it.type == targetType }.sumOf { flowAmount(it, targetType) })
-        val prev = MoneyMath.roundCents(prevPeriodTxs.filter { it.type == targetType }.sumOf { flowAmount(it, targetType) })
-        val yoy = MoneyMath.roundCents(prevYearTxs.filter { it.type == targetType }.sumOf { flowAmount(it, targetType) })
+        val cur = MoneyMath.fromCents(sumFlowCents(currentTxs, targetType))
+        val prev = MoneyMath.fromCents(sumFlowCents(prevPeriodTxs, targetType))
+        val yoy = MoneyMath.fromCents(sumFlowCents(prevYearTxs, targetType))
         return PeriodComparisonSummary(
             currentTotal = cur,
             prevPeriodTotal = prev,
@@ -356,6 +480,11 @@ object HabitAnalyticsEngine {
         )
     }
 
+    /**
+     * Single-pass O(N) 6-cycle trend engine:
+     * Precomputes the 6 billing cycle bounds and scans [allTransactions] ONCE with
+     * zero intermediate list allocations and exact integer-cent accumulators.
+     */
     fun computeSixMonthTrend(
         allTransactions: List<TransactionEntity>,
         ledgerId: Long,
@@ -363,18 +492,47 @@ object HabitAnalyticsEngine {
         anchorMonth: Int,
         paydayStartDay: Int
     ): List<CycleTrendPoint> {
-        return (-5..0).map { offset ->
+        val cycles = Array(6) { idx ->
+            val offset = idx - 5
             val (y, m) = BillingCycleEngine.shiftAnchor(anchorYear, anchorMonth, offset)
-            val cycle = BillingCycleEngine.cycleFor(y, m, paydayStartDay)
-            val txs = BillingCycleEngine.filterTransactionsInCycle(allTransactions, ledgerId, cycle)
-            val exp = MoneyMath.roundCents(txs.sumOf { it.netExpenseCny })
-            val inc = MoneyMath.roundCents(txs.filter { it.type == "INCOME" }.sumOf { it.amountCny })
+            BillingCycleEngine.cycleFor(y, m, paydayStartDay)
+        }
+        val starts = LongArray(6) { cycles[it].startMillis }
+        val ends = LongArray(6) { cycles[it].endMillis }
+        val minStart = starts[0]
+        val maxEnd = ends[5]
+
+        val expCents = LongArray(6)
+        val incCents = LongArray(6)
+
+        for (i in allTransactions.indices) {
+            val tx = allTransactions[i]
+            if (tx.ledgerId != ledgerId) continue
+            val ts = tx.timestamp
+            if (ts < minStart || ts > maxEnd) continue
+            // Scan newest -> oldest (most transactions sit in recent cycles)
+            for (b in 5 downTo 0) {
+                if (ts in starts[b]..ends[b]) {
+                    if (tx.type == "EXPENSE") {
+                        expCents[b] += MoneyMath.toCents(tx.netExpenseCny)
+                    } else if (tx.type == "INCOME") {
+                        incCents[b] += MoneyMath.toCents(tx.amountCny)
+                    }
+                    break
+                }
+            }
+        }
+
+        return List(6) { b ->
+            val cycle = cycles[b]
+            val exp = MoneyMath.fromCents(expCents[b])
+            val inc = MoneyMath.fromCents(incCents[b])
             CycleTrendPoint(
-                label = "${m}月",
+                label = "${cycle.anchorMonth}月",
                 monthKey = cycle.cycleKey,
                 netExpense = exp,
                 income = inc,
-                netSavings = MoneyMath.roundCents(inc - exp)
+                netSavings = MoneyMath.fromCents(incCents[b] - expCents[b])
             )
         }
     }
@@ -385,33 +543,53 @@ object HabitAnalyticsEngine {
         targetType: String,
         nowMillis: Long = System.currentTimeMillis()
     ): List<HeatmapDayCell> {
-        val byDay = mutableMapOf<Long, Pair<Double, Int>>()
-        cycleTxs.filter { it.type == targetType }.forEach { tx ->
-            val amt = flowAmount(tx, targetType)
-            if (amt > 0.0) {
-                val dayFloor = BillingCycleRange.dayStartMillis(tx.timestamp)
-                val cur = byDay[dayFloor]
-                byDay[dayFloor] = MoneyMath.roundCents((cur?.first ?: 0.0) + amt) to ((cur?.second ?: 0) + 1)
+        val cal = Calendar.getInstance()
+        val byDay = HashMap<Long, CentsCountAcc>(cycle.totalDays)
+        for (i in cycleTxs.indices) {
+            val tx = cycleTxs[i]
+            if (tx.type != targetType) continue
+            val amtCents = MoneyMath.toCents(flowAmount(tx, targetType))
+            if (amtCents > 0L) {
+                val dayFloor = BillingCycleRange.dayStartMillisWith(cal, tx.timestamp)
+                val acc = byDay[dayFloor]
+                if (acc == null) {
+                    byDay[dayFloor] = CentsCountAcc(amtCents, 1)
+                } else {
+                    acc.cents += amtCents
+                    acc.count++
+                }
             }
         }
-        val positiveValues = byDay.values.map { it.first }.filter { it > 0.0 }.sorted()
+        val positiveValues = ArrayList<Double>(byDay.size)
+        byDay.values.forEach { if (it.cents > 0L) positiveValues.add(MoneyMath.fromCents(it.cents)) }
+        positiveValues.sort()
         val p25 = quantile(positiveValues, 0.25)
         val p50 = quantile(positiveValues, 0.50)
         val p75 = quantile(positiveValues, 0.75)
 
-        val todayFloor = BillingCycleRange.dayStartMillis(nowMillis)
-        val cal = Calendar.getInstance().apply { timeInMillis = cycle.startMillis }
+        val todayFloor = BillingCycleRange.dayStartMillisWith(cal, nowMillis)
+        cal.timeInMillis = cycle.startMillis
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
 
-        return (0 until cycle.totalDays).map { idx ->
-            if (idx > 0) cal.add(Calendar.DAY_OF_MONTH, 1)
-            val dayFloor = BillingCycleRange.dayStartMillis(cal.timeInMillis)
+        return List(cycle.totalDays) { idx ->
+            if (idx > 0) {
+                cal.add(Calendar.DAY_OF_MONTH, 1)
+                cal.set(Calendar.HOUR_OF_DAY, 0)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+            }
+            val dayFloor = cal.timeInMillis
             val dom = cal.get(Calendar.DAY_OF_MONTH)
             val monthNum = cal.get(Calendar.MONTH) + 1
             val calDow = cal.get(Calendar.DAY_OF_WEEK)
             val mon1 = if (calDow == Calendar.SUNDAY) 7 else (calDow - 1)
             val entry = byDay[dayFloor]
-            val amt = entry?.first ?: 0.0
-            val count = entry?.second ?: 0
+            val amt = if (entry != null) MoneyMath.fromCents(entry.cents) else 0.0
+            val count = entry?.count ?: 0
             val level = when {
                 amt <= 0.0 -> 0
                 positiveValues.size <= 1 || amt <= p25 -> 1
@@ -445,66 +623,111 @@ object HabitAnalyticsEngine {
         } else {
             heatmap
         }
-        val weekdays = activeCells.filter { !it.isWeekend }
-        val weekends = activeCells.filter { it.isWeekend }
+        var wdCents = 0L
+        var weCents = 0L
+        var wdDays = 0
+        var weDays = 0
+        for (i in activeCells.indices) {
+            val cell = activeCells[i]
+            if (cell.isWeekend) {
+                weCents += MoneyMath.toCents(cell.amount)
+                weDays++
+            } else {
+                wdCents += MoneyMath.toCents(cell.amount)
+                wdDays++
+            }
+        }
 
-        val wdTotal = MoneyMath.roundCents(weekdays.sumOf { it.amount })
-        val weTotal = MoneyMath.roundCents(weekends.sumOf { it.amount })
-        val wdAvg = if (weekdays.isNotEmpty()) MoneyMath.roundCents(wdTotal / weekdays.size) else 0.0
-        val weAvg = if (weekends.isNotEmpty()) MoneyMath.roundCents(weTotal / weekends.size) else 0.0
+        val wdTotal = MoneyMath.fromCents(wdCents)
+        val weTotal = MoneyMath.fromCents(weCents)
+        val wdAvg = if (wdDays > 0) MoneyMath.roundCents(wdTotal / wdDays) else 0.0
+        val weAvg = if (weDays > 0) MoneyMath.roundCents(weTotal / weDays) else 0.0
 
         return WeekdayWeekendSummary(
             weekdayAvg = wdAvg,
             weekendAvg = weAvg,
             weekdayTotal = wdTotal,
             weekendTotal = weTotal,
-            weekdayDaysCount = weekdays.size,
-            weekendDaysCount = weekends.size,
+            weekdayDaysCount = wdDays,
+            weekendDaysCount = weDays,
             weekendVsWeekdayDiffPct = computePercentDelta(weAvg, wdAvg)
         )
     }
 
+    /**
+     * Single-pass O(N) spending anomaly detector comparing [currentCycle] against
+     * the trailing 3 complete billing cycles in one scan of [allTransactions].
+     */
     fun detectSpendingAnomalies(
         allTransactions: List<TransactionEntity>,
         ledgerId: Long,
         currentCycle: BillingCycleRange,
         minBaselineThreshold: Double = 100.0
     ): List<SpendingAnomalyAlert> {
-        val currentTxs = BillingCycleEngine.filterTransactionsInCycle(allTransactions, ledgerId, currentCycle)
-        val currentByCat = currentTxs.filter { it.type == "EXPENSE" }
-            .groupBy { it.categoryId }
-            .mapValues { (_, list) -> MoneyMath.roundCents(list.sumOf { it.netExpenseCny }) }
-        if (currentByCat.isEmpty()) return emptyList()
-
-        // Trailing 3 complete cycles baseline per category
-        val baselineSamples = mutableMapOf<String, MutableList<Double>>()
-        for (offset in -3..-1) {
-            val (py, pm) = BillingCycleEngine.shiftAnchor(currentCycle.anchorYear, currentCycle.anchorMonth, offset)
+        val prevStarts = LongArray(3)
+        val prevEnds = LongArray(3)
+        for (i in 0 until 3) {
+            val (py, pm) = BillingCycleEngine.shiftAnchor(currentCycle.anchorYear, currentCycle.anchorMonth, i - 3)
             val prevCycle = BillingCycleEngine.cycleFor(py, pm, currentCycle.paydayStartDay)
-            val prevTxs = BillingCycleEngine.filterTransactionsInCycle(allTransactions, ledgerId, prevCycle)
-            val prevCatTotals = prevTxs.filter { it.type == "EXPENSE" }
-                .groupBy { it.categoryId }
-                .mapValues { (_, list) -> MoneyMath.roundCents(list.sumOf { it.netExpenseCny }) }
-            prevCatTotals.forEach { (catId, sum) ->
-                if (sum > 0.0) {
-                    baselineSamples.getOrPut(catId) { mutableListOf() }.add(sum)
+            prevStarts[i] = prevCycle.startMillis
+            prevEnds[i] = prevCycle.endMillis
+        }
+        val curStart = currentCycle.startMillis
+        val curEnd = currentCycle.endMillis
+        val minStart = prevStarts[0]
+        val maxEnd = curEnd
+
+        val currentByCatCents = HashMap<String, Long>(16)
+        val prevByCatCents = Array(3) { HashMap<String, Long>(16) }
+
+        for (i in allTransactions.indices) {
+            val tx = allTransactions[i]
+            if (tx.ledgerId != ledgerId || tx.type != "EXPENSE") continue
+            val ts = tx.timestamp
+            if (ts < minStart || ts > maxEnd) continue
+            val netCents = MoneyMath.toCents(tx.netExpenseCny)
+            if (netCents <= 0L) continue
+            if (ts in curStart..curEnd) {
+                currentByCatCents[tx.categoryId] = (currentByCatCents[tx.categoryId] ?: 0L) + netCents
+            } else {
+                for (b in 2 downTo 0) {
+                    if (ts in prevStarts[b]..prevEnds[b]) {
+                        val map = prevByCatCents[b]
+                        map[tx.categoryId] = (map[tx.categoryId] ?: 0L) + netCents
+                        break
+                    }
                 }
             }
         }
+        if (currentByCatCents.isEmpty()) return emptyList()
 
-        return currentByCat.mapNotNull { (catId, curAmt) ->
-            val samples = baselineSamples[catId].orEmpty()
-            if (samples.isEmpty()) return@mapNotNull null
-            val baselineAvg = MoneyMath.roundCents(samples.average())
-            if (baselineAvg < minBaselineThreshold || curAmt < baselineAvg * 1.35) return@mapNotNull null
+        val alerts = ArrayList<SpendingAnomalyAlert>()
+        currentByCatCents.forEach { (catId, curCents) ->
+            var sampleSumCents = 0L
+            var sampleCount = 0
+            for (b in 0 until 3) {
+                val c = prevByCatCents[b][catId] ?: 0L
+                if (c > 0L) {
+                    sampleSumCents += c
+                    sampleCount++
+                }
+            }
+            if (sampleCount == 0) return@forEach
+            val curAmt = MoneyMath.fromCents(curCents)
+            val baselineAvg = MoneyMath.roundCents(MoneyMath.fromCents(sampleSumCents) / sampleCount)
+            if (baselineAvg < minBaselineThreshold || curAmt < baselineAvg * 1.35) return@forEach
             val spikePct = MoneyMath.roundCents(((curAmt - baselineAvg) / baselineAvg) * 100.0)
-            SpendingAnomalyAlert(
-                category = FinanceCatalog.findCategory(catId),
-                currentAmount = curAmt,
-                baselineAvg = baselineAvg,
-                spikePct = spikePct
+            alerts.add(
+                SpendingAnomalyAlert(
+                    category = FinanceCatalog.findCategory(catId),
+                    currentAmount = curAmt,
+                    baselineAvg = baselineAvg,
+                    spikePct = spikePct
+                )
             )
-        }.sortedByDescending { it.spikePct }
+        }
+        alerts.sortByDescending { it.spikePct }
+        return alerts
     }
 
     const val TAG_SLICE_PREFIX = "tag::"
@@ -518,12 +741,12 @@ object HabitAnalyticsEngine {
         if (categoryId == null && tag == null) return txs
         return txs.filter { tx ->
             val catOk = categoryId == null || tx.categoryId == categoryId
-            val tagOk = when (tag) {
+            if (!catOk) return@filter false
+            when (tag) {
                 null -> true
-                "__untagged__" -> tx.parsedTags.isEmpty()
-                else -> tag in tx.parsedTags
+                "__untagged__" -> tx.tagsCsv.isBlank() || tx.parsedTags.isEmpty()
+                else -> tx.tagsCsv.isNotBlank() && tag in tx.parsedTags
             }
-            catOk && tagOk
         }
     }
 
@@ -537,20 +760,24 @@ object HabitAnalyticsEngine {
         prevYearTxs: List<TransactionEntity>,
         targetType: String
     ): List<CategoryStat> {
-        fun bucketize(txs: List<TransactionEntity>): Map<String, Pair<Double, Int>> {
-            val map = linkedMapOf<String, Pair<Double, Int>>()
-            txs.filter { it.type == targetType }.forEach { tx ->
-                val amt = flowAmount(tx, targetType)
-                if (amt > 0.0) {
-                    val tags = tx.parsedTags
-                    if (tags.isEmpty()) {
-                        val prev = map["__untagged__"]
-                        map["__untagged__"] = MoneyMath.roundCents((prev?.first ?: 0.0) + amt) to ((prev?.second ?: 0) + 1)
-                    } else {
-                        tags.forEach { tag ->
-                            val prev = map[tag]
-                            map[tag] = MoneyMath.roundCents((prev?.first ?: 0.0) + amt) to ((prev?.second ?: 0) + 1)
-                        }
+        fun bucketize(txs: List<TransactionEntity>): LinkedHashMap<String, CentsCountAcc> {
+            val map = LinkedHashMap<String, CentsCountAcc>()
+            for (i in txs.indices) {
+                val tx = txs[i]
+                if (tx.type != targetType) continue
+                val amtCents = MoneyMath.toCents(flowAmount(tx, targetType))
+                if (amtCents <= 0L) continue
+                val tags = tx.parsedTags
+                if (tags.isEmpty()) {
+                    val acc = map["__untagged__"]
+                    if (acc == null) map["__untagged__"] = CentsCountAcc(amtCents, 1)
+                    else { acc.cents += amtCents; acc.count++ }
+                } else {
+                    for (t in tags.indices) {
+                        val tag = tags[t]
+                        val acc = map[tag]
+                        if (acc == null) map[tag] = CentsCountAcc(amtCents, 1)
+                        else { acc.cents += amtCents; acc.count++ }
                     }
                 }
             }
@@ -559,18 +786,20 @@ object HabitAnalyticsEngine {
 
         val currentMap = bucketize(currentTxs)
         if (currentMap.isEmpty()) return emptyList()
-        val prevMap = bucketize(prevPeriodTxs)
-        val yoyMap = bucketize(prevYearTxs)
+        val prevMap = if (prevPeriodTxs.isEmpty()) emptyMap() else bucketize(prevPeriodTxs)
+        val yoyMap = if (prevYearTxs.isEmpty()) emptyMap() else bucketize(prevYearTxs)
 
         val sorted = currentMap.entries
-            .filter { it.value.first > 0.0 }
-            .sortedByDescending { it.value.first }
+            .filter { it.value.cents > 0L }
+            .sortedByDescending { it.value.cents }
 
-        val grandTotal = sorted.sumOf { it.value.first }.coerceAtLeast(0.01)
+        var grandTotalCents = 0L
+        sorted.forEach { grandTotalCents += it.value.cents }
+        val grandTotal = MoneyMath.fromCents(grandTotalCents).coerceAtLeast(0.01)
         val palette = FinanceCatalog.customColorPalette
 
-        return sorted.mapIndexed { idx, (tagKey, pair) ->
-            val (sum, count) = pair
+        return sorted.mapIndexed { idx, (tagKey, acc) ->
+            val sum = MoneyMath.fromCents(acc.cents)
             val isUntagged = tagKey == "__untagged__"
             val displayName = if (isUntagged) "未打标签" else "#$tagKey"
             val colorHex = if (isUntagged) 0xFF7D7A74L else palette[idx % palette.size]
@@ -582,13 +811,15 @@ object HabitAnalyticsEngine {
                 color = androidx.compose.ui.graphics.Color(colorHex),
                 keywords = emptyList()
             )
+            val prevAmt = prevMap[tagKey]?.let { MoneyMath.fromCents(it.cents) } ?: 0.0
+            val yoyAmt = yoyMap[tagKey]?.let { MoneyMath.fromCents(it.cents) } ?: 0.0
             CategoryStat(
                 category = pseudoCat,
                 amount = sum,
-                txCount = count,
+                txCount = acc.count,
                 sharePct = ((sum / grandTotal) * 100.0).toFloat(),
-                momDeltaPct = computePercentDelta(sum, prevMap[tagKey]?.first ?: 0.0),
-                yoyDeltaPct = computePercentDelta(sum, yoyMap[tagKey]?.first ?: 0.0)
+                momDeltaPct = computePercentDelta(sum, prevAmt),
+                yoyDeltaPct = computePercentDelta(sum, yoyAmt)
             )
         }
     }
@@ -597,21 +828,25 @@ object HabitAnalyticsEngine {
         txs: List<TransactionEntity>,
         targetType: String
     ): List<TagStat> {
-        val buckets = mutableMapOf<String, MutableList<Pair<TransactionEntity, Double>>>()
-        txs.filter { it.type == targetType }.forEach { tx ->
-            val amt = flowAmount(tx, targetType)
-            if (amt > 0.0) {
-                tx.parsedTags.forEach { tag ->
-                    buckets.getOrPut(tag) { mutableListOf() }.add(tx to amt)
-                }
+        class TagAcc(var totalCents: Long = 0L, var count: Int = 0, val byCat: HashMap<String, Long> = HashMap(4))
+        val buckets = HashMap<String, TagAcc>()
+        for (i in txs.indices) {
+            val tx = txs[i]
+            if (tx.type != targetType || tx.tagsCsv.isBlank()) continue
+            val amtCents = MoneyMath.toCents(flowAmount(tx, targetType))
+            if (amtCents <= 0L) continue
+            val tags = tx.parsedTags
+            for (t in tags.indices) {
+                val tag = tags[t]
+                val acc = buckets.getOrPut(tag) { TagAcc() }
+                acc.totalCents += amtCents
+                acc.count++
+                acc.byCat[tx.categoryId] = (acc.byCat[tx.categoryId] ?: 0L) + amtCents
             }
         }
-        return buckets.map { (tag, pairs) ->
-            val sum = MoneyMath.roundCents(pairs.sumOf { it.second })
-            val topCat = pairs.groupBy { it.first.categoryId }
-                .maxByOrNull { (_, grp) -> grp.sumOf { it.second } }
-                ?.key ?: "other_exp"
-            TagStat(tag = tag, amount = sum, txCount = pairs.size, topCategoryId = topCat)
+        return buckets.map { (tag, acc) ->
+            val topCat = acc.byCat.maxByOrNull { it.value }?.key ?: "other_exp"
+            TagStat(tag = tag, amount = MoneyMath.fromCents(acc.totalCents), txCount = acc.count, topCategoryId = topCat)
         }.sortedByDescending { it.amount }
     }
 
@@ -650,13 +885,15 @@ data class LedgerFilterCriteria(
     val sortOrder: LedgerSortOrder = LedgerSortOrder.TIME_DESC
 ) {
     val activeDimensionCount: Int
-        get() = listOf(
-            accountIds.isNotEmpty(),
-            currencies.isNotEmpty(),
-            tags.isNotEmpty(),
-            minAmount != null || maxAmount != null,
-            sortOrder != LedgerSortOrder.TIME_DESC
-        ).count { it }
+        get() {
+            var count = 0
+            if (accountIds.isNotEmpty()) count++
+            if (currencies.isNotEmpty()) count++
+            if (tags.isNotEmpty()) count++
+            if (minAmount != null || maxAmount != null) count++
+            if (sortOrder != LedgerSortOrder.TIME_DESC) count++
+            return count
+        }
 }
 
 data class LedgerFilterResult(
@@ -672,29 +909,69 @@ object MultiFilterEngine {
         criteria: LedgerFilterCriteria
     ): LedgerFilterResult {
         val q = criteria.searchQuery.trim()
-        val filtered = transactions.filter { tx ->
-            val matchesType = when (criteria.typeFilter) {
+        val hasQuery = q.isNotEmpty()
+        val qTag = if (hasQuery) q.removePrefix("#") else ""
+        val hasAccountFilter = criteria.accountIds.isNotEmpty()
+        val hasCurrencyFilter = criteria.currencies.isNotEmpty()
+        val hasTagFilter = criteria.tags.isNotEmpty()
+        val minAmt = criteria.minAmount
+        val maxAmt = criteria.maxAmount
+        val typeFilter = criteria.typeFilter
+
+        val filtered = ArrayList<TransactionEntity>(transactions.size)
+        var netExpCents = 0L
+        var incCents = 0L
+        var refundCents = 0L
+
+        for (i in transactions.indices) {
+            val tx = transactions[i]
+            val matchesType = when (typeFilter) {
                 LedgerTypeFilter.ALL -> true
                 LedgerTypeFilter.EXPENSE -> tx.type == "EXPENSE"
                 LedgerTypeFilter.INCOME -> tx.type == "INCOME"
                 LedgerTypeFilter.REFUND -> tx.type == "REFUND"
                 LedgerTypeFilter.REIMBURSE -> tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA"
             }
-            val matchesAccount = criteria.accountIds.isEmpty() ||
-                tx.accountId in criteria.accountIds ||
-                (tx.targetAccountId != null && tx.targetAccountId in criteria.accountIds)
-            val matchesCurrency = criteria.currencies.isEmpty() || tx.currencyCode in criteria.currencies
-            val txTags = tx.parsedTags
-            val matchesTags = criteria.tags.isEmpty() || criteria.tags.all { it in txTags }
-            val effectiveAmt = if (tx.type == "EXPENSE") tx.netExpenseCny else tx.amountCny
-            val matchesMin = criteria.minAmount == null || effectiveAmt >= criteria.minAmount - 0.001
-            val matchesMax = criteria.maxAmount == null || effectiveAmt <= criteria.maxAmount + 0.001
-            val matchesQuery = q.isBlank() ||
-                tx.note.contains(q, ignoreCase = true) ||
-                FinanceCatalog.findCategory(tx.categoryId).name.contains(q, ignoreCase = true) ||
-                txTags.any { it.contains(q.removePrefix("#"), ignoreCase = true) }
+            if (!matchesType) continue
 
-            matchesType && matchesAccount && matchesCurrency && matchesTags && matchesMin && matchesMax && matchesQuery
+            if (hasAccountFilter &&
+                tx.accountId !in criteria.accountIds &&
+                (tx.targetAccountId == null || tx.targetAccountId !in criteria.accountIds)
+            ) continue
+
+            if (hasCurrencyFilter && tx.currencyCode !in criteria.currencies) continue
+
+            if (minAmt != null || maxAmt != null) {
+                val effectiveAmt = if (tx.type == "EXPENSE") tx.netExpenseCny else tx.amountCny
+                if (minAmt != null && effectiveAmt < minAmt - 0.001) continue
+                if (maxAmt != null && effectiveAmt > maxAmt + 0.001) continue
+            }
+
+            // Lazy tag parsing: skip CSV split unless tag filter or query needs it
+            var cachedTags: List<String>? = null
+            if (hasTagFilter) {
+                if (tx.tagsCsv.isBlank()) continue
+                val tags = tx.parsedTags
+                cachedTags = tags
+                if (!criteria.tags.all { it in tags }) continue
+            }
+
+            if (hasQuery) {
+                val matchedNoteOrCat = tx.note.contains(q, ignoreCase = true) ||
+                    FinanceCatalog.findCategory(tx.categoryId).name.contains(q, ignoreCase = true)
+                if (!matchedNoteOrCat) {
+                    if (tx.tagsCsv.isBlank()) continue
+                    val tags = cachedTags ?: tx.parsedTags
+                    if (!tags.any { it.contains(qTag, ignoreCase = true) }) continue
+                }
+            }
+
+            filtered.add(tx)
+            when (tx.type) {
+                "EXPENSE" -> netExpCents += MoneyMath.toCents(tx.netExpenseCny)
+                "INCOME" -> incCents += MoneyMath.toCents(tx.amountCny)
+                "REFUND" -> refundCents += MoneyMath.toCents(tx.amountCny)
+            }
         }
 
         val sorted = when (criteria.sortOrder) {
@@ -704,15 +981,11 @@ object MultiFilterEngine {
             LedgerSortOrder.AMOUNT_ASC -> filtered.sortedBy { if (it.type == "EXPENSE") it.netExpenseCny else it.amountCny }
         }
 
-        val netExp = MoneyMath.roundCents(sorted.sumOf { it.netExpenseCny })
-        val inc = MoneyMath.roundCents(sorted.filter { it.type == "INCOME" }.sumOf { it.amountCny })
-        val refund = MoneyMath.roundCents(sorted.filter { it.type == "REFUND" }.sumOf { it.amountCny })
-
         return LedgerFilterResult(
             transactions = sorted,
-            netExpense = netExp,
-            totalIncome = inc,
-            totalRefund = refund
+            netExpense = MoneyMath.fromCents(netExpCents),
+            totalIncome = MoneyMath.fromCents(incCents),
+            totalRefund = MoneyMath.fromCents(refundCents)
         )
     }
 }

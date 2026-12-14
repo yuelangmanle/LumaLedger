@@ -128,7 +128,7 @@ fun StatsScreen(
     val analyticsBundle by produceState(
         initialValue = StatsAnalyticsSnapshot(),
         key1 = state.allTransactions,
-        key2 = Triple(ledgerId, state.selectedYear, state.selectedMonth),
+        key2 = listOf(ledgerId, state.selectedYear, state.selectedMonth, state.prefs.paydayStartDay, state.prefs.customCategories),
         key3 = Triple(periodIdx, targetType, filterCategoryId to filterTag)
     ) {
         value = withContext(Dispatchers.Default) {

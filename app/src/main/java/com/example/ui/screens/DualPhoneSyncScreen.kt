@@ -63,6 +63,8 @@ import com.example.sync.DualPhoneSyncPhase
 import com.example.sync.DualPhoneSyncUiState
 import com.example.sync.LumaNfcController
 import com.example.sync.SyncPairingTicket
+import com.example.sync.SyncTransferDirection
+import com.example.sync.SyncTransferProgress
 import com.example.sync.SyncTransportChannel
 import com.example.sync.SyncTriggerMethod
 import com.example.sync.TrustedSyncDevice
@@ -141,6 +143,16 @@ fun DualPhoneSyncScreen(
         }
     }
 
+    val btDiscoverableLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { res ->
+        if (res.resultCode > 0) {
+            onShowToast("已开启蓝牙可被发现（${res.resultCode}秒），另一台未配对手机现在可直接搜索到本机", false)
+        } else {
+            onShowToast("未开启蓝牙可见，若两台手机尚未配对建议先开启或在系统蓝牙中配对", true)
+        }
+    }
+
     fun requestChannelPermissionIfNeeded(channel: SyncTransportChannel, onGranted: () -> Unit) {
         when (channel) {
             SyncTransportChannel.LAN_WIFI -> onGranted()
@@ -215,9 +227,16 @@ fun DualPhoneSyncScreen(
                 syncState.phase == DualPhoneSyncPhase.DISCOVERING
             ) {
                 LumaNfcController.disableHostTapBroadcast(activity)
-                LumaNfcController.enableReaderMode(activity) { ticket ->
-                    coordinator.connectWithTicket(ticket, sourceLabel = "NFC 碰一碰")
-                }
+                LumaNfcController.enableReaderMode(
+                    activity = activity,
+                    onTicketReceived = { ticket ->
+                        coordinator.connectWithTicket(ticket, sourceLabel = "NFC 碰一碰")
+                    },
+                    onProximityNotice = { notice ->
+                        coordinator.reportNfcProximityHint(notice)
+                        onShowToast(notice, true)
+                    }
+                )
             }
         }
         onDispose {
@@ -438,7 +457,16 @@ fun DualPhoneSyncScreen(
                                     coordinator.selectPreferredTransport(ch)
                                 }
                             },
-                            onToggleAutoFallback = coordinator::setAutoFallbackEnabled
+                            onToggleAutoFallback = coordinator::setAutoFallbackEnabled,
+                            onRequestBluetoothDiscoverable = {
+                                requestChannelPermissionIfNeeded(SyncTransportChannel.BLUETOOTH) {
+                                    runCatching {
+                                        btDiscoverableLauncher.launch(coordinator.createBluetoothDiscoverableIntent())
+                                    }.onFailure {
+                                        onShowToast("无法唤起系统蓝牙可见弹窗：${it.message}", true)
+                                    }
+                                }
+                            }
                         )
                     }
 
@@ -573,6 +601,61 @@ private fun NfcTriggerHeroCard(
                 handshakeEventId = syncState.handshakeEventId,
                 activeChannels = syncState.activeHostingChannels
             )
+
+            // Explicit NFC Role Pill so user always knows which phone is Emitter vs Reader
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (isHosting) luma.incomeGreen.copy(alpha = 0.13f)
+                        else luma.champagne.copy(alpha = 0.12f)
+                    )
+                    .border(
+                        width = 0.8.dp,
+                        color = if (isHosting) luma.incomeGreen.copy(alpha = 0.38f)
+                        else luma.champagne.copy(alpha = 0.34f),
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(if (isHosting) luma.incomeGreen else luma.champagne)
+                )
+                Text(
+                    text = if (isHosting) {
+                        "当前角色：发射主机（120B分片 HCE 广播中）· 请用另一台未点主机的手机背部轻贴"
+                    } else {
+                        "当前角色：感应接收端（Reader 已就绪）· 请另一台先点下方「作为主机」，再背靠背轻贴 1 秒"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isHosting) luma.incomeGreen else luma.champagne,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (!syncState.nfcProximityHint.isNullOrBlank() && !isHosting) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(luma.expenseCoral.copy(alpha = 0.12f))
+                        .border(0.8.dp, luma.expenseCoral.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 11.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = syncState.nfcProximityHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.expenseCoral,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
 
             Text(
                 text = syncState.statusMessage,
@@ -870,9 +953,14 @@ private fun CodeAndDiscoveryHeroCard(
 private fun UnderlyingTransportCard(
     syncState: DualPhoneSyncUiState,
     onSelectChannel: (SyncTransportChannel) -> Unit,
-    onToggleAutoFallback: (Boolean) -> Unit
+    onToggleAutoFallback: (Boolean) -> Unit,
+    onRequestBluetoothDiscoverable: () -> Unit
 ) {
     val luma = LocalLumaColors.current
+    val p2pFastJoinReady = syncState.activeTicket?.p2pSsid?.isNotBlank() == true
+    val showBtDiscoverableHelper = syncState.preferredTransport == SyncTransportChannel.BLUETOOTH ||
+        SyncTransportChannel.BLUETOOTH in syncState.activeHostingChannels
+
     LumaGlassCard(contentPadding = 16.dp) {
         Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
             Row(
@@ -909,7 +997,8 @@ private fun UnderlyingTransportCard(
                         )
                         SyncTransportChannel.WIFI_DIRECT -> Triple(
                             LumaIcons.Sensors,
-                            if (syncState.wifiDirectReady) "已就绪" else "点此授权",
+                            if (p2pFastJoinReady) "免弹窗就绪"
+                            else if (syncState.wifiDirectReady) "已就绪" else "点此授权",
                             syncState.wifiDirectReady
                         )
                         SyncTransportChannel.BLUETOOTH -> Triple(
@@ -930,6 +1019,41 @@ private fun UnderlyingTransportCard(
                             .testTag("sync_channel_${channel.name.lowercase()}")
                     )
                 }
+            }
+
+            if (p2pFastJoinReady) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(luma.incomeGreen.copy(alpha = 0.12f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(luma.incomeGreen)
+                    )
+                    Text(
+                        text = "Wi-Fi 直连群组热点已创建，对端扫码/碰一碰可免系统确认弹窗极速接入",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.incomeGreen
+                    )
+                }
+            }
+
+            if (showBtDiscoverableHelper) {
+                LumaFrostedButton(
+                    text = "开启蓝牙可被发现（300秒 · 未配对手机必点）",
+                    icon = LumaIcons.Bluetooth,
+                    onClick = onRequestBluetoothDiscoverable,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sync_bt_discoverable_btn")
+                )
             }
 
             HorizontalDivider(color = luma.hairline)
@@ -1201,55 +1325,34 @@ private fun LiveSyncProgressCard(
     syncState: DualPhoneSyncUiState,
     onCancel: () -> Unit
 ) {
-    val luma = LocalLumaColors.current
-    LumaGlassCard(contentPadding = 18.dp) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(34.dp),
-                strokeWidth = 3.dp,
-                color = luma.champagne
+    val effectiveProgress = syncState.transferProgress ?: SyncTransferProgress(
+        direction = when (syncState.phase) {
+            DualPhoneSyncPhase.CONNECTING -> SyncTransferDirection.CONNECTING
+            DualPhoneSyncPhase.EXCHANGING -> SyncTransferDirection.HANDSHAKING
+            DualPhoneSyncPhase.COMMITTING -> SyncTransferDirection.DIFFING
+            else -> SyncTransferDirection.COMPLETED
+        },
+        channel = syncState.activeConnectedChannel ?: syncState.preferredTransport,
+        peerName = syncState.diffReport?.peerDeviceName.orEmpty()
+    )
+
+    LumaGlassCard(contentPadding = 16.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SyncTransferBeamStage(
+                progress = effectiveProgress,
+                localDeviceName = syncState.localDeviceName,
+                statusMessage = syncState.statusMessage,
+                activeFailoverNote = syncState.activeFailoverNote
             )
-            Text(
-                text = when (syncState.phase) {
-                    DualPhoneSyncPhase.CONNECTING -> "正在建立近场直连通道…"
-                    DualPhoneSyncPhase.EXCHANGING -> "HMAC 加密握手与双向快照传输中…"
-                    else -> "正在原子写入去重账单…"
-                },
-                style = MaterialTheme.typography.titleSmall,
-                color = luma.textPrimary,
-                fontWeight = FontWeight.Bold
-            )
-            Text(
-                text = syncState.statusMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = luma.textSecondary
-            )
-            if (!syncState.activeFailoverNote.isNullOrBlank()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(luma.champagne.copy(alpha = 0.14f))
-                        .border(0.8.dp, luma.champagne.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = "自动兜底中：${syncState.activeFailoverNote}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.champagne,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
+
             if (syncState.phase != DualPhoneSyncPhase.COMMITTING) {
                 LumaFrostedButton(
-                    text = "取消连接",
+                    text = "取消当前传输",
                     icon = LumaIcons.Close,
                     onClick = onCancel,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sync_cancel_transfer_btn")
                 )
             }
         }

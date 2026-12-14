@@ -7,10 +7,29 @@ import kotlin.math.round
  * Prevents binary floating-point drift (e.g. 0.1 + 0.2 = 0.30000000000000004) across balances and splits.
  */
 object MoneyMath {
+    private const val MAX_FINANCE_CENTS: Long = 99_999_999_999L // ¥999,999,999.99 safe ceiling
+
+    fun toCents(value: Double): Long {
+        if (!value.isFinite()) return 0L
+        val scaled = value * 100.0
+        return when {
+            scaled >= MAX_FINANCE_CENTS.toDouble() -> MAX_FINANCE_CENTS
+            scaled <= -MAX_FINANCE_CENTS.toDouble() -> -MAX_FINANCE_CENTS
+            else -> round(scaled).toLong()
+        }
+    }
+
+    fun fromCents(cents: Long): Double {
+        if (cents == 0L) return 0.0
+        val clamped = cents.coerceIn(-MAX_FINANCE_CENTS, MAX_FINANCE_CENTS)
+        return clamped / 100.0
+    }
 
     fun roundCents(value: Double): Double {
         if (!value.isFinite()) return 0.0
-        return round(value * 100.0) / 100.0
+        val cents = toCents(value)
+        // Strictly normalize -0.0 to +0.0 so UI never formats "-¥0.00"
+        return if (cents == 0L) 0.0 else cents / 100.0
     }
 
     /**
@@ -60,7 +79,8 @@ object MoneyMath {
     }
 
     /**
-     * Evaluates a simple +/- financial expression and returns a non-negative cent-rounded Double.
+     * Evaluates a simple +/- financial expression and returns a non-negative cent-rounded Double
+     * immune to IEEE-754 drift, -0.0, and Long overflow on pasted huge numbers.
      */
     fun evaluateExpression(expr: String): Double {
         val clean = expr.trim()
@@ -74,7 +94,9 @@ object MoneyMath {
                 if (num.isNotEmpty()) {
                     val v = num.toString().toDoubleOrNull()
                     if (v != null && v.isFinite()) {
-                        totalCents += sign * round(v * 100.0).toLong()
+                        val termCents = toCents(v)
+                        val signedTerm = sign * termCents
+                        totalCents = (totalCents + signedTerm).coerceIn(-MAX_FINANCE_CENTS, MAX_FINANCE_CENTS)
                     }
                     num.clear()
                 }
@@ -94,7 +116,7 @@ object MoneyMath {
                 }
             }
             flush()
-            (totalCents.coerceAtLeast(0L)) / 100.0
+            fromCents(totalCents.coerceAtLeast(0L))
         } catch (_: Exception) {
             0.0
         }

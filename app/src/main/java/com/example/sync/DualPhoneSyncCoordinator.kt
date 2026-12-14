@@ -1,6 +1,7 @@
 package com.example.sync
 
 import android.content.Context
+import android.content.Intent
 import android.net.wifi.p2p.WifiP2pInfo
 import android.os.Build
 import android.util.Log
@@ -63,13 +64,15 @@ data class DualPhoneSyncUiState(
     val activeTicket: SyncPairingTicket? = null,
     val activeFailoverNote: String? = null,
     val activeConnectedChannel: SyncTransportChannel? = null,
+    val transferProgress: SyncTransferProgress? = null,
+    val nfcProximityHint: String? = null,
     val handshakeEventId: Long = 0L,
     val handshakeTriggerLabel: String = "",
     val discoveredPeers: List<DiscoveredSyncPeer> = emptyList(),
     val trustedDevices: List<TrustedSyncDevice> = emptyList(),
     val strictTrustedOnlyMode: Boolean = false,
     val pendingStranger: PendingStrangerApproval? = null,
-    val statusMessage: String = "NFC 碰一碰仅在当前页面生效，绝不误触地铁或门禁卡；轻触另一台光羽手机背部即可直接握手传输",
+    val statusMessage: String = "一台点击「作为主机发射」，另一台停留在当前页直接轻贴背部即可 NFC 碰一碰握手",
     val diffReport: SyncDiffReport? = null,
     val commitSummary: SyncCommitSummary? = null,
     val errorMessage: String? = null
@@ -94,9 +97,9 @@ data class DualPhoneSyncUiState(
  * Stateful coordinator separating Pairing Triggers (In-App NFC Tap / QR Code / Code & Discovery)
  * from Underlying Data Transports (LAN Wi-Fi / Wi-Fi Direct / Bluetooth) with:
  *  - Concurrent multi-channel hosting sharing ONE 6-digit HMAC session PIN
+ *  - Real-time chunked byte-level Send/Receive transfer progress driving the directional transfer animation
  *  - Deterministic client-side automatic failover along the user's chosen channel chain
- *  - Zero-leak stranger gating (rejects or requires explicit user consent BEFORE sending any ledger bytes)
- *  - Persistent trusted devices with automatic cross-transport identity merging by stable deviceId
+ *  - Zero-leak stranger gating & persistent trusted devices unified across all transports
  */
 class DualPhoneSyncCoordinator(
     private val context: Context,
@@ -111,6 +114,7 @@ class DualPhoneSyncCoordinator(
 
     private var activeExchangeJob: Job? = null
     private var hostConnectionClaimed = AtomicBoolean(false)
+    private val commitInProgress = AtomicBoolean(false)
     private var pendingHostApprovalDeferred: CompletableDeferred<Boolean>? = null
     private var pendingClientApprovalTicket: Pair<SyncPairingTicket, String>? = null
     private var pendingManualPeerPin: String = ""
@@ -141,14 +145,27 @@ class DualPhoneSyncCoordinator(
         )
     }
 
+    fun createBluetoothDiscoverableIntent(): Intent =
+        transport.createBluetoothDiscoverableIntent(300)
+
+    fun reportNfcProximityHint(message: String) {
+        _state.update {
+            it.copy(
+                handshakeEventId = System.currentTimeMillis(),
+                nfcProximityHint = message,
+                statusMessage = message
+            )
+        }
+    }
+
     private fun isDeviceTrusted(
         deviceId: String = "",
         btAddress: String = "",
         p2pAddress: String = ""
     ): Boolean {
         val cleanId = deviceId.trim()
-        val cleanBt = btAddress.trim().takeUnless { it == SyncPairingTicket.INVALID_BT_MAC }.orEmpty()
-        val cleanP2p = p2pAddress.trim()
+        val cleanBt = btAddress.trim().takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
+        val cleanP2p = p2pAddress.trim().takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
         if (cleanId.isBlank() && cleanBt.isBlank() && cleanP2p.isBlank()) return false
         return _state.value.trustedDevices.any { d ->
             (cleanId.isNotBlank() && d.deviceId.equals(cleanId, ignoreCase = true)) ||
@@ -163,6 +180,7 @@ class DualPhoneSyncCoordinator(
             _state.update {
                 it.copy(
                     triggerMethod = method,
+                    nfcProximityHint = null,
                     statusMessage = hostingGuidanceFor(method, it.activeHostingChannels)
                 )
             }
@@ -175,6 +193,7 @@ class DualPhoneSyncCoordinator(
                 localLanIp = hw.localLanIp,
                 bluetoothReady = hw.bluetoothEnabled && hw.bluetoothPermitted,
                 wifiDirectReady = hw.wifiDirectPermitted,
+                nfcProximityHint = null,
                 errorMessage = null,
                 statusMessage = idleGuidanceFor(method, it.preferredTransport)
             )
@@ -234,11 +253,6 @@ class DualPhoneSyncCoordinator(
         }
     }
 
-    /**
-     * Starts unified multi-channel Hosting for ANY trigger (In-App NFC Tap, QR Code, or Copyable Ticket):
-     * Binds the user's preferred underlying channel first, and when [autoFallbackEnabled] is true,
-     * concurrently opens available fallback listeners sharing the EXACT SAME 6-digit HMAC session PIN!
-     */
     fun startUnifiedHosting() {
         clearPendingApprovals()
         stopActiveTransports()
@@ -280,7 +294,8 @@ class DualPhoneSyncCoordinator(
             _state.update {
                 it.copy(
                     handshakeEventId = System.currentTimeMillis(),
-                    handshakeTriggerLabel = "已接入 ${conn.channel.label}"
+                    handshakeTriggerLabel = "已接入 ${conn.channel.label}",
+                    nfcProximityHint = null
                 )
             }
             runBidirectionalExchange(
@@ -292,13 +307,14 @@ class DualPhoneSyncCoordinator(
             )
         }
 
-        // 1. LAN Wi-Fi listener
+        // 1. LAN Wi-Fi listener (TCP + UDP Broadcast Beacon + NSD)
         if (SyncTransportChannel.LAN_WIFI in chain) {
             if (hw.localLanIp.isNotBlank()) {
                 runCatching {
                     lanPort = transport.startLanHostServer(
                         preferredPort = SyncPairingTicket.DEFAULT_LAN_PORT,
                         deviceName = deviceName,
+                        localLanIp = hw.localLanIp,
                         onClientConnected = ::handleIncomingClient,
                         onError = { err ->
                             if (_state.value.phase == DualPhoneSyncPhase.HOSTING && activeChannels.size <= 1) {
@@ -314,17 +330,19 @@ class DualPhoneSyncCoordinator(
             }
         }
 
-        // 2. Wi-Fi Direct listener
+        // 2. Wi-Fi Direct listener (creates autonomous Group Owner + updates ticket with SSID/Pass!)
         if (SyncTransportChannel.WIFI_DIRECT in chain) {
             if (hw.wifiDirectPermitted) {
                 runCatching {
                     val boundP2p = transport.startWifiDirectHostServer(
                         preferredPort = SyncPairingTicket.DEFAULT_WIFI_DIRECT_PORT,
-                        onDeviceIdentity = { name, addr ->
+                        onDeviceIdentity = { identity ->
                             val currentTicket = _state.value.activeTicket ?: return@startWifiDirectHostServer
                             val updated = currentTicket.copy(
-                                p2pName = name.ifBlank { currentTicket.p2pName },
-                                p2pAddress = addr.ifBlank { currentTicket.p2pAddress }
+                                p2pName = identity.deviceName.ifBlank { currentTicket.p2pName },
+                                p2pAddress = identity.deviceAddress.ifBlank { currentTicket.p2pAddress },
+                                p2pSsid = identity.groupSsid.ifBlank { currentTicket.p2pSsid },
+                                p2pPass = identity.groupPassphrase.ifBlank { currentTicket.p2pPass }
                             )
                             LumaNfcHceService.activeTicketUri = updated.toUriString()
                             _state.update { it.copy(activeTicket = updated) }
@@ -413,6 +431,8 @@ class DualPhoneSyncCoordinator(
                 activeHostingChannels = activeChannels,
                 activeTicket = ticket,
                 activeFailoverNote = null,
+                transferProgress = null,
+                nfcProximityHint = null,
                 pendingStranger = null,
                 errorMessage = null,
                 diffReport = null,
@@ -422,11 +442,6 @@ class DualPhoneSyncCoordinator(
         }
     }
 
-    /**
-     * Connects to a Host using a Pairing Ticket obtained from In-App NFC Tap, QR Scan, Clipboard Paste, or Manual IP.
-     * Enforces Zero-Leak Stranger Protection before initiating any connection, then executes deterministic
-     * multi-channel automatic failover along the user's selected transport chain!
-     */
     fun connectWithTicket(
         ticket: SyncPairingTicket,
         sourceLabel: String = "配对连接",
@@ -435,7 +450,6 @@ class DualPhoneSyncCoordinator(
         clearPendingApprovals()
         stopActiveTransports()
 
-        // Zero-leak stranger check BEFORE touching any socket (unless already trusted or just approved)
         val alreadyTrusted = isDeviceTrusted(
             deviceId = ticket.deviceId,
             btAddress = ticket.btAddress,
@@ -458,6 +472,7 @@ class DualPhoneSyncCoordinator(
                     phase = DualPhoneSyncPhase.STRANGER_APPROVAL,
                     handshakeEventId = System.currentTimeMillis(),
                     handshakeTriggerLabel = "检测到陌生设备",
+                    nfcProximityHint = null,
                     pendingStranger = PendingStrangerApproval(
                         deviceId = ticket.deviceId,
                         deviceName = ticket.deviceName,
@@ -503,7 +518,13 @@ class DualPhoneSyncCoordinator(
                 handshakeEventId = System.currentTimeMillis(),
                 handshakeTriggerLabel = sourceLabel,
                 activeFailoverNote = null,
+                nfcProximityHint = null,
                 pendingStranger = null,
+                transferProgress = SyncTransferProgress(
+                    direction = SyncTransferDirection.CONNECTING,
+                    channel = desiredOrder.first(),
+                    peerName = ticket.deviceName
+                ),
                 errorMessage = null,
                 diffReport = null,
                 commitSummary = null,
@@ -523,6 +544,11 @@ class DualPhoneSyncCoordinator(
                     _state.update {
                         it.copy(
                             activeFailoverNote = failoverText,
+                            transferProgress = SyncTransferProgress(
+                                direction = SyncTransferDirection.CONNECTING,
+                                channel = channel,
+                                peerName = ticket.deviceName
+                            ),
                             statusMessage = failoverText
                         )
                     }
@@ -544,6 +570,8 @@ class DualPhoneSyncCoordinator(
                                 targetP2pName = ticket.p2pName,
                                 fallbackDeviceName = ticket.deviceName,
                                 p2pPort = ticket.p2pPort,
+                                p2pSsid = ticket.p2pSsid,
+                                p2pPass = ticket.p2pPass,
                                 onStatus = { msg -> _state.update { it.copy(statusMessage = msg) } }
                             )
                         }
@@ -577,6 +605,7 @@ class DualPhoneSyncCoordinator(
                     it.copy(
                         phase = DualPhoneSyncPhase.ERROR,
                         activeFailoverNote = null,
+                        transferProgress = null,
                         errorMessage = "所有通道均未能连通：${failureReasons.joinToString("；")}。请确认对方正处于「等待连接」状态。"
                     )
                 }
@@ -607,6 +636,7 @@ class DualPhoneSyncCoordinator(
                 it.copy(
                     phase = DualPhoneSyncPhase.IDLE,
                     pendingStranger = null,
+                    transferProgress = null,
                     errorMessage = null,
                     statusMessage = "已拒绝陌生设备「${pending.deviceName}」的同步连接"
                 )
@@ -633,9 +663,10 @@ class DualPhoneSyncCoordinator(
                 localLanIp = hw.localLanIp,
                 discoveredPeers = emptyList(),
                 pendingStranger = null,
+                nfcProximityHint = null,
                 errorMessage = null,
                 statusMessage = when (channel) {
-                    SyncTransportChannel.LAN_WIFI -> "正在搜索同一 Wi-Fi / 热点下等待连接的光羽手机…"
+                    SyncTransportChannel.LAN_WIFI -> "正在通过局域网 UDP 极速广播 + NSD 搜索同网光羽手机…"
                     SyncTransportChannel.WIFI_DIRECT -> "正在搜索附近 Wi-Fi 直连设备…"
                     SyncTransportChannel.BLUETOOTH -> "正在列出已配对设备并扫描附近蓝牙手机…"
                 }
@@ -669,7 +700,7 @@ class DualPhoneSyncCoordinator(
                             st.copy(
                                 discoveredPeers = peers,
                                 statusMessage = if (peers.isEmpty()) {
-                                    "暂未发现 Wi-Fi 直连设备，请确认另一台手机也打开了同步中心"
+                                    "暂未发现 Wi-Fi 直连设备，请确认另一台手机已开启「作为主机等待」"
                                 } else {
                                     "发现 ${peers.size} 台附近设备，点击输入 6 位安全码发起无路由直连"
                                 }
@@ -688,7 +719,7 @@ class DualPhoneSyncCoordinator(
                         statusMessage = if (bonded.isNotEmpty()) {
                             "已列出 ${bonded.size} 台已配对设备，正在继续扫描附近蓝牙手机…"
                         } else {
-                            "正在扫描附近蓝牙手机，点击即可输入对方 6 位码离线直连…"
+                            "正在扫描附近蓝牙手机（若未搜到，请先在系统蓝牙配对或让主机开启蓝牙可见）…"
                         }
                     )
                 }
@@ -720,7 +751,7 @@ class DualPhoneSyncCoordinator(
                         allowFallback = false
                     ),
                     sourceLabel = "附近局域网发现",
-                    bypassStrangerGate = ! _state.value.strictTrustedOnlyMode
+                    bypassStrangerGate = !_state.value.strictTrustedOnlyMode
                 )
             }
             SyncTransportChannel.WIFI_DIRECT -> {
@@ -728,6 +759,11 @@ class DualPhoneSyncCoordinator(
                 _state.update {
                     it.copy(
                         phase = DualPhoneSyncPhase.CONNECTING,
+                        transferProgress = SyncTransferProgress(
+                            direction = SyncTransferDirection.CONNECTING,
+                            channel = SyncTransportChannel.WIFI_DIRECT,
+                            peerName = peer.displayName
+                        ),
                         errorMessage = null,
                         statusMessage = "正在与「${peer.displayName}」建立 Wi-Fi 直连…"
                     )
@@ -735,7 +771,7 @@ class DualPhoneSyncCoordinator(
                 transport.connectWifiDirectPeer(peer.p2pDeviceAddress) { ok, msg ->
                     _state.update {
                         if (ok) it.copy(statusMessage = msg)
-                        else it.copy(phase = DualPhoneSyncPhase.ERROR, errorMessage = msg)
+                        else it.copy(phase = DualPhoneSyncPhase.ERROR, transferProgress = null, errorMessage = msg)
                     }
                 }
             }
@@ -750,7 +786,7 @@ class DualPhoneSyncCoordinator(
                         allowFallback = false
                     ),
                     sourceLabel = "附近蓝牙发现",
-                    bypassStrangerGate = ! _state.value.strictTrustedOnlyMode
+                    bypassStrangerGate = !_state.value.strictTrustedOnlyMode
                 )
             }
         }
@@ -786,6 +822,7 @@ class DualPhoneSyncCoordinator(
                     _state.update {
                         it.copy(
                             phase = DualPhoneSyncPhase.ERROR,
+                            transferProgress = null,
                             errorMessage = "Wi-Fi 直连接入失败：${e.localizedMessage}"
                         )
                     }
@@ -794,7 +831,7 @@ class DualPhoneSyncCoordinator(
         }
     }
 
-    // ---------------- Unified Authenticated 2-Phase Zero-Leak Exchange ----------------
+    // ---------------- Unified Authenticated 2-Phase Zero-Leak Chunked Exchange ----------------
 
     private fun runBidirectionalExchange(
         connection: SyncStreamConnection,
@@ -809,6 +846,11 @@ class DualPhoneSyncCoordinator(
                 it.copy(
                     phase = DualPhoneSyncPhase.EXCHANGING,
                     activeConnectedChannel = connection.channel,
+                    transferProgress = SyncTransferProgress(
+                        direction = SyncTransferDirection.HANDSHAKING,
+                        channel = connection.channel,
+                        peerName = connection.peerLabel
+                    ),
                     pendingStranger = null,
                     errorMessage = null,
                     statusMessage = "已通过「${connection.channel.label}」连上 ${connection.peerLabel}，正在校验设备指纹与安全码…"
@@ -822,12 +864,34 @@ class DualPhoneSyncCoordinator(
                 }
                 val localDeviceName = _state.value.localDeviceName
                 val scopeOpts = _state.value.scopeOptions
+                var activePeerName = connection.peerLabel
+
+                fun publishProgress(dir: SyncTransferDirection, bytes: Long, total: Long) {
+                    _state.update { st ->
+                        st.copy(
+                            transferProgress = SyncTransferProgress(
+                                direction = dir,
+                                bytesTransferred = bytes,
+                                totalBytes = total,
+                                channel = connection.channel,
+                                peerName = activePeerName
+                            ),
+                            statusMessage = when (dir) {
+                                SyncTransferDirection.SENDING -> "正在向「$activePeerName」高速发送本机账单快照…"
+                                SyncTransferDirection.RECEIVING -> "正在接收「$activePeerName」发来的加密账单…"
+                                SyncTransferDirection.DIFFING -> "双端传输完成，正在智能比对并去重账单…"
+                                else -> st.statusMessage
+                            }
+                        )
+                    }
+                }
 
                 val (peerHello, remoteSnapshot, localSnapshot) = connection.use { conn ->
                     val channel = SyncFramedChannel(conn.inputStream, conn.outputStream, pin)
 
                     if (isHost) {
                         val hello = withContext(Dispatchers.IO) { channel.readClientHello() }
+                        activePeerName = hello.deviceName.ifBlank { conn.peerLabel }
                         val trusted = isDeviceTrusted(deviceId = hello.deviceId)
                         if (!trusted) {
                             if (_state.value.strictTrustedOnlyMode) {
@@ -865,22 +929,34 @@ class DualPhoneSyncCoordinator(
                             it.copy(
                                 phase = DualPhoneSyncPhase.EXCHANGING,
                                 pendingStranger = null,
-                                statusMessage = "设备信任校验通过 · 正在加密互传双向增量快照…"
+                                transferProgress = SyncTransferProgress(
+                                    direction = SyncTransferDirection.RECEIVING,
+                                    channel = conn.channel,
+                                    peerName = activePeerName
+                                ),
+                                statusMessage = "校验通过 · 正在接收「$activePeerName」发来的加密账单…"
                             )
                         }
                         val localSnap = financeRepo.buildSyncSnapshot(localDeviceName, scopeOpts)
                         val localBytes = withContext(Dispatchers.Default) {
                             SyncPayloadCodec.encodeSnapshotGzip(localSnap)
                         }
+                        val tStart = System.currentTimeMillis()
                         val remoteBytes = withContext(Dispatchers.IO) {
                             channel.sendHelloReply(localDeviceId, localDeviceName)
-                            channel.hostExchangeSnapshotAfterHello(localBytes)
+                            channel.hostExchangeSnapshotAfterHello(localBytes) { dir, transferred, total ->
+                                publishProgress(dir, transferred, total)
+                            }
                         }
+                        // Ensure ultra-fast LAN transfer still lets the user see the fluid Send/Receive animation!
+                        val elapsed = System.currentTimeMillis() - tStart
+                        if (elapsed < 650L) delay(650L - elapsed)
                         Triple(hello, SyncPayloadCodec.decodeSnapshotGzip(remoteBytes), localSnap)
                     } else {
                         val hello = withContext(Dispatchers.IO) {
                             channel.clientSendHelloAndAwaitReply(localDeviceId, localDeviceName)
                         }
+                        activePeerName = hello.deviceName.ifBlank { conn.peerLabel }
                         val trusted = isDeviceTrusted(deviceId = hello.deviceId)
                         if (!trusted && !approvedStrangerThisSession && _state.value.strictTrustedOnlyMode) {
                             withContext(Dispatchers.IO) {
@@ -892,21 +968,32 @@ class DualPhoneSyncCoordinator(
                             it.copy(
                                 phase = DualPhoneSyncPhase.EXCHANGING,
                                 pendingStranger = null,
-                                statusMessage = "主机安全校验通过 · 正在加密互传双向增量快照…"
+                                transferProgress = SyncTransferProgress(
+                                    direction = SyncTransferDirection.SENDING,
+                                    channel = conn.channel,
+                                    peerName = activePeerName
+                                ),
+                                statusMessage = "校验通过 · 正在向「$activePeerName」高速发送本机快照…"
                             )
                         }
                         val localSnap = financeRepo.buildSyncSnapshot(localDeviceName, scopeOpts)
                         val localBytes = withContext(Dispatchers.Default) {
                             SyncPayloadCodec.encodeSnapshotGzip(localSnap)
                         }
+                        val tStart = System.currentTimeMillis()
                         val remoteBytes = withContext(Dispatchers.IO) {
-                            channel.clientExchangeSnapshotAfterHello(localBytes)
+                            channel.clientExchangeSnapshotAfterHello(localBytes) { dir, transferred, total ->
+                                publishProgress(dir, transferred, total)
+                            }
                         }
+                        val elapsed = System.currentTimeMillis() - tStart
+                        if (elapsed < 650L) delay(650L - elapsed)
                         Triple(hello, SyncPayloadCodec.decodeSnapshotGzip(remoteBytes), localSnap)
                     }
                 }
 
-                // Persist & unify trusted peer identity across LAN / Wi-Fi Direct / Bluetooth!
+                publishProgress(SyncTransferDirection.DIFFING, 100L, 100L)
+
                 val resolvedPeerName = peerHello.deviceName.ifBlank { remoteSnapshot.deviceName }
                 val resolvedLanIp = when {
                     sourceTicket != null && sourceTicket.hostIp.isNotBlank() -> sourceTicket.hostIp
@@ -936,35 +1023,60 @@ class DualPhoneSyncCoordinator(
                 }
 
                 stopActiveTransports()
+                hostConnectionClaimed.set(false)
                 _state.update {
                     it.copy(
                         phase = DualPhoneSyncPhase.DIFF_PREVIEW,
                         diffReport = diff,
+                        transferProgress = SyncTransferProgress(
+                            direction = SyncTransferDirection.COMPLETED,
+                            bytesTransferred = 100L,
+                            totalBytes = 100L,
+                            channel = connection.channel,
+                            peerName = resolvedPeerName
+                        ),
                         pendingStranger = null,
                         activeFailoverNote = null,
                         errorMessage = null,
-                        statusMessage = "HMAC 校验与信任认证已通过，请核对下方去重差异预览后确认合并"
+                        statusMessage = "传输与 HMAC 校验完成，请核对下方去重差异预览后确认合并"
                     )
                 }
             } catch (rejected: UserRejectedStrangerException) {
-                stopActiveTransports()
-                _state.update {
-                    it.copy(
-                        phase = DualPhoneSyncPhase.IDLE,
-                        pendingStranger = null,
-                        activeTicket = null,
-                        activeHostingChannels = emptyList(),
-                        errorMessage = null,
-                        statusMessage = rejected.message ?: "已拒绝陌生设备同步请求"
-                    )
+                hostConnectionClaimed.set(false)
+                if (isHost && _state.value.activeTicket != null) {
+                    // Host rejected stranger -> keep hosting cleanly for real peer!
+                    _state.update {
+                        it.copy(
+                            phase = DualPhoneSyncPhase.HOSTING,
+                            pendingStranger = null,
+                            transferProgress = null,
+                            errorMessage = null,
+                            statusMessage = rejected.message ?: "已拒绝陌生设备，继续等待可信设备接入"
+                        )
+                    }
+                } else {
+                    stopActiveTransports()
+                    _state.update {
+                        it.copy(
+                            phase = DualPhoneSyncPhase.IDLE,
+                            pendingStranger = null,
+                            transferProgress = null,
+                            activeTicket = null,
+                            activeHostingChannels = emptyList(),
+                            errorMessage = null,
+                            statusMessage = rejected.message ?: "已拒绝陌生设备同步请求"
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Bidirectional exchange failed", e)
+                hostConnectionClaimed.set(false)
                 stopActiveTransports()
                 _state.update {
                     it.copy(
                         phase = DualPhoneSyncPhase.ERROR,
                         pendingStranger = null,
+                        transferProgress = null,
                         errorMessage = e.localizedMessage ?: "数据交换中断，请重试"
                     )
                 }
@@ -973,9 +1085,11 @@ class DualPhoneSyncCoordinator(
     }
 
     fun confirmAndApplyMerge() {
-        val diff = _state.value.diffReport ?: return
-        if (_state.value.phase == DualPhoneSyncPhase.COMMITTING) return
-        val policy = _state.value.balancePolicy
+        val snap = _state.value
+        val diff = snap.diffReport ?: return
+        if (snap.phase != DualPhoneSyncPhase.DIFF_PREVIEW) return
+        if (!commitInProgress.compareAndSet(false, true)) return
+        val policy = snap.balancePolicy
         _state.update {
             it.copy(
                 phase = DualPhoneSyncPhase.COMMITTING,
@@ -989,6 +1103,7 @@ class DualPhoneSyncCoordinator(
                     it.copy(
                         phase = DualPhoneSyncPhase.COMPLETED,
                         commitSummary = summary,
+                        diffReport = null,
                         statusMessage = "双向增量同步已完成"
                     )
                 }
@@ -1000,12 +1115,16 @@ class DualPhoneSyncCoordinator(
                         errorMessage = "本地合并写入失败：${e.localizedMessage}"
                     )
                 }
+            } finally {
+                commitInProgress.set(false)
             }
         }
     }
 
     fun resetToIdle() {
         clearPendingApprovals()
+        hostConnectionClaimed.set(false)
+        commitInProgress.set(false)
         activeExchangeJob?.cancel()
         stopActiveTransports()
         val hw = transport.inspectHardwareAvailability()
@@ -1016,6 +1135,8 @@ class DualPhoneSyncCoordinator(
                 activeTicket = null,
                 activeFailoverNote = null,
                 activeConnectedChannel = null,
+                transferProgress = null,
+                nfcProximityHint = null,
                 pendingStranger = null,
                 discoveredPeers = emptyList(),
                 diffReport = null,
@@ -1042,7 +1163,7 @@ class DualPhoneSyncCoordinator(
 
     private fun idleGuidanceFor(trigger: SyncTriggerMethod, channel: SyncTransportChannel): String = when (trigger) {
         SyncTriggerMethod.NFC_TAP ->
-            "NFC 碰一碰仅在应用内生效，绝不误触地铁/门禁卡；轻触另一台光羽主机背部即可秒连，优先走「${channel.label}」"
+            "一台点「开启等待碰一碰（发射）」，另一台停在此页轻贴背部即可感应握手；底层优先走「${channel.label}」"
         SyncTriggerMethod.QR_CODE ->
             "展示本机二维码供对方扫描，或直接相机扫描对方同步码；底层优先走「${channel.label}」"
         SyncTriggerMethod.CODE_OR_IP ->
@@ -1056,11 +1177,11 @@ class DualPhoneSyncCoordinator(
         val channelSummary = activeChannels.joinToString(" → ") { it.shortLabel }
         return when (trigger) {
             SyncTriggerMethod.NFC_TAP ->
-                "应用内 NFC 专属广播已就绪（底层：$channelSummary）· 轻贴另一台光羽手机背部即可直连"
+                "本机 NFC 广播已开启（底层：$channelSummary）· 另一台打开此页轻贴本机背部约 0.5 秒即可秒连"
             SyncTriggerMethod.QR_CODE ->
-                "同步二维码已生成（底层：$channelSummary）· 用另一台手机扫一扫即可开始安全传输"
+                "同步二维码已生成（底层：$channelSummary）· 用另一台手机扫一扫即可开始传输"
             SyncTriggerMethod.CODE_OR_IP ->
-                "安全口令与直连监听已就绪（底层：$channelSummary）· 复制口令或输入 6 位码即可直连"
+                "安全口令与监听已就绪（底层：$channelSummary）· 复制口令或输入 6 位码即可直连"
         }
     }
 

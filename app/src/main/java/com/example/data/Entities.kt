@@ -2,6 +2,7 @@ package com.example.data
 
 import androidx.compose.runtime.Immutable
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
 @Immutable
@@ -30,7 +31,16 @@ data class AccountEntity(
 )
 
 @Immutable
-@Entity(tableName = "transactions")
+@Entity(
+    tableName = "transactions",
+    indices = [
+        Index(value = ["ledgerId", "timestamp"], name = "idx_tx_ledger_ts"),
+        Index(value = ["timestamp", "id"], name = "idx_tx_ts_id"),
+        Index(value = ["accountId"], name = "idx_tx_account"),
+        Index(value = ["targetAccountId"], name = "idx_tx_target_account"),
+        Index(value = ["refundTargetTxId"], name = "idx_tx_refund_target")
+    ]
+)
 data class TransactionEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val ledgerId: Long,
@@ -61,7 +71,7 @@ data class TransactionEntity(
         } else 0.0
 
     val parsedTags: List<String>
-        get() = normalizeTagsList(tagsCsv)
+        get() = if (tagsCsv.isEmpty()) emptyList() else normalizeTagsList(tagsCsv)
 
     companion object {
         const val NO_ACCOUNT_ID: Long = -1L
@@ -69,16 +79,36 @@ data class TransactionEntity(
 }
 
 fun normalizeTagsCsv(raw: String): String =
-    normalizeTagsList(raw).joinToString(",")
+    if (raw.isBlank()) "" else normalizeTagsList(raw).joinToString(",")
 
-fun normalizeTagsList(raw: String): List<String> =
-    raw.split(",", "，", " ", ";", "；")
+fun normalizeTagsList(raw: String): List<String> {
+    if (raw.isBlank()) return emptyList()
+    // Fast-path single clean tag (zero regex / multi-delimiter scan overhead)
+    var hasDelimiter = false
+    for (i in raw.indices) {
+        val c = raw[i]
+        if (c == ',' || c == '，' || c == ' ' || c == ';' || c == '；') {
+            hasDelimiter = true
+            break
+        }
+    }
+    if (!hasDelimiter) {
+        val clean = raw.trim().removePrefix("#").take(24)
+        return if (clean.isEmpty()) emptyList() else listOf(clean)
+    }
+    return raw.split(",", "，", " ", ";", "；")
         .map { it.trim().removePrefix("#").take(24) }
         .filter { it.isNotBlank() }
         .distinct()
+}
 
 @Immutable
-@Entity(tableName = "budgets")
+@Entity(
+    tableName = "budgets",
+    indices = [
+        Index(value = ["ledgerId", "monthKey", "categoryId"], name = "idx_budget_lookup")
+    ]
+)
 data class BudgetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val ledgerId: Long,
@@ -89,7 +119,12 @@ data class BudgetEntity(
 )
 
 @Immutable
-@Entity(tableName = "recurring_rules")
+@Entity(
+    tableName = "recurring_rules",
+    indices = [
+        Index(value = ["enabled", "dayOfMonth"], name = "idx_recurring_enabled_dom")
+    ]
+)
 data class RecurringRuleEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -146,7 +181,12 @@ data class PendingAutoRecordEntity(
 )
 
 @Immutable
-@Entity(tableName = "quick_templates")
+@Entity(
+    tableName = "quick_templates",
+    indices = [
+        Index(value = ["useCount", "lastUsedAt"], name = "idx_template_usage")
+    ]
+)
 data class QuickTemplateEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,

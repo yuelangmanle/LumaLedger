@@ -506,6 +506,172 @@ class DualPhoneSyncEngineTest {
         assertEquals(0, coreOnlyDiff.totalOptionalExtrasCount)
     }
 
+    @Test
+    fun nfcChunkedApduTransfersLongMultiChannelTicketWithin125ByteLimitAndDetectsIdlePeer() {
+        val longTicket = SyncPairingTicket(
+            deviceId = "a1b2c3d4e5f60718",
+            deviceName = "Xiaomi 15 Ultra Pro Max",
+            hostIp = "192.168.137.188",
+            port = 39482,
+            pin = "847291",
+            p2pAddress = "aa:bb:cc:dd:ee:01",
+            p2pName = "DIRECT-Xiaomi15Ultra",
+            p2pSsid = "DIRECT-XY-LumaSyncHost2026",
+            p2pPass = "p2pPassphrase998877",
+            p2pPort = 39485,
+            btAddress = "11:22:33:44:55:66",
+            btName = "Xiaomi-15-Ultra-BT",
+            preferredTransport = SyncTransportChannel.WIFI_DIRECT,
+            allowFallback = true
+        )
+        val uri = longTicket.toUriString()
+        assertTrue("Multi-channel URI should exceed 240B to exercise multi-chunk HCE", uri.toByteArray(Charsets.UTF_8).size > 240)
+
+        val apduSizes = mutableListOf<Int>()
+        val outcome = LumaNfcHceService.readChunkedUriViaTransceive { cmd ->
+            val resp = LumaNfcHceService.handleCommandApduBytes(cmd, uri)
+            apduSizes.add(resp.size)
+            resp
+        }
+        assertTrue("Expected at least 3 APDU chunks for >240B URI", apduSizes.size >= 3)
+        assertTrue("Every HCE APDU response MUST be <= 125 bytes (was $apduSizes)", apduSizes.all { it <= 125 })
+        assertTrue(outcome is LumaNfcHceService.ReadOutcome.TicketUri)
+        val receivedUri = (outcome as LumaNfcHceService.ReadOutcome.TicketUri).uri
+        assertEquals(uri, receivedUri)
+
+        val parsed = SyncPairingTicket.parseFromUriOrText(receivedUri)
+        assertNotNull(parsed)
+        assertEquals("DIRECT-XY-LumaSyncHost2026", parsed!!.p2pSsid)
+        assertEquals("p2pPassphrase998877", parsed.p2pPass)
+        assertEquals("847291", parsed.pin)
+
+        // When peer phone is not in Host mode (empty activeUri), HCE replies 6A82 -> PeerNotBroadcasting
+        val idleOutcome = LumaNfcHceService.readChunkedUriViaTransceive { cmd ->
+            LumaNfcHceService.handleCommandApduBytes(cmd, "")
+        }
+        assertEquals(LumaNfcHceService.ReadOutcome.PeerNotBroadcasting, idleOutcome)
+    }
+
+    @Test
+    fun udpLanBeaconAndMaskedMacFilteringWorkReliably() {
+        val packet = NearFieldSyncEngine.encodeUdpBeaconPayload(
+            deviceName = "Pixel 9 Pro",
+            lanIp = "192.168.31.66",
+            tcpPort = 39482
+        )
+        val raw = String(packet, Charsets.UTF_8)
+
+        // Self-IP packets must be filtered out
+        val ignoredSelf = NearFieldSyncEngine.parseUdpBeaconPacket(
+            raw = raw,
+            senderIp = "192.168.31.66",
+            localIp = "192.168.31.66"
+        )
+        assertEquals(null, ignoredSelf)
+
+        // Remote peer packet must parse cleanly
+        val peer = NearFieldSyncEngine.parseUdpBeaconPacket(
+            raw = raw,
+            senderIp = "192.168.31.66",
+            localIp = "192.168.31.22"
+        )
+        assertNotNull(peer)
+        assertEquals("Pixel 9 Pro", peer!!.displayName)
+        assertEquals("192.168.31.66", peer.hostAddress)
+        assertEquals(39482, peer.port)
+
+        // Masked Android privacy MACs must be rejected
+        assertFalse(SyncPairingTicket.isValidHardwareMac("02:00:00:00:00:00"))
+        assertFalse(SyncPairingTicket.isValidHardwareMac("00:00:00:00:00:00"))
+        assertTrue(SyncPairingTicket.isValidHardwareMac("AA:BB:CC:DD:EE:01"))
+
+        val ticketWithMaskedMac = SyncPairingTicket(
+            deviceName = "MaskedPhone",
+            hostIp = "192.168.1.9",
+            pin = "123456",
+            p2pAddress = "02:00:00:00:00:00",
+            btAddress = "02:00:00:00:00:00",
+            p2pSsid = "DIRECT-LUMA-HOST",
+            p2pPass = "pass123456"
+        )
+        val roundTripped = SyncPairingTicket.parseFromUriOrText(ticketWithMaskedMac.toUriString())
+        assertNotNull(roundTripped)
+        assertEquals("", roundTripped!!.p2pAddress)
+        assertEquals("", roundTripped.btAddress)
+        assertEquals("DIRECT-LUMA-HOST", roundTripped.p2pSsid)
+        assertEquals("pass123456", roundTripped.p2pPass)
+    }
+
+    @Test
+    fun realLoopbackChunkedStreamEmitsMonotonicSendAndReceiveProgress() {
+        val pin = "618293"
+        // Build a large >16KB uncompressed/high-entropy payload so gzip output spans multiple 4KB chunks
+        val bigPayload = ByteArray(20_000) { idx -> ((idx * 73 + (idx / 7) * 19) and 0xFF).toByte() }
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val hostSendUpdates = mutableListOf<Long>()
+        val hostRecvUpdates = mutableListOf<Long>()
+        val clientSendUpdates = mutableListOf<Long>()
+        val clientRecvUpdates = mutableListOf<Long>()
+        val hostError = AtomicReference<Throwable>()
+        val latch = CountDownLatch(1)
+
+        Thread {
+            try {
+                server.use { ss ->
+                    ss.soTimeout = 5_000
+                    ss.accept().use { sock ->
+                        sock.soTimeout = 5_000
+                        val ch = SyncFramedChannel(sock.getInputStream(), sock.getOutputStream(), pin)
+                        val (_, received) = ch.exchangeSnapshots(
+                            localBytes = bigPayload,
+                            localDeviceName = "ChunkHost",
+                            isHost = true,
+                            localDeviceId = "chunk_host_1",
+                            onProgress = { dir, done, _ ->
+                                if (dir == SyncTransferDirection.SENDING) hostSendUpdates.add(done)
+                                if (dir == SyncTransferDirection.RECEIVING) hostRecvUpdates.add(done)
+                            }
+                        )
+                        assertEquals(bigPayload.size, received.size)
+                    }
+                }
+            } catch (t: Throwable) {
+                hostError.set(t)
+            } finally {
+                latch.countDown()
+            }
+        }.start()
+
+        Socket().use { sock ->
+            sock.connect(InetSocketAddress("127.0.0.1", port), 3_000)
+            sock.soTimeout = 5_000
+            val ch = SyncFramedChannel(sock.getInputStream(), sock.getOutputStream(), pin)
+            val (_, received) = ch.exchangeSnapshots(
+                localBytes = bigPayload,
+                localDeviceName = "ChunkClient",
+                isHost = false,
+                localDeviceId = "chunk_client_1",
+                onProgress = { dir, done, _ ->
+                    if (dir == SyncTransferDirection.SENDING) clientSendUpdates.add(done)
+                    if (dir == SyncTransferDirection.RECEIVING) clientRecvUpdates.add(done)
+                }
+            )
+            assertEquals(bigPayload.size, received.size)
+        }
+
+        assertTrue(latch.await(5, TimeUnit.SECONDS))
+        assertEquals(null, hostError.get())
+        assertTrue("Host must emit multiple 4KB SENDING ticks (got ${hostSendUpdates.size})", hostSendUpdates.size >= 5)
+        assertTrue("Host must emit multiple 4KB RECEIVING ticks (got ${hostRecvUpdates.size})", hostRecvUpdates.size >= 5)
+        assertTrue("Client must emit multiple 4KB SENDING ticks (got ${clientSendUpdates.size})", clientSendUpdates.size >= 5)
+        assertTrue("Client must emit multiple 4KB RECEIVING ticks (got ${clientRecvUpdates.size})", clientRecvUpdates.size >= 5)
+        assertEquals(bigPayload.size.toLong(), clientSendUpdates.last())
+        assertEquals(bigPayload.size.toLong(), clientRecvUpdates.last())
+        assertEquals(clientSendUpdates.sorted(), clientSendUpdates)
+        assertEquals(clientRecvUpdates.sorted(), clientRecvUpdates)
+    }
+
     private fun makeTx(
         type: String,
         amount: Double,

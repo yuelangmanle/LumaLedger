@@ -79,8 +79,14 @@ interface FinanceDao {
     @Query("UPDATE transactions SET targetAccountId = :targetAccountId WHERE targetAccountId = :oldAccountId")
     suspend fun reassignTransferTargetsAccount(oldAccountId: Long, targetAccountId: Long)
 
+    @Query("UPDATE transactions SET targetAccountId = NULL WHERE type = 'TRANSFER' AND accountId = targetAccountId")
+    suspend fun clearDegenerateSelfTransfers()
+
     @Query("UPDATE recurring_rules SET ledgerId = :targetLedgerId WHERE ledgerId = :oldLedgerId")
     suspend fun reassignRecurringLedger(oldLedgerId: Long, targetLedgerId: Long)
+
+    @Query("UPDATE recurring_rules SET accountId = :targetAccountId WHERE accountId = :oldAccountId")
+    suspend fun reassignRecurringAccount(oldAccountId: Long, targetAccountId: Long)
 
     @Query("UPDATE quick_templates SET ledgerId = :targetLedgerId WHERE ledgerId = :oldLedgerId")
     suspend fun reassignTemplatesLedger(oldLedgerId: Long, targetLedgerId: Long)
@@ -94,8 +100,14 @@ interface FinanceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(tx: TransactionEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTransactions(txs: List<TransactionEntity>): List<Long>
+
     @Update
     suspend fun updateTransaction(tx: TransactionEntity)
+
+    @Update
+    suspend fun updateTransactions(txs: List<TransactionEntity>)
 
     @Delete
     suspend fun deleteTransaction(tx: TransactionEntity)

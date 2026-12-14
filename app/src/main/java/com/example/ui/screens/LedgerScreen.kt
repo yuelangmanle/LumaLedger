@@ -85,6 +85,7 @@ import com.example.ai.RuleTraceReport
 import com.example.auto.NotificationCaptureDiagnostics
 import com.example.auto.NotificationHelper
 import com.example.data.FinanceCatalog
+import com.example.data.MoneyMath
 import com.example.data.PendingAutoRecordEntity
 import com.example.data.QuickTemplateEntity
 import com.example.data.TransactionEntity
@@ -230,20 +231,44 @@ fun LedgerScreen(
 
     val accountsMap = state.accountsById
     val activeDayKey = state.selectedDayFilterKey
-    val baseTransactions = remember(state.cycleTransactions, activeDayKey) {
-        if (activeDayKey == null) state.cycleTransactions
-        else state.cycleTransactions.filter { epochMillisToDayKey(it.timestamp) == activeDayKey }
-    }
     val isDefaultUnfiltered = remember(filterCriteria) { filterCriteria == LedgerFilterCriteria() }
+    val baseTransactions = remember(state.cycleTransactions, state.precomputedDayGroups, activeDayKey) {
+        if (activeDayKey == null) state.cycleTransactions
+        else state.precomputedDayGroups.flatMap { it.transactions }
+    }
 
-    val filterResult = remember(baseTransactions, filterCriteria, isDefaultUnfiltered, activeDayKey, state.monthlyExpense, state.monthlyIncome) {
-        if (isDefaultUnfiltered && activeDayKey == null) {
-            LedgerFilterResult(
-                transactions = baseTransactions,
-                netExpense = state.monthlyExpense,
-                totalIncome = state.monthlyIncome,
-                totalRefund = 0.0
-            )
+    val filterResult = remember(
+        baseTransactions,
+        filterCriteria,
+        isDefaultUnfiltered,
+        activeDayKey,
+        state.monthlyExpense,
+        state.monthlyIncome,
+        state.precomputedDayGroups
+    ) {
+        if (isDefaultUnfiltered) {
+            if (activeDayKey == null) {
+                LedgerFilterResult(
+                    transactions = baseTransactions,
+                    netExpense = state.monthlyExpense,
+                    totalIncome = state.monthlyIncome,
+                    totalRefund = 0.0
+                )
+            } else {
+                var expCents = 0L
+                var incCents = 0L
+                for (i in state.precomputedDayGroups.indices) {
+                    val g = state.precomputedDayGroups[i]
+                    expCents += MoneyMath.toCents(g.netExpense)
+                    incCents += MoneyMath.toCents(g.totalIncome)
+                }
+                LedgerFilterResult(
+                    transactions = baseTransactions,
+                    netExpense = MoneyMath.fromCents(expCents),
+                    totalIncome = MoneyMath.fromCents(incCents),
+                    totalRefund = 0.0
+                )
+            }
         } else {
             MultiFilterEngine.filterAndSort(baseTransactions, filterCriteria)
         }
@@ -253,24 +278,30 @@ fun LedgerScreen(
     val dayFormat = remember { SimpleDateFormat("M月d日 EEEE", Locale.CHINA) }
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
-    // 120Hz fast-path: reuse off-main-thread precomputed day groups when unfiltered AND no single-day calendar filter!
+    // 120Hz fast-path: reuse off-main-thread precomputed day groups whenever unfiltered (both full cycle and single-day calendar filter!)
     val dayGroups: List<PrecomputedDayGroup> = remember(
         isDefaultUnfiltered,
-        activeDayKey,
         state.precomputedDayGroups,
         filteredTransactions,
         filterCriteria.sortOrder
     ) {
-        if (isDefaultUnfiltered && activeDayKey == null) {
+        if (isDefaultUnfiltered) {
             state.precomputedDayGroups
         } else if (filterCriteria.sortOrder == LedgerSortOrder.TIME_DESC || filterCriteria.sortOrder == LedgerSortOrder.TIME_ASC) {
             filteredTransactions.groupBy { tx -> dayFormat.format(Date(tx.timestamp)) }
                 .map { (label, list) ->
+                    var expCents = 0L
+                    var incCents = 0L
+                    for (i in list.indices) {
+                        val t = list[i]
+                        if (t.type == "EXPENSE") expCents += MoneyMath.toCents(t.netExpenseCny)
+                        else if (t.type == "INCOME") incCents += MoneyMath.toCents(t.amountCny)
+                    }
                     PrecomputedDayGroup(
                         dayLabel = label,
                         transactions = list,
-                        netExpense = list.sumOf { it.netExpenseCny },
-                        totalIncome = list.filter { it.type == "INCOME" }.sumOf { it.amountCny }
+                        netExpense = MoneyMath.fromCents(expCents),
+                        totalIncome = MoneyMath.fromCents(incCents)
                     )
                 }
         } else {
@@ -278,8 +309,8 @@ fun LedgerScreen(
                 PrecomputedDayGroup(
                     dayLabel = "按金额排序结果 (${filteredTransactions.size} 笔)",
                     transactions = filteredTransactions,
-                    netExpense = filteredTransactions.sumOf { it.netExpenseCny },
-                    totalIncome = filteredTransactions.filter { it.type == "INCOME" }.sumOf { it.amountCny }
+                    netExpense = filterResult.netExpense,
+                    totalIncome = filterResult.totalIncome
                 )
             )
         }

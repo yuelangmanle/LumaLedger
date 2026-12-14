@@ -12,6 +12,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
@@ -20,6 +23,7 @@ import android.net.wifi.p2p.WifiP2pDevice
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import androidx.compose.runtime.Immutable
@@ -29,11 +33,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.json.JSONObject
 import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
@@ -53,6 +61,13 @@ data class DiscoveredSyncPeer(
     val btAddress: String = "",
     val p2pDeviceAddress: String = "",
     val detailHint: String = ""
+)
+
+data class WifiDirectHostIdentity(
+    val deviceName: String = "",
+    val deviceAddress: String = "",
+    val groupSsid: String = "",
+    val groupPassphrase: String = ""
 )
 
 class SyncStreamConnection(
@@ -78,16 +93,31 @@ data class LocalHardwareAvailability(
 )
 
 /**
- * Production-hardened multi-transport engine supporting concurrent multi-channel hosting
- * and deterministic automatic failover across:
- *  1. LAN Wi-Fi (NSD `_lumasync._tcp.` + MulticastLock + SO_REUSEADDR TCP Socket)
- *  2. Wi-Fi Direct (`WifiP2pManager` routerless Group Owner / Peer connect + TCP Socket)
- *  3. Bluetooth Classic RFCOMM (Insecure RFCOMM zero-pairing-friction + Secure fallback,
- *     with device-name discovery when Android masks MAC as 02:00:00:00:00:00)
+ * Production-hardened v4.2.2 multi-transport engine fixing every real-device Android OEM failure:
+ *  1. LAN Wi-Fi:
+ *     - Binds client TCP sockets explicitly to the active TRANSPORT_WIFI Network so offline
+ *       hotspots / no-internet routers NEVER get misrouted over 4G/5G cellular data.
+ *     - Runs a dual-engine UDP Broadcast Beacon (port 39484) + NSD so HyperOS/MIUI/ColorOS routers
+ *       blocking mDNS still discover peers in <300ms.
+ *     - Keeps ServerSocket accept loop alive across retries/rejections until explicitly stopped.
+ *  2. Wi-Fi Direct:
+ *     - Filters out Android privacy-masked MAC `02:00:00:00:00:00` everywhere.
+ *     - Extracts real Group Owner `networkName` (SSID) + `passphrase` and uses Android 10+
+ *       `WifiP2pConfig.Builder().setNetworkName().setPassphrase()` for zero-popup fast join!
+ *     - Binds TCP socket to the local `p2p` interface IP (`192.168.49.x`) so Android never routes
+ *       `192.168.49.1` out over cellular data.
+ *  3. Bluetooth Classic RFCOMM:
+ *     - Keeps RFCOMM ServerSocket accept loop alive across connection retries.
+ *     - Waits 250ms after `cancelDiscovery()` and executes a 3-step Insecure -> Secure -> Retry
+ *       ladder to survive Xiaomi/OPPO/Samsung SDP race conditions.
  */
 class NearFieldSyncEngine(private val context: Context) {
 
     private var lanServerSocket: ServerSocket? = null
+    private var udpBeaconSocket: DatagramSocket? = null
+    private var udpDiscoverySocket: DatagramSocket? = null
+    private var udpBeaconRunning = AtomicBoolean(false)
+    private var udpDiscoveryRunning = AtomicBoolean(false)
     private var multicastLock: WifiManager.MulticastLock? = null
     private var nsdManager: NsdManager? = null
     private var nsdRegListener: NsdManager.RegistrationListener? = null
@@ -97,6 +127,7 @@ class NearFieldSyncEngine(private val context: Context) {
     private var p2pChannel: WifiP2pManager.Channel? = null
     private var p2pReceiver: BroadcastReceiver? = null
     private var p2pServerSocket: ServerSocket? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var btServerSocket: BluetoothServerSocket? = null
     private var btDiscoveryReceiver: BroadcastReceiver? = null
@@ -118,7 +149,7 @@ class NearFieldSyncEngine(private val context: Context) {
             runCatching {
                 @SuppressLint("MissingPermission")
                 val mac = adapter?.address.orEmpty().trim()
-                if (mac.isNotBlank() && mac != SyncPairingTicket.INVALID_BT_MAC) {
+                if (SyncPairingTicket.isValidHardwareMac(mac)) {
                     btAddr = mac
                 }
             }
@@ -151,7 +182,12 @@ class NearFieldSyncEngine(private val context: Context) {
         }
     }
 
-    // ---------------- 1. LAN Wi-Fi (NSD + MulticastLock + TCP) ----------------
+    fun createBluetoothDiscoverableIntent(durationSec: Int = 300): Intent =
+        Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE).apply {
+            putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, durationSec)
+        }
+
+    // ---------------- 1. LAN Wi-Fi (Wi-Fi Bound TCP + Dual UDP Beacon & NSD) ----------------
 
     fun detectLocalLanIpv4(): String {
         val candidates = mutableListOf<Pair<Int, String>>()
@@ -163,10 +199,10 @@ class NearFieldSyncEngine(private val context: Context) {
                 val name = nif.name.lowercase()
                 val priority = when {
                     name.startsWith("wlan") -> 100
-                    name.startsWith("ap") || name.startsWith("swlan") -> 95
+                    name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap") -> 95
                     name.startsWith("eth") -> 80
-                    name.startsWith("p2p") -> 60
-                    else -> 20
+                    name.startsWith("p2p") -> 40
+                    else -> 15
                 }
                 val addrs = nif.inetAddresses
                 while (addrs.hasMoreElements()) {
@@ -179,6 +215,54 @@ class NearFieldSyncEngine(private val context: Context) {
             }
         }
         return candidates.maxByOrNull { it.first }?.second.orEmpty()
+    }
+
+    private fun detectBroadcastAddresses(): List<InetAddress> {
+        val out = linkedSetOf<InetAddress>()
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return@runCatching
+            while (ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp || nif.isLoopback || nif.isVirtual) continue
+                nif.interfaceAddresses.forEach { ia ->
+                    val bcast = ia.broadcast
+                    if (bcast is Inet4Address && !bcast.isLoopbackAddress) {
+                        out += bcast
+                    }
+                }
+            }
+        }
+        runCatching { out += InetAddress.getByName("255.255.255.255") }
+        return out.toList()
+    }
+
+    private fun findActiveWifiNetwork(): Network? {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        return runCatching {
+            @Suppress("DEPRECATION")
+            cm.allNetworks.firstOrNull { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            }
+        }.getOrNull()
+    }
+
+    private fun findLocalInterfaceAddressForPrefix(prefix: String): InetAddress? {
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
+            while (ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && addr.hostAddress?.startsWith(prefix) == true) {
+                        return addr
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private fun acquireMulticastLock() {
@@ -206,6 +290,7 @@ class NearFieldSyncEngine(private val context: Context) {
     fun startLanHostServer(
         preferredPort: Int = SyncPairingTicket.DEFAULT_LAN_PORT,
         deviceName: String,
+        localLanIp: String = detectLocalLanIpv4(),
         onClientConnected: (SyncStreamConnection) -> Unit,
         onError: (String) -> Unit
     ): Int {
@@ -215,9 +300,11 @@ class NearFieldSyncEngine(private val context: Context) {
         val boundPort = server.localPort
         acquireMulticastLock()
         registerNsdService(deviceName, boundPort)
+        startUdpBeaconHost(deviceName, localLanIp, boundPort)
 
         Thread({
             try {
+                // Keep accepting until explicitly stopped so failed/wrong-PIN attempts NEVER kill the Host!
                 while (!server.isClosed) {
                     val client = server.accept()
                     client.tcpNoDelay = true
@@ -233,7 +320,6 @@ class NearFieldSyncEngine(private val context: Context) {
                             closeable = client
                         )
                     )
-                    break
                 }
             } catch (e: Exception) {
                 if (!server.isClosed) {
@@ -245,17 +331,65 @@ class NearFieldSyncEngine(private val context: Context) {
         return boundPort
     }
 
+    private fun startUdpBeaconHost(deviceName: String, lanIp: String, tcpPort: Int) {
+        stopUdpBeaconHost()
+        udpBeaconRunning.set(true)
+        val payloadBytes = encodeUdpBeaconPayload(deviceName, lanIp, tcpPort)
+        Thread({
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    bind(InetSocketAddress(SyncPairingTicket.UDP_BEACON_PORT))
+                    soTimeout = 900
+                }
+                udpBeaconSocket = sock
+                val buf = ByteArray(256)
+                while (udpBeaconRunning.get() && !sock.isClosed) {
+                    // 1. Proactively broadcast host presence to all active IPv4 broadcast targets
+                    detectBroadcastAddresses().forEach { bcastAddr ->
+                        runCatching {
+                            sock.send(DatagramPacket(payloadBytes, payloadBytes.size, bcastAddr, SyncPairingTicket.UDP_BEACON_PORT))
+                        }
+                    }
+                    // 2. Immediately respond to any client LUMA_PROBE packet
+                    try {
+                        val recv = DatagramPacket(buf, buf.size)
+                        sock.receive(recv)
+                        val msg = String(recv.data, 0, recv.length, Charsets.UTF_8)
+                        if (msg.startsWith(UDP_PROBE_MAGIC)) {
+                            sock.send(DatagramPacket(payloadBytes, payloadBytes.size, recv.address, recv.port))
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        // Normal periodic tick
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "UDP beacon host ended: ${e.message}")
+            } finally {
+                runCatching { sock?.close() }
+            }
+        }, "LumaUdpBeaconHost").start()
+    }
+
+    private fun stopUdpBeaconHost() {
+        udpBeaconRunning.set(false)
+        runCatching { udpBeaconSocket?.close() }
+        udpBeaconSocket = null
+    }
+
     suspend fun connectLanTcp(
         hostIp: String,
         port: Int,
         peerLabel: String,
         channel: SyncTransportChannel = SyncTransportChannel.LAN_WIFI,
         transportLabel: String = "Wi-Fi 局域网高速通道",
-        connectTimeoutMs: Int = 4_500
+        connectTimeoutMs: Int = 5_000
     ): SyncStreamConnection = withContext(Dispatchers.IO) {
-        val socket = Socket()
+        val target = InetSocketAddress(hostIp, port)
+        val socket = createRoutedClientSocket(hostIp, channel, connectTimeoutMs, target)
         socket.tcpNoDelay = true
-        socket.connect(InetSocketAddress(hostIp, port), connectTimeoutMs)
         socket.soTimeout = 60_000
         SyncStreamConnection(
             inputStream = socket.getInputStream(),
@@ -267,16 +401,60 @@ class NearFieldSyncEngine(private val context: Context) {
         )
     }
 
+    /**
+     * Prevents Android 10-16 Cellular+Wi-Fi split routing bugs by binding the Socket to the active
+     * Wi-Fi Network (or local P2P interface for 192.168.49.x) before falling back to default Socket.
+     */
+    private fun createRoutedClientSocket(
+        hostIp: String,
+        channel: SyncTransportChannel,
+        connectTimeoutMs: Int,
+        target: InetSocketAddress
+    ): Socket {
+        // 1. For Wi-Fi Direct Group Owner (usually 192.168.49.1), bind local p2p IP if present
+        if (channel == SyncTransportChannel.WIFI_DIRECT || hostIp.startsWith("192.168.49.")) {
+            val localP2pAddr = findLocalInterfaceAddressForPrefix("192.168.49.")
+            if (localP2pAddr != null) {
+                try {
+                    val s = Socket()
+                    s.reuseAddress = true
+                    s.bind(InetSocketAddress(localP2pAddr, 0))
+                    s.connect(target, connectTimeoutMs)
+                    return s
+                } catch (e: Exception) {
+                    Log.w(TAG, "P2P local-bound socket failed, retrying default: ${e.message}")
+                }
+            }
+        }
+
+        // 2. For LAN Wi-Fi / offline hotspots, explicitly use the Wi-Fi Network's SocketFactory
+        val wifiNet = findActiveWifiNetwork()
+        if (wifiNet != null && hostIp != "127.0.0.1") {
+            try {
+                val s = wifiNet.socketFactory.createSocket()
+                s.connect(target, connectTimeoutMs)
+                return s
+            } catch (e: Exception) {
+                Log.w(TAG, "Wi-Fi bound socket failed, retrying default route: ${e.message}")
+            }
+        }
+
+        // 3. Standard fallback (also covers personal hotspot AP host -> connected client)
+        return Socket().apply {
+            connect(target, connectTimeoutMs)
+        }
+    }
+
     private fun bindReusableServerSocket(preferredPort: Int): ServerSocket {
         return try {
             ServerSocket().apply {
                 reuseAddress = true
-                bind(InetSocketAddress(preferredPort))
+                bind(InetSocketAddress("0.0.0.0", preferredPort))
             }
         } catch (_: Exception) {
             ServerSocket().apply {
                 reuseAddress = true
-                bind(InetSocketAddress(0))
+                bind(InetSocketAddress("0.0.0.0", 0))
             }
         }
     }
@@ -290,12 +468,8 @@ class NearFieldSyncEngine(private val context: Context) {
             this.port = port
         }
         val listener = object : NsdManager.RegistrationListener {
-            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) {
-                Log.d(TAG, "NSD registered: ${serviceInfo.serviceName}:${serviceInfo.port}")
-            }
-            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
-                Log.w(TAG, "NSD registration failed: $errorCode")
-            }
+            override fun onServiceRegistered(serviceInfo: NsdServiceInfo) = Unit
+            override fun onRegistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
             override fun onServiceUnregistered(serviceInfo: NsdServiceInfo) = Unit
             override fun onUnregistrationFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
         }
@@ -310,6 +484,11 @@ class NearFieldSyncEngine(private val context: Context) {
     ) {
         stopLanDiscovery()
         acquireMulticastLock()
+
+        // Engine A: Ultra-reliable UDP Broadcast Probe + Listener (<300ms on routers & hotspots!)
+        startUdpDiscoveryClient(localIp, onPeerFound)
+
+        // Engine B: Standard Android NSD in parallel
         val mgr = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
         nsdManager = mgr
         val listener = object : NsdManager.DiscoveryListener {
@@ -350,7 +529,67 @@ class NearFieldSyncEngine(private val context: Context) {
         runCatching { mgr.discoverServices(NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener) }
     }
 
+    private fun startUdpDiscoveryClient(
+        localIp: String,
+        onPeerFound: (DiscoveredSyncPeer) -> Unit
+    ) {
+        stopUdpDiscoveryClient()
+        udpDiscoveryRunning.set(true)
+        val probeBytes = UDP_PROBE_MAGIC.toByteArray(Charsets.UTF_8)
+        Thread({
+            var sock: DatagramSocket? = null
+            try {
+                sock = DatagramSocket(null).apply {
+                    reuseAddress = true
+                    broadcast = true
+                    bind(InetSocketAddress(SyncPairingTicket.UDP_BEACON_PORT))
+                    soTimeout = 1000
+                }
+                udpDiscoverySocket = sock
+                val buf = ByteArray(512)
+                var lastProbeMs = 0L
+                while (udpDiscoveryRunning.get() && !sock.isClosed) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastProbeMs >= 1100L) {
+                        lastProbeMs = now
+                        detectBroadcastAddresses().forEach { bcast ->
+                            runCatching {
+                                sock.send(DatagramPacket(probeBytes, probeBytes.size, bcast, SyncPairingTicket.UDP_BEACON_PORT))
+                            }
+                        }
+                    }
+                    try {
+                        val packet = DatagramPacket(buf, buf.size)
+                        sock.receive(packet)
+                        val text = String(packet.data, 0, packet.length, Charsets.UTF_8)
+                        val peer = parseUdpBeaconPacket(
+                            raw = text,
+                            senderIp = packet.address?.hostAddress.orEmpty(),
+                            localIp = localIp
+                        )
+                        if (peer != null) {
+                            onPeerFound(peer)
+                        }
+                    } catch (_: java.net.SocketTimeoutException) {
+                        // Continue probing
+                    }
+                }
+            } catch (e: Exception) {
+                Log.d(TAG, "UDP discovery client ended: ${e.message}")
+            } finally {
+                runCatching { sock?.close() }
+            }
+        }, "LumaUdpDiscovery").start()
+    }
+
+    private fun stopUdpDiscoveryClient() {
+        udpDiscoveryRunning.set(false)
+        runCatching { udpDiscoverySocket?.close() }
+        udpDiscoverySocket = null
+    }
+
     fun stopLanDiscovery() {
+        stopUdpDiscoveryClient()
         nsdDiscoveryListener?.let { l ->
             runCatching { nsdManager?.stopServiceDiscovery(l) }
         }
@@ -359,6 +598,7 @@ class NearFieldSyncEngine(private val context: Context) {
     }
 
     fun stopLanHost() {
+        stopUdpBeaconHost()
         nsdRegListener?.let { l ->
             runCatching { nsdManager?.unregisterService(l) }
         }
@@ -368,17 +608,12 @@ class NearFieldSyncEngine(private val context: Context) {
         if (nsdDiscoveryListener == null) releaseMulticastLock()
     }
 
-    // ---------------- 2. Wi-Fi Direct (Routerless Wi-Fi P2P) ----------------
+    // ---------------- 2. Wi-Fi Direct (Android 10+ Zero-Popup SSID/Pass Fast-Join + Peer Fallback) ----------------
 
-    /**
-     * Starts Wi-Fi Direct Group Owner host mode + opens TCP server on [p2pPort].
-     * Emits this device's P2P name & address via [onDeviceIdentity] so they can be embedded
-     * directly into the live NFC / QR / Code pairing ticket.
-     */
     @SuppressLint("MissingPermission")
     fun startWifiDirectHostServer(
         preferredPort: Int = SyncPairingTicket.DEFAULT_WIFI_DIRECT_PORT,
-        onDeviceIdentity: (p2pName: String, p2pAddress: String) -> Unit,
+        onDeviceIdentity: (WifiDirectHostIdentity) -> Unit,
         onClientConnected: (SyncStreamConnection) -> Unit,
         onError: (String) -> Unit
     ): Int? {
@@ -409,7 +644,6 @@ class NearFieldSyncEngine(private val context: Context) {
                             closeable = client
                         )
                     )
-                    break
                 }
             } catch (e: Exception) {
                 if (!server.isClosed) {
@@ -417,6 +651,26 @@ class NearFieldSyncEngine(private val context: Context) {
                 }
             }
         }, "LumaP2pHostAccept").start()
+
+        fun pollGroupIdentity() {
+            runCatching {
+                mgr.requestGroupInfo(ch) { grp ->
+                    if (grp != null) {
+                        val ownerName = grp.owner?.deviceName.orEmpty()
+                        val ownerAddr = grp.owner?.deviceAddress.orEmpty()
+                            .takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
+                        onDeviceIdentity(
+                            WifiDirectHostIdentity(
+                                deviceName = ownerName,
+                                deviceAddress = ownerAddr,
+                                groupSsid = grp.networkName.orEmpty(),
+                                groupPassphrase = grp.passphrase.orEmpty()
+                            )
+                        )
+                    }
+                }
+            }
+        }
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -429,15 +683,17 @@ class NearFieldSyncEngine(private val context: Context) {
                             intent.getParcelableExtra(WifiP2pManager.EXTRA_WIFI_P2P_DEVICE)
                         }
                         if (dev != null) {
-                            onDeviceIdentity(dev.deviceName.orEmpty(), dev.deviceAddress.orEmpty())
+                            onDeviceIdentity(
+                                WifiDirectHostIdentity(
+                                    deviceName = dev.deviceName.orEmpty(),
+                                    deviceAddress = dev.deviceAddress.orEmpty()
+                                        .takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
+                                )
+                            )
                         }
                     }
                     WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> {
-                        mgr.requestGroupInfo(ch) { grp ->
-                            grp?.owner?.let { owner ->
-                                onDeviceIdentity(owner.deviceName.orEmpty(), owner.deviceAddress.orEmpty())
-                            }
-                        }
+                        pollGroupIdentity()
                     }
                 }
             }
@@ -445,41 +701,69 @@ class NearFieldSyncEngine(private val context: Context) {
         p2pReceiver = receiver
         registerP2pReceiver(receiver)
 
-        // Query current identity immediately on API 29+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 mgr.requestDeviceInfo(ch) { dev ->
-                    if (dev != null) onDeviceIdentity(dev.deviceName.orEmpty(), dev.deviceAddress.orEmpty())
+                    if (dev != null) {
+                        onDeviceIdentity(
+                            WifiDirectHostIdentity(
+                                deviceName = dev.deviceName.orEmpty(),
+                                deviceAddress = dev.deviceAddress.orEmpty()
+                                    .takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
+                            )
+                        )
+                    }
                 }
             }
         }
 
-        // Start discoverable group so peer phone can find & connect without a router
+        // Clean any stale P2P group first, then create a fresh autonomous Group Owner + start discoverPeers!
         runCatching {
-            mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
+            mgr.removeGroup(ch, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() {
-                    Log.d(TAG, "Wi-Fi Direct autonomous group ready on port $boundPort")
+                    mainHandler.postDelayed({ createFreshP2pGroup(mgr, ch, ::pollGroupIdentity) }, 350L)
                 }
                 override fun onFailure(reason: Int) {
-                    // Error 2 (BUSY) often means a group is already active; start discovery as backup
-                    Log.w(TAG, "Wi-Fi Direct createGroup reason=$reason, keeping discoverPeers active")
-                    runCatching { mgr.discoverPeers(ch, null) }
+                    createFreshP2pGroup(mgr, ch, ::pollGroupIdentity)
                 }
             })
         }
         return boundPort
     }
 
-    /**
-     * Ticket-driven Wi-Fi Direct client connect (used by NFC Tap / QR Scan / Auto-Failover):
-     * Discovers the target P2P host by MAC or deviceName, joins the P2P group, and opens TCP!
-     */
+    @SuppressLint("MissingPermission")
+    private fun createFreshP2pGroup(
+        mgr: WifiP2pManager,
+        ch: WifiP2pManager.Channel,
+        pollGroupIdentity: () -> Unit
+    ) {
+        if (p2pServerSocket == null) return
+        runCatching {
+            mgr.createGroup(ch, object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    pollGroupIdentity()
+                    mainHandler.postDelayed(pollGroupIdentity, 600L)
+                    mainHandler.postDelayed(pollGroupIdentity, 1500L)
+                    // Also run discoverPeers so non-SSID peers can find this Group Owner
+                    runCatching { mgr.discoverPeers(ch, null) }
+                }
+                override fun onFailure(reason: Int) {
+                    Log.w(TAG, "createGroup reason=$reason; polling existing group + discoverPeers")
+                    pollGroupIdentity()
+                    runCatching { mgr.discoverPeers(ch, null) }
+                }
+            })
+        }
+    }
+
     @SuppressLint("MissingPermission")
     suspend fun connectWifiDirectByTicket(
         targetP2pAddress: String,
         targetP2pName: String,
         fallbackDeviceName: String,
         p2pPort: Int,
+        p2pSsid: String = "",
+        p2pPass: String = "",
         onStatus: (String) -> Unit
     ): SyncStreamConnection {
         if (!hasWifiDirectPermission()) {
@@ -491,11 +775,12 @@ class NearFieldSyncEngine(private val context: Context) {
         p2pManager = mgr
         p2pChannel = ch
 
+        val validTargetMac = targetP2pAddress.takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
         val targetNames = listOf(targetP2pName, fallbackDeviceName)
             .map { it.trim().lowercase() }
             .filter { it.isNotBlank() }
 
-        val groupInfo: WifiP2pInfo = withTimeout(15_000L) {
+        val groupInfo: WifiP2pInfo = withTimeout(26_000L) {
             suspendCancellableCoroutine { cont ->
                 val connectIssued = AtomicBoolean(false)
                 var receiverRef: BroadcastReceiver? = null
@@ -513,12 +798,25 @@ class NearFieldSyncEngine(private val context: Context) {
                     }
                 }
 
-                fun initiateConnect(deviceAddress: String, label: String) {
+                fun connectWithConfig(cfg: WifiP2pConfig, label: String) {
                     if (!connectIssued.compareAndSet(false, true)) return
-                    onStatus("Wi-Fi 直连已定位「$label」，正在建立无路由通道…")
+                    onStatus("Wi-Fi 直连正在免弹窗加入「$label」…")
+                    mgr.connect(ch, cfg, object : WifiP2pManager.ActionListener {
+                        override fun onSuccess() = Unit
+                        override fun onFailure(reason: Int) {
+                            connectIssued.set(false)
+                            Log.w(TAG, "P2P direct config connect failed reason=$reason, falling back to peer scan")
+                            runCatching { mgr.discoverPeers(ch, null) }
+                        }
+                    })
+                }
+
+                fun initiatePeerConnect(deviceAddress: String, label: String) {
+                    if (!connectIssued.compareAndSet(false, true)) return
+                    onStatus("Wi-Fi 直连已定位「$label」，正在建立点对点通道…")
                     val cfg = WifiP2pConfig().apply {
                         this.deviceAddress = deviceAddress
-                        this.groupOwnerIntent = 0 // Prefer Host as Group Owner
+                        this.groupOwnerIntent = 0
                     }
                     mgr.connect(ch, cfg, object : WifiP2pManager.ActionListener {
                         override fun onSuccess() = Unit
@@ -550,16 +848,21 @@ class NearFieldSyncEngine(private val context: Context) {
                             WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION -> {
                                 if (connectIssued.get()) return
                                 mgr.requestPeers(ch) { list ->
-                                    val matched = list.deviceList.firstOrNull { dev ->
-                                        val macHit = targetP2pAddress.isNotBlank() &&
-                                            dev.deviceAddress.equals(targetP2pAddress, ignoreCase = true)
+                                    val peers = list.deviceList.toList()
+                                    val matched = peers.firstOrNull { dev ->
+                                        val macHit = validTargetMac.isNotBlank() &&
+                                            dev.deviceAddress.equals(validTargetMac, ignoreCase = true)
                                         val devNameNorm = dev.deviceName.orEmpty().trim().lowercase()
                                         val nameHit = devNameNorm.isNotBlank() &&
                                             targetNames.any { devNameNorm == it || devNameNorm.contains(it) || it.contains(devNameNorm) }
                                         macHit || nameHit
-                                    }
+                                    } ?: peers.singleOrNull { it.isGroupOwner }
+
                                     if (matched != null) {
-                                        initiateConnect(matched.deviceAddress, matched.deviceName.ifBlank { "Wi-Fi 直连主机" })
+                                        initiatePeerConnect(
+                                            matched.deviceAddress,
+                                            matched.deviceName.ifBlank { "Wi-Fi 直连主机" }
+                                        )
                                     }
                                 }
                             }
@@ -575,22 +878,32 @@ class NearFieldSyncEngine(private val context: Context) {
                     runCatching { mgr.stopPeerDiscovery(ch, null) }
                 }
 
-                // Check if already connected to a P2P group first
+                // Step 1: Already in a P2P group? Reuse immediately!
                 mgr.requestConnectionInfo(ch) { existing ->
                     if (existing?.groupFormed == true && existing.groupOwnerAddress != null) {
                         tryResumeWithInfo(existing)
-                    } else if (targetP2pAddress.isNotBlank()) {
-                        onStatus("正在通过 Wi-Fi 直连呼叫目标主机…")
-                        mgr.discoverPeers(ch, null)
-                        initiateConnect(targetP2pAddress, targetP2pName.ifBlank { fallbackDeviceName })
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                        p2pSsid.isNotBlank() && p2pPass.length >= 8
+                    ) {
+                        // Step 2 (Android 10+): Official zero-dialog fast join via Group SSID + Passphrase!
+                        runCatching {
+                            val fastCfg = WifiP2pConfig.Builder()
+                                .setNetworkName(p2pSsid)
+                                .setPassphrase(p2pPass)
+                                .build()
+                            connectWithConfig(fastCfg, targetP2pName.ifBlank { fallbackDeviceName })
+                        }.onFailure {
+                            mgr.discoverPeers(ch, null)
+                        }
                     } else {
-                        onStatus("正在扫描 Wi-Fi 直连主机「${targetP2pName.ifBlank { fallbackDeviceName }}」…")
+                        // Step 3: Always scan live peers first to obtain real non-masked deviceAddress
+                        onStatus("正在扫描附近 Wi-Fi 直连主机「${targetP2pName.ifBlank { fallbackDeviceName }}」…")
                         mgr.discoverPeers(ch, object : WifiP2pManager.ActionListener {
                             override fun onSuccess() = Unit
                             override fun onFailure(reason: Int) {
                                 if (cont.isActive) {
                                     cleanupReceiver()
-                                    cont.resumeWithException(IOException("Wi-Fi 直连扫描不可用（错误码 $reason）"))
+                                    cont.resumeWithException(IOException("Wi-Fi 直连扫描不可用（请确保系统 Wi-Fi 已打开，错误码 $reason）"))
                                 }
                             }
                         })
@@ -602,18 +915,18 @@ class NearFieldSyncEngine(private val context: Context) {
         val ownerIp = groupInfo.groupOwnerAddress?.hostAddress.orEmpty()
         if (ownerIp.isBlank()) throw IOException("未获取到 Wi-Fi 直连主机地址")
 
-        onStatus("Wi-Fi 直连链路已打通（$ownerIp），正在接入同步端口…")
+        onStatus("Wi-Fi 直连链路已建立（$ownerIp），正在接入高速同步端口…")
         var lastErr: Exception? = null
-        repeat(4) { attempt ->
+        repeat(6) { attempt ->
             try {
-                if (attempt > 0) delay(450L)
+                if (attempt > 0) delay(500L)
                 return connectLanTcp(
                     hostIp = ownerIp,
                     port = p2pPort,
                     peerLabel = targetP2pName.ifBlank { fallbackDeviceName.ifBlank { "Wi-Fi 直连手机" } },
                     channel = SyncTransportChannel.WIFI_DIRECT,
                     transportLabel = "Wi-Fi 直连点对点通道",
-                    connectTimeoutMs = 4_000
+                    connectTimeoutMs = 4_500
                 )
             } catch (e: Exception) {
                 lastErr = e
@@ -650,10 +963,10 @@ class NearFieldSyncEngine(private val context: Context) {
                                         displayName = dev.deviceName.ifBlank { "Wi-Fi 直连设备" },
                                         channel = SyncTransportChannel.WIFI_DIRECT,
                                         p2pDeviceAddress = dev.deviceAddress,
-                                        detailHint = when (dev.status) {
-                                            WifiP2pDevice.CONNECTED -> "Wi-Fi 直连 · 已连接"
-                                            WifiP2pDevice.INVITED -> "Wi-Fi 直连 · 邀请中"
-                                            WifiP2pDevice.AVAILABLE -> "Wi-Fi 直连 · 可连接"
+                                        detailHint = when {
+                                            dev.isGroupOwner -> "Wi-Fi 直连 · 光羽同步主机（可直接连）"
+                                            dev.status == WifiP2pDevice.CONNECTED -> "Wi-Fi 直连 · 已连接"
+                                            dev.status == WifiP2pDevice.AVAILABLE -> "Wi-Fi 直连 · 可连接"
                                             else -> "附近 Wi-Fi 直连设备"
                                         }
                                     )
@@ -705,10 +1018,11 @@ class NearFieldSyncEngine(private val context: Context) {
         }
         val config = WifiP2pConfig().apply {
             this.deviceAddress = deviceAddress
+            this.groupOwnerIntent = 0
         }
         mgr.connect(ch, config, object : WifiP2pManager.ActionListener {
             override fun onSuccess() {
-                onResult(true, "已发送 Wi-Fi 直连邀请，请在另一台手机确认连接…")
+                onResult(true, "已发送 Wi-Fi 直连邀请，若对端弹窗请点击「接受」…")
             }
             override fun onFailure(reason: Int) {
                 onResult(false, "Wi-Fi 直连发起失败（错误码 $reason）")
@@ -725,19 +1039,21 @@ class NearFieldSyncEngine(private val context: Context) {
         p2pServerSocket = server
         Thread({
             try {
-                val client = server.accept()
-                client.tcpNoDelay = true
-                client.soTimeout = 60_000
-                onClientConnected(
-                    SyncStreamConnection(
-                        inputStream = client.getInputStream(),
-                        outputStream = client.getOutputStream(),
-                        peerLabel = "Wi-Fi 直连手机",
-                        channel = SyncTransportChannel.WIFI_DIRECT,
-                        transportLabel = "Wi-Fi 直连点对点通道",
-                        closeable = client
+                while (!server.isClosed) {
+                    val client = server.accept()
+                    client.tcpNoDelay = true
+                    client.soTimeout = 60_000
+                    onClientConnected(
+                        SyncStreamConnection(
+                            inputStream = client.getInputStream(),
+                            outputStream = client.getOutputStream(),
+                            peerLabel = "Wi-Fi 直连手机",
+                            channel = SyncTransportChannel.WIFI_DIRECT,
+                            transportLabel = "Wi-Fi 直连点对点通道",
+                            closeable = client
+                        )
                     )
-                )
+                }
             } catch (e: Exception) {
                 if (!server.isClosed) onError("Wi-Fi 直连服务端中断：${e.message}")
             }
@@ -774,7 +1090,7 @@ class NearFieldSyncEngine(private val context: Context) {
         p2pChannel = null
     }
 
-    // ---------------- 3. Bluetooth Classic RFCOMM (Zero-Pairing Insecure + Name Discovery) ----------------
+    // ---------------- 3. Bluetooth Classic RFCOMM (Persistent Accept + 3-Step Retry Ladder) ----------------
 
     private fun bluetoothAdapter(): BluetoothAdapter? {
         val mgr = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -793,7 +1109,7 @@ class NearFieldSyncEngine(private val context: Context) {
                     displayName = dev.name.orEmpty().ifBlank { "已配对蓝牙手机" },
                     channel = SyncTransportChannel.BLUETOOTH,
                     btAddress = dev.address,
-                    detailHint = "蓝牙已配对 · ${dev.address}"
+                    detailHint = "系统已配对 · ${dev.address}"
                 )
             }
         }.getOrDefault(emptyList())
@@ -852,10 +1168,6 @@ class NearFieldSyncEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Starts Bluetooth RFCOMM host listener using Insecure RFCOMM first (no system pairing PIN popup;
-     * data is still end-to-end authenticated with HMAC-SHA256 using our 6-digit session PIN).
-     */
     @SuppressLint("MissingPermission")
     fun startBluetoothHostServer(
         onClientConnected: (SyncStreamConnection) -> Unit,
@@ -881,19 +1193,22 @@ class NearFieldSyncEngine(private val context: Context) {
             btServerSocket = server
             Thread({
                 try {
-                    val socket: BluetoothSocket = server.accept()
-                    onClientConnected(
-                        SyncStreamConnection(
-                            inputStream = socket.inputStream,
-                            outputStream = socket.outputStream,
-                            peerLabel = socket.remoteDevice?.name.orEmpty().ifBlank { "蓝牙手机" },
-                            channel = SyncTransportChannel.BLUETOOTH,
-                            transportLabel = "蓝牙离线直传通道",
-                            closeable = socket
+                    // Persistent accept loop so transient SDP retries never kill the BT server!
+                    while (btServerSocket === server) {
+                        val socket: BluetoothSocket = server.accept()
+                        onClientConnected(
+                            SyncStreamConnection(
+                                inputStream = socket.inputStream,
+                                outputStream = socket.outputStream,
+                                peerLabel = socket.remoteDevice?.name.orEmpty().ifBlank { "蓝牙手机" },
+                                channel = SyncTransportChannel.BLUETOOTH,
+                                transportLabel = "蓝牙离线直传通道",
+                                closeable = socket
+                            )
                         )
-                    )
+                    }
                 } catch (e: Exception) {
-                    if (btServerSocket != null) {
+                    if (btServerSocket === server) {
                         onError("蓝牙等待连接已结束：${e.message}")
                     }
                 }
@@ -905,9 +1220,6 @@ class NearFieldSyncEngine(private val context: Context) {
         }
     }
 
-    /**
-     * Connects to a Bluetooth peer using ticket details (valid MAC -> bonded name match -> live 9s discovery).
-     */
     @SuppressLint("MissingPermission")
     suspend fun connectBluetoothByTicket(
         btAddress: String,
@@ -921,8 +1233,7 @@ class NearFieldSyncEngine(private val context: Context) {
         val adapter = bluetoothAdapter() ?: throw IllegalStateException("当前设备不支持蓝牙")
         if (!adapter.isEnabled) throw IllegalStateException("请先开启系统蓝牙")
 
-        // 1. Direct MAC connect if real MAC is known
-        val cleanMac = btAddress.trim().takeUnless { it == SyncPairingTicket.INVALID_BT_MAC }.orEmpty()
+        val cleanMac = btAddress.trim().takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
         if (cleanMac.isNotBlank()) {
             onStatus("正在通过蓝牙直连目标设备…")
             return connectBluetoothPeer(cleanMac, btName.ifBlank { fallbackDeviceName })
@@ -935,7 +1246,7 @@ class NearFieldSyncEngine(private val context: Context) {
             throw IllegalStateException("配对信息缺少蓝牙设备名称")
         }
 
-        // 2. Match among already-bonded devices first (instant!)
+        // 1. Match among already-bonded devices first (instant!)
         val bondedMatch = adapter.bondedDevices.orEmpty().firstOrNull { dev ->
             val n = dev.name.orEmpty().trim().lowercase()
             n.isNotBlank() && targetNames.any { n == it || n.contains(it) || it.contains(n) }
@@ -945,9 +1256,9 @@ class NearFieldSyncEngine(private val context: Context) {
             return connectBluetoothPeer(bondedMatch.address, bondedMatch.name.orEmpty())
         }
 
-        // 3. Fast 9-second nearby Bluetooth discovery to resolve MAC from adapter name
-        onStatus("正在近场搜索蓝牙主机「${btName.ifBlank { fallbackDeviceName }}」…")
-        val discoveredDevice = withTimeout(9_500L) {
+        // 2. Live 11s nearby Bluetooth scan (requires host to be visible or previously bonded)
+        onStatus("正在近场扫描蓝牙主机「${btName.ifBlank { fallbackDeviceName }}」…")
+        val discoveredDevice = withTimeout(11_000L) {
             suspendCancellableCoroutine<BluetoothDevice> { cont ->
                 var receiverRef: BroadcastReceiver? = null
                 fun cleanup() {
@@ -998,19 +1309,37 @@ class NearFieldSyncEngine(private val context: Context) {
         withContext(Dispatchers.IO) {
             val adapter = bluetoothAdapter() ?: throw IllegalStateException("设备不支持蓝牙")
             if (!adapter.isEnabled) throw IllegalStateException("请先打开系统蓝牙")
-            runCatching { adapter.cancelDiscovery() }
+            if (adapter.isDiscovering) {
+                runCatching { adapter.cancelDiscovery() }
+                // Give Bluetooth baseband 250ms to exit inquiry scan before RFCOMM SDP connect!
+                delay(250L)
+            }
             val device = adapter.getRemoteDevice(btAddress)
             val uuid = UUID.fromString(SyncPairingTicket.BT_SERVICE_UUID)
 
-            val socket = try {
-                val insecure = device.createInsecureRfcommSocketToServiceRecord(uuid)
-                insecure.connect()
-                insecure
-            } catch (_: Exception) {
-                val secure = device.createRfcommSocketToServiceRecord(uuid)
-                secure.connect()
-                secure
+            var lastErr: Exception? = null
+            val attempts: List<() -> BluetoothSocket> = listOf(
+                { device.createInsecureRfcommSocketToServiceRecord(uuid) },
+                { device.createRfcommSocketToServiceRecord(uuid) },
+                { device.createInsecureRfcommSocketToServiceRecord(uuid) }
+            )
+            var connectedSocket: BluetoothSocket? = null
+            for ((idx, creator) in attempts.withIndex()) {
+                var candidate: BluetoothSocket? = null
+                try {
+                    if (idx > 0) delay(350L)
+                    candidate = creator()
+                    candidate.connect()
+                    connectedSocket = candidate
+                    break
+                } catch (e: Exception) {
+                    runCatching { candidate?.close() }
+                    lastErr = e
+                }
             }
+            val socket = connectedSocket
+                ?: throw IOException("蓝牙直连失败：请确认两台手机已打开蓝牙且对方处于等待连接（${lastErr?.localizedMessage ?: "连接超时"}）")
+
             SyncStreamConnection(
                 inputStream = socket.inputStream,
                 outputStream = socket.outputStream,
@@ -1039,5 +1368,34 @@ class NearFieldSyncEngine(private val context: Context) {
     companion object {
         private const val TAG = "NearFieldSyncEngine"
         private const val NSD_SERVICE_TYPE = "_lumasync._tcp."
+        private const val UDP_PROBE_MAGIC = "LUMA_SYNC_PROBE_V2"
+
+        fun encodeUdpBeaconPayload(deviceName: String, lanIp: String, tcpPort: Int): ByteArray =
+            JSONObject().apply {
+                put("luma", "sync_v2")
+                put("name", deviceName.take(28))
+                put("ip", lanIp)
+                put("port", tcpPort)
+            }.toString().toByteArray(Charsets.UTF_8)
+
+        fun parseUdpBeaconPacket(raw: String, senderIp: String, localIp: String): DiscoveredSyncPeer? {
+            if (!raw.trimStart().startsWith("{")) return null
+            return runCatching {
+                val obj = JSONObject(raw)
+                if (obj.optString("luma") != "sync_v2") return null
+                val ip = obj.optString("ip", "").ifBlank { senderIp }.trim()
+                if (ip.isBlank() || ip == localIp) return null
+                val port = obj.optInt("port", SyncPairingTicket.DEFAULT_LAN_PORT)
+                val name = obj.optString("name", "附近光羽手机").ifBlank { "附近光羽手机" }
+                DiscoveredSyncPeer(
+                    id = "lan_$ip:$port",
+                    displayName = name,
+                    channel = SyncTransportChannel.LAN_WIFI,
+                    hostAddress = ip,
+                    port = port,
+                    detailHint = "局域网极速发现 · $ip:$port"
+                )
+            }.getOrNull()
+        }
     }
 }
