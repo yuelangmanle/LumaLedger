@@ -699,6 +699,8 @@ class LumaAiRepository(
                             localEngine.generateSingleTurn(compactLocalPrompt)
                         }
                         parseJsonDraftArray(raw)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         Log.w(TAG, "Local LLM batch parse fell back to rules", e)
                         emptyList()

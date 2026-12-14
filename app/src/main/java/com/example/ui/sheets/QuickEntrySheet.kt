@@ -60,6 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -124,6 +126,7 @@ fun QuickEntrySheet(
     onParseNaturalText: (String, Boolean) -> Unit,
     onParseLocalTextOnly: (String) -> Unit = { onParseNaturalText(it, false) },
     onParseReceiptUris: (List<Uri>, String, Boolean) -> Unit,
+    onCancelActiveParse: () -> Unit = {},
     onEnqueueBackgroundParseText: (String) -> Unit = {},
     onEnqueueBackgroundParseReceipts: (List<Uri>, String) -> Unit = { _, _ -> },
     onUpdateDraft: (ParsedTransactionDraft, Boolean) -> Unit,
@@ -232,12 +235,32 @@ fun QuickEntrySheet(
         }
     }
 
+    val sheetScrollState = rememberScrollState()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val dismissKeyboard: () -> Unit = {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
+
+    LaunchedEffect(aiState.parseResult, aiState.parseError) {
+        val currentTab = QuickEntryTab.entries.getOrElse(activeTabIdx) { QuickEntryTab.MANUAL }
+        if ((currentTab == QuickEntryTab.AI_SINGLE || currentTab == QuickEntryTab.AI_BATCH) &&
+            (aiState.parseResult != null || aiState.parseError != null)
+        ) {
+            delay(80L)
+            if (sheetScrollState.maxValue > 0) {
+                sheetScrollState.animateScrollTo((sheetScrollState.value + 360).coerceAtMost(sheetScrollState.maxValue))
+            }
+        }
+    }
+
     val sheetBody: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(sheetScrollState),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Sheet Header + Live Background Queue Pill
@@ -1030,12 +1053,17 @@ fun QuickEntrySheet(
                         LiveRulePreviewBar(
                             rawInput = aiSingleInput,
                             rulesRevisionKey = state.prefs.customRules.hashCode() * 31 + state.prefs.learnedRules.hashCode(),
+                            isParsing = aiState.isParsing,
                             onPreviewLocalRules = onPreviewLocalRules,
                             onInstantSave = { drafts ->
+                                dismissKeyboard()
                                 onSaveBatchDrafts(drafts, "RULE_INSTANT", null)
                                 aiSingleInput = ""
                             },
-                            onEscalateToAi = { onParseNaturalText(aiSingleInput, true) }
+                            onEscalateToAi = {
+                                dismissKeyboard()
+                                onParseNaturalText(aiSingleInput, true)
+                            }
                         )
                     }
 
@@ -1121,13 +1149,19 @@ fun QuickEntrySheet(
                     }
 
                     val hasPhotos = pickedPhotoUris.isNotEmpty()
+                    val isAiModeBusy = aiState.isParsing && aiState.parseModeLabel != "LOCAL"
+                    val isLocalModeBusy = aiState.isParsing && aiState.parseModeLabel == "LOCAL"
                     if (hasPhotos) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             LumaPrimaryButton(
-                                text = "立即识图 (${pickedPhotoUris.size}张)",
+                                text = if (isAiModeBusy) "识图中…" else "立即识图 (${pickedPhotoUris.size}张)",
                                 icon = LumaIcons.AutoAwesome,
                                 enabled = !aiState.isParsing,
-                                onClick = { onParseReceiptUris(pickedPhotoUris, aiSingleInput, false) },
+                                isLoading = isAiModeBusy,
+                                onClick = {
+                                    dismissKeyboard()
+                                    onParseReceiptUris(pickedPhotoUris, aiSingleInput, false)
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("ai_single_parse_button")
@@ -1149,20 +1183,27 @@ fun QuickEntrySheet(
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             LumaFrostedButton(
-                                text = "本地文字极速",
+                                text = if (isLocalModeBusy) "极速解析中…" else "本地文字极速",
                                 icon = LumaIcons.Bolt,
                                 horizontalPadding = 10.dp,
-                                enabled = aiSingleInput.isNotBlank() && !aiState.isParsing,
-                                onClick = { onParseLocalTextOnly(aiSingleInput) },
+                                enabled = aiSingleInput.isNotBlank() && !isLocalModeBusy,
+                                onClick = {
+                                    dismissKeyboard()
+                                    onParseLocalTextOnly(aiSingleInput)
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("ai_single_local_parse_button")
                             )
                             LumaPrimaryButton(
-                                text = "AI 深度整理",
+                                text = if (isAiModeBusy) "AI 识别中…" else "AI 深度整理",
                                 icon = LumaIcons.AutoAwesome,
-                                enabled = aiSingleInput.isNotBlank() && !aiState.isParsing,
-                                onClick = { onParseNaturalText(aiSingleInput, true) },
+                                enabled = !isAiModeBusy,
+                                isLoading = isAiModeBusy,
+                                onClick = {
+                                    dismissKeyboard()
+                                    onParseNaturalText(aiSingleInput, true)
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("ai_single_parse_button")
@@ -1179,6 +1220,14 @@ fun QuickEntrySheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("pick_receipt_photo_button")
+                        )
+                    }
+
+                    // Above-the-fold live progress + elapsed timer + 1-tap cancel banner
+                    if (aiState.isParsing) {
+                        ActiveParseStatusBanner(
+                            aiState = aiState,
+                            onCancel = onCancelActiveParse
                         )
                     }
 
@@ -1286,34 +1335,55 @@ fun QuickEntrySheet(
                         LiveRulePreviewBar(
                             rawInput = aiBatchInput,
                             rulesRevisionKey = state.prefs.customRules.hashCode() * 31 + state.prefs.learnedRules.hashCode(),
+                            isParsing = aiState.isParsing,
                             onPreviewLocalRules = onPreviewLocalRules,
                             onInstantSave = { drafts ->
+                                dismissKeyboard()
                                 onSaveBatchDrafts(drafts, "RULE_INSTANT", null)
                                 aiBatchInput = ""
                             },
-                            onEscalateToAi = { onParseNaturalText(aiBatchInput, true) }
+                            onEscalateToAi = {
+                                dismissKeyboard()
+                                onParseNaturalText(aiBatchInput, true)
+                            }
                         )
                     }
 
+                    val isBatchAiBusy = aiState.isParsing && aiState.parseModeLabel != "LOCAL"
+                    val isBatchLocalBusy = aiState.isParsing && aiState.parseModeLabel == "LOCAL"
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         LumaFrostedButton(
-                            text = "本地文字极速",
+                            text = if (isBatchLocalBusy) "极速解析中…" else "本地文字极速",
                             icon = LumaIcons.Bolt,
                             horizontalPadding = 10.dp,
-                            enabled = aiBatchInput.isNotBlank() && !aiState.isParsing,
-                            onClick = { onParseLocalTextOnly(aiBatchInput) },
+                            enabled = aiBatchInput.isNotBlank() && !isBatchLocalBusy,
+                            onClick = {
+                                dismissKeyboard()
+                                onParseLocalTextOnly(aiBatchInput)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("ai_batch_local_parse_button")
                         )
                         LumaPrimaryButton(
-                            text = "AI 整理全部明细",
+                            text = if (isBatchAiBusy) "AI 整理中…" else "AI 整理全部明细",
                             icon = LumaIcons.AutoAwesome,
-                            enabled = aiBatchInput.isNotBlank() && !aiState.isParsing,
-                            onClick = { onParseNaturalText(aiBatchInput, true) },
+                            enabled = !isBatchAiBusy,
+                            isLoading = isBatchAiBusy,
+                            onClick = {
+                                dismissKeyboard()
+                                onParseNaturalText(aiBatchInput, true)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("ai_batch_parse_button")
+                        )
+                    }
+
+                    if (aiState.isParsing) {
+                        ActiveParseStatusBanner(
+                            aiState = aiState,
+                            onCancel = onCancelActiveParse
                         )
                     }
 
@@ -1545,22 +1615,17 @@ private fun ParsedDraftsPreviewSection(
     var editingAmountDraft by remember { mutableStateOf<ParsedTransactionDraft?>(null) }
     var editingDateDraft by remember { mutableStateOf<ParsedTransactionDraft?>(null) }
 
-    if (aiState.isParsing) {
-        Row(
+    aiState.parseError?.let { err ->
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 14.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+                .clip(RoundedCornerShape(12.dp))
+                .background(luma.expenseCoral.copy(alpha = 0.09f))
+                .border(0.75.dp, luma.expenseCoral.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp)
         ) {
-            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-            Spacer(Modifier.width(10.dp))
-            Text("正在智能拆解收支明细…（关闭弹窗将自动转后台队列）", style = MaterialTheme.typography.bodySmall, color = luma.textSecondary)
+            Text(err, style = MaterialTheme.typography.bodySmall, color = luma.expenseCoral)
         }
-    }
-
-    aiState.parseError?.let { err ->
-        Text(err, style = MaterialTheme.typography.bodyMedium, color = luma.expenseCoral)
     }
 
     aiState.parseResult?.let { result ->
@@ -2371,9 +2436,82 @@ private fun ParsedDraftsPreviewSection(
  * Runs compiled Aho-Corasick local rules with 30ms debounce and lets users book in 1 tap without waiting for AI.
  */
 @Composable
+private fun ActiveParseStatusBanner(
+    aiState: AiUiState,
+    onCancel: () -> Unit
+) {
+    val luma = LocalLumaColors.current
+    var elapsedSec by remember(aiState.parseStartedAtMs) { mutableIntStateOf(0) }
+    LaunchedEffect(aiState.isParsing, aiState.parseStartedAtMs) {
+        if (!aiState.isParsing) return@LaunchedEffect
+        val origin = if (aiState.parseStartedAtMs > 0L) aiState.parseStartedAtMs else System.currentTimeMillis()
+        while (true) {
+            elapsedSec = (((System.currentTimeMillis() - origin).coerceAtLeast(0L)) / 1000L).toInt()
+            delay(500L)
+        }
+    }
+    val engineName = aiState.parseEngineHint.ifBlank { "智能解析引擎" }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("active_ai_parse_banner")
+            .clip(RoundedCornerShape(16.dp))
+            .background(luma.champagne.copy(alpha = 0.12f))
+            .border(0.9.dp, luma.champagne.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        CircularProgressIndicator(
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.2.dp,
+            color = luma.champagne
+        )
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "正在调用 $engineName 深度识别…",
+                style = MaterialTheme.typography.labelMedium,
+                color = luma.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (elapsedSec >= 6) {
+                    "已耗时 ${elapsedSec}s · 超过 35s 将自动降级本机引擎，也可点击取消"
+                } else {
+                    "已耗时 ${elapsedSec}s · 关闭弹窗将自动转后台队列完成"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Box(
+            modifier = Modifier
+                .testTag("cancel_ai_parse_button")
+                .clip(RoundedCornerShape(10.dp))
+                .background(luma.glassSurface)
+                .border(0.7.dp, luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                .clickable(onClick = onCancel)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+        ) {
+            Text(
+                text = "取消",
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.expenseCoral,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+@Composable
 private fun LiveRulePreviewBar(
     rawInput: String,
     rulesRevisionKey: Int,
+    isParsing: Boolean = false,
     onPreviewLocalRules: (String) -> RuleTraceReport,
     onInstantSave: (List<ParsedTransactionDraft>) -> Unit,
     onEscalateToAi: () -> Unit
@@ -2443,15 +2581,25 @@ private fun LiveRulePreviewBar(
                     )
                 }
             } else {
-                Box(
+                Row(
                     modifier = Modifier
+                        .testTag("live_rule_escalate_ai_button")
                         .clip(RoundedCornerShape(10.dp))
-                        .background(luma.champagne.copy(alpha = 0.16f))
-                        .clickable(onClick = onEscalateToAi)
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .background(luma.champagne.copy(alpha = if (isParsing) 0.24f else 0.16f))
+                        .clickable(enabled = !isParsing, onClick = onEscalateToAi)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    if (isParsing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.6.dp,
+                            color = luma.champagne
+                        )
+                    }
                     Text(
-                        text = "交 AI 精析",
+                        text = if (isParsing) "AI 解析中…" else "交 AI 精析",
                         style = MaterialTheme.typography.labelSmall,
                         color = luma.champagne,
                         fontWeight = FontWeight.SemiBold

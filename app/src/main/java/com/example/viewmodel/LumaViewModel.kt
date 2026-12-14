@@ -69,6 +69,8 @@ import com.example.domain.DailyBudgetAllowance
 import com.example.update.AppUpdateChecker
 import com.example.update.ReleaseInfo
 import com.example.update.UpdateCheckResult
+import com.example.sync.ApiSyncCoordinator
+import com.example.sync.ApiSyncUiState
 import com.example.sync.DualPhoneSyncCoordinator
 import com.example.sync.DualPhoneSyncUiState
 import com.example.sync.SyncPairingTicket
@@ -76,6 +78,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -216,6 +220,9 @@ data class AiUiState(
     val isAdvisorStreaming: Boolean = false,
     val advisorError: String? = null,
     val isParsing: Boolean = false,
+    val parseStartedAtMs: Long = 0L,
+    val parseEngineHint: String = "",
+    val parseModeLabel: String = "",
     val parseResult: AiParseResult? = null,
     val parseError: String? = null,
     val testingProfileId: String? = null
@@ -275,6 +282,32 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _dualPhoneSyncOpen = MutableStateFlow(false)
     val dualPhoneSyncOpen: StateFlow<Boolean> = _dualPhoneSyncOpen.asStateFlow()
+
+    val apiSyncCoordinator: ApiSyncCoordinator = ApiSyncCoordinator(
+        financeRepo = financeRepo,
+        secureStore = secureStore,
+        scope = viewModelScope,
+        onSyncCommitted = { summary ->
+            val msg = buildString {
+                append("API 同步完成：新增 ${summary.importedTxCount} 笔账单")
+                if (summary.skippedDuplicateCount > 0) {
+                    append(" · 智能去重 ${summary.skippedDuplicateCount} 笔")
+                }
+                if (summary.createdAccountCount > 0) {
+                    append(" · 新增 ${summary.createdAccountCount} 个账户")
+                }
+            }
+            showToast(msg)
+            LumaSummaryWidgetProvider.requestRefresh(getApplication())
+        }
+    )
+    val apiSyncState: StateFlow<ApiSyncUiState> = apiSyncCoordinator.state
+
+    private val _apiSyncOpen = MutableStateFlow(false)
+    val apiSyncOpen: StateFlow<Boolean> = _apiSyncOpen.asStateFlow()
+
+    private var activeParseJob: Job? = null
+    private val parseRequestSeq = AtomicLong(0L)
 
     private var quickEntryCleanupJob: Job? = null
 
@@ -674,6 +707,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         dualPhoneSyncCoordinator.stopActiveTransports()
     }
 
+    fun openApiSync() {
+        apiSyncCoordinator.reloadConfig()
+        _apiSyncOpen.value = true
+    }
+
+    fun closeApiSync() {
+        _apiSyncOpen.value = false
+    }
+
     fun handleIncomingSyncDeepLink(uriString: String) {
         val ticket = SyncPairingTicket.parseFromUriOrText(uriString)
         if (ticket == null) {
@@ -769,7 +811,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 editingPendingAutoRecordId = null
                 _incomingSharedText.value = null
                 _incomingSharedImageUri.value = null
-                _aiState.update { it.copy(parseResult = null, parseError = null) }
+                val stillRunning = activeParseJob?.isActive == true
+                _aiState.update {
+                    if (stillRunning) {
+                        it.copy(parseResult = null, parseError = null)
+                    } else {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseResult = null,
+                            parseError = null
+                        )
+                    }
+                }
             }
         }
     }
@@ -2364,27 +2420,99 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         _aiState.update { it.copy(messages = emptyList(), isAdvisorStreaming = false, advisorError = null) }
     }
 
+    fun cancelActiveParse() {
+        parseRequestSeq.incrementAndGet()
+        activeParseJob?.cancel()
+        activeParseJob = null
+        _aiState.update {
+            it.copy(
+                isParsing = false,
+                parseStartedAtMs = 0L,
+                parseEngineHint = "",
+                parseModeLabel = "",
+                parseError = null
+            )
+        }
+        showToast("已取消本次识别")
+    }
+
     fun parseNaturalLanguageLocalOnly(text: String) {
         parseNaturalLanguage(text = text, forceAi = false, localOnly = true)
     }
 
     fun parseNaturalLanguage(text: String, forceAi: Boolean = false, localOnly: Boolean = false) {
-        if (text.isBlank()) return
-        viewModelScope.launch {
-            _aiState.update { it.copy(isParsing = true, parseError = null) }
+        val clean = text.trim()
+        if (clean.isBlank()) {
+            showToast("请先输入一句话，例如：微信花了35买瑞幸", isWarning = true)
+            return
+        }
+        // Supersede any hung or stale prior parse so tapping AI Parse ALWAYS responds immediately.
+        activeParseJob?.cancel()
+        val reqId = parseRequestSeq.incrementAndGet()
+        val state = dashboard.value
+        val engineHint = if (localOnly) {
+            "本机极速中文引擎"
+        } else {
+            state.activeRouteLabel(AiScenario.BATCH_PARSE)
+        }
+        val modeLabel = if (localOnly) "LOCAL" else "AI"
+        val startedAt = System.currentTimeMillis()
+        _aiState.update {
+            it.copy(
+                isParsing = true,
+                parseStartedAtMs = startedAt,
+                parseEngineHint = engineHint,
+                parseModeLabel = modeLabel,
+                parseResult = null,
+                parseError = null
+            )
+        }
+
+        activeParseJob = viewModelScope.launch {
             try {
-                val state = dashboard.value
-                val res = aiRepo.parseNaturalLanguageBatch(
-                    text = text,
-                    prefs = state.prefs,
-                    forceAi = forceAi,
-                    knownAccountNames = state.accounts.map { it.name },
-                    knownTags = state.allKnownTags,
-                    localOnly = localOnly
-                )
+                val timedRes = withTimeoutOrNull(35_000L) {
+                    aiRepo.parseNaturalLanguageBatch(
+                        text = clean,
+                        prefs = state.prefs,
+                        forceAi = forceAi,
+                        knownAccountNames = state.accounts.map { it.name },
+                        knownTags = state.allKnownTags,
+                        localOnly = localOnly
+                    )
+                }
+                val res = timedRes ?: run {
+                    val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
+                    val fallbackDrafts = LocalNlpParser.parseBatchParagraph(
+                        rawInput = clean,
+                        learnedRules = state.prefs.learnedRules,
+                        customRules = state.prefs.customRules,
+                        knownAccountNames = state.accounts.map { it.name },
+                        knownTags = state.allKnownTags
+                    )
+                    AiParseResult(
+                        drafts = fallbackDrafts,
+                        engineLabel = "本机极速兜底（AI 超时自动接管）",
+                        infoBanner = "当前所选 AI 模型超过 35 秒未返回，已自动切换本机中文规则引擎完成拆解，可检查网络或更换模型线路。",
+                        usedRuleFirst = true,
+                        elapsedMs = elapsed,
+                        rawSourceText = clean
+                    )
+                }
+
+                if (reqId != parseRequestSeq.get()) return@launch
+
                 if (!_quickEntryVisible.value && res.drafts.isNotEmpty()) {
                     val savedCount = saveDraftsToReviewQueue(res.drafts, "AI 后台识别（${res.engineLabel.take(12)}）")
-                    _aiState.update { it.copy(isParsing = false, parseResult = null, parseError = null) }
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseResult = null,
+                            parseError = null
+                        )
+                    }
                     if (savedCount > 0) {
                         showToast("后台识别已完成：$savedCount 笔账单已进入顶部待审队列，可一键通过")
                     }
@@ -2392,16 +2520,50 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (res.drafts.isEmpty()) {
                     _aiState.update {
-                        it.copy(isParsing = false, parseResult = res, parseError = "未识别到明确金额，试试写明数字如「微信花了35买瑞幸 #下午茶，微信收入200副业」")
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseResult = res,
+                            parseError = "未识别到明确金额，试试写明数字如「微信花了35买瑞幸 #下午茶，微信收入200副业」"
+                        )
                     }
                 } else {
-                    _aiState.update { it.copy(isParsing = false, parseResult = res, parseError = null) }
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseResult = res,
+                            parseError = null
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
+                if (reqId == parseRequestSeq.get()) {
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = ""
+                        )
+                    }
+                }
                 throw e
             } catch (e: Exception) {
-                _aiState.update {
-                    it.copy(isParsing = false, parseError = e.localizedMessage ?: "解析失败，请检查所选 AI 方案配置")
+                if (reqId == parseRequestSeq.get()) {
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseError = e.localizedMessage ?: "解析失败，请检查所选 AI 方案配置"
+                        )
+                    }
                 }
             }
         }
@@ -2412,36 +2574,72 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun parseReceiptUris(uris: List<Uri>, captionHint: String = "", forceAi: Boolean = false) {
-        if (uris.isEmpty()) return
-        viewModelScope.launch {
-            _aiState.update { it.copy(isParsing = true, parseError = null) }
+        if (uris.isEmpty()) {
+            showToast("请先选择小票或支付截图", isWarning = true)
+            return
+        }
+        activeParseJob?.cancel()
+        val reqId = parseRequestSeq.incrementAndGet()
+        val state = dashboard.value
+        val engineHint = state.activeRouteLabel(AiScenario.RECEIPT_OCR)
+        val startMs = System.currentTimeMillis()
+        _aiState.update {
+            it.copy(
+                isParsing = true,
+                parseStartedAtMs = startMs,
+                parseEngineHint = "$engineHint（${uris.size}张图）",
+                parseModeLabel = "OCR",
+                parseResult = null,
+                parseError = null
+            )
+        }
+        activeParseJob = viewModelScope.launch {
             try {
-                val startMs = System.currentTimeMillis()
                 val allDrafts = mutableListOf<ParsedTransactionDraft>()
                 var lastEngineLabel = ""
                 var lastBanner: String? = null
                 var anyRuleFirst = false
                 val rawSources = mutableListOf<String>()
 
-                for (uri in uris) {
-                    val bitmap = withContext(Dispatchers.IO) { decodeBitmapFromUri(uri) }
-                    val res = try {
-                        aiRepo.parseReceiptImage(bitmap, captionHint, dashboard.value.prefs, forceAi = forceAi)
-                    } finally {
-                        runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+                val perImageTimeoutMs = 45_000L
+                val totalTimeoutMs = (perImageTimeoutMs * uris.size).coerceAtMost(180_000L)
+                val completed = withTimeoutOrNull(totalTimeoutMs) {
+                    for (uri in uris) {
+                        val bitmap = withContext(Dispatchers.IO) { decodeBitmapFromUri(uri) }
+                        val res = try {
+                            aiRepo.parseReceiptImage(bitmap, captionHint, dashboard.value.prefs, forceAi = forceAi)
+                        } finally {
+                            runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
+                        }
+                        allDrafts.addAll(res.drafts)
+                        if (res.engineLabel.isNotBlank()) lastEngineLabel = res.engineLabel
+                        if (!res.infoBanner.isNullOrBlank()) lastBanner = res.infoBanner
+                        if (res.usedRuleFirst) anyRuleFirst = true
+                        if (res.rawSourceText.isNotBlank()) rawSources.add(res.rawSourceText)
                     }
-                    allDrafts.addAll(res.drafts)
-                    if (res.engineLabel.isNotBlank()) lastEngineLabel = res.engineLabel
-                    if (!res.infoBanner.isNullOrBlank()) lastBanner = res.infoBanner
-                    if (res.usedRuleFirst) anyRuleFirst = true
-                    if (res.rawSourceText.isNotBlank()) rawSources.add(res.rawSourceText)
+                    true
+                }
+
+                if (reqId != parseRequestSeq.get()) return@launch
+
+                if (completed == null && allDrafts.isEmpty()) {
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseError = "识图响应超时，请切换离线 OCR 或检查网络后重试"
+                        )
+                    }
+                    return@launch
                 }
 
                 val elapsed = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
                 val merged = AiParseResult(
                     drafts = allDrafts,
                     engineLabel = if (uris.size > 1) "$lastEngineLabel · 共${uris.size}张" else lastEngineLabel,
-                    infoBanner = lastBanner,
+                    infoBanner = if (completed == null) "部分图片识图超时，已展示已完成的 ${allDrafts.size} 笔结果。" else lastBanner,
                     usedRuleFirst = anyRuleFirst,
                     elapsedMs = elapsed,
                     rawSourceText = rawSources.joinToString("\n")
@@ -2449,7 +2647,16 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (!_quickEntryVisible.value && merged.drafts.isNotEmpty()) {
                     val savedCount = saveDraftsToReviewQueue(merged.drafts, "后台批量识图")
-                    _aiState.update { it.copy(isParsing = false, parseResult = null, parseError = null) }
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseResult = null,
+                            parseError = null
+                        )
+                    }
                     if (savedCount > 0) {
                         showToast("后台小票识图已完成：$savedCount 笔已加入顶部待审队列")
                     }
@@ -2457,16 +2664,50 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 if (merged.drafts.isEmpty()) {
                     _aiState.update {
-                        it.copy(isParsing = false, parseResult = merged, parseError = "未在所选图片中识别出明确实付金额，可点「改用 AI 重析」或更换清晰截图")
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseResult = merged,
+                            parseError = "未在所选图片中识别出明确实付金额，可点「改用 AI 重析」或更换清晰截图"
+                        )
                     }
                 } else {
-                    _aiState.update { it.copy(isParsing = false, parseResult = merged, parseError = null) }
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseResult = merged,
+                            parseError = null
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
+                if (reqId == parseRequestSeq.get()) {
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = ""
+                        )
+                    }
+                }
                 throw e
             } catch (e: Exception) {
-                _aiState.update {
-                    it.copy(isParsing = false, parseError = e.localizedMessage ?: "小票识别失败")
+                if (reqId == parseRequestSeq.get()) {
+                    _aiState.update {
+                        it.copy(
+                            isParsing = false,
+                            parseStartedAtMs = 0L,
+                            parseEngineHint = "",
+                            parseModeLabel = "",
+                            parseError = e.localizedMessage ?: "小票识别失败"
+                        )
+                    }
                 }
             }
         }

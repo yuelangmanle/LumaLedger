@@ -77,6 +77,8 @@ fun ProfileHubScreen(
     onOpenAutoAccountingHub: () -> Unit,
     onOpenGestureStudio: () -> Unit,
     onOpenDualPhoneSync: () -> Unit = {},
+    apiSyncConfig: com.example.sync.ApiSyncConfig = com.example.sync.ApiSyncConfig(),
+    onOpenApiSync: () -> Unit = {},
     onOpenLedgerPreferences: () -> Unit,
     onOpenChangelog: () -> Unit,
     onCheckForUpdate: () -> Unit,
@@ -290,6 +292,34 @@ fun ProfileHubScreen(
                     badgeColor = luma.sapphire,
                     onClick = onOpenDualPhoneSync,
                     modifier = Modifier.testTag("open_dual_phone_sync_card")
+                )
+
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
+                    thickness = 0.5.dp,
+                    color = luma.hairline
+                )
+
+                HubNavigationRow(
+                    icon = LumaIcons.CloudUpload,
+                    iconTint = if (apiSyncConfig.hasE2eeEnabled) luma.incomeGreen else luma.sapphire,
+                    title = "API 云端同步与端到端加密",
+                    subtitle = when {
+                        apiSyncConfig.isConfigured && apiSyncConfig.hasE2eeEnabled ->
+                            "${apiSyncConfig.protocol.label} · AES-256-GCM 零知识加密 · ${apiSyncConfig.lastSyncSummary.ifBlank { "就绪" }}"
+                        apiSyncConfig.isConfigured ->
+                            "${apiSyncConfig.protocol.label} · Keystore 加密凭证 · ${apiSyncConfig.lastSyncSummary.ifBlank { "就绪" }}"
+                        else ->
+                            "自定义 REST API / WebDAV 双向去重同步 · HTTPS + HMAC + E2EE"
+                    },
+                    badgeText = when {
+                        apiSyncConfig.isConfigured && apiSyncConfig.hasE2eeEnabled -> "E2EE"
+                        apiSyncConfig.isConfigured -> "已配置"
+                        else -> "API"
+                    },
+                    badgeColor = if (apiSyncConfig.hasE2eeEnabled) luma.incomeGreen else luma.sapphire,
+                    onClick = onOpenApiSync,
+                    modifier = Modifier.testTag("open_api_sync_card")
                 )
 
                 HorizontalDivider(

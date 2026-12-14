@@ -49,6 +49,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -231,20 +232,28 @@ fun LumaPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    isLoading: Boolean = false
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
     val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(16.dp)
+    val effectiveEnabled = enabled && !isLoading
+    val containerColor = when {
+        isLoading -> luma.fabContainer.copy(alpha = 0.88f)
+        enabled -> luma.fabContainer
+        else -> luma.hairline
+    }
+    val contentColor = if (enabled || isLoading) luma.fabContent else luma.textTertiary
     Row(
         modifier = modifier
             .lumaTactilePress(interactionSource, pressedScale = 0.97f)
             .height(48.dp)
             .clip(shape)
-            .background(if (enabled) luma.fabContainer else luma.hairline)
+            .background(containerColor)
             .clickable(
-                enabled = enabled,
+                enabled = effectiveEnabled,
                 interactionSource = interactionSource,
                 indication = null
             ) {
@@ -255,11 +264,18 @@ fun LumaPrimaryButton(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
-        if (icon != null) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = contentColor
+            )
+            Spacer(Modifier.width(8.dp))
+        } else if (icon != null) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (enabled) luma.fabContent else luma.textTertiary,
+                tint = contentColor,
                 modifier = Modifier.size(18.dp)
             )
             Spacer(Modifier.width(7.dp))
@@ -268,7 +284,7 @@ fun LumaPrimaryButton(
             text = text,
             style = MaterialTheme.typography.labelLarge,
             fontWeight = FontWeight.SemiBold,
-            color = if (enabled) luma.fabContent else luma.textTertiary,
+            color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

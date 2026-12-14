@@ -79,6 +79,7 @@ import com.example.ui.components.LumaQuickAddOrb
 import com.example.ui.components.lumaDepthLayer
 import com.example.ui.screens.AiAdvisorScreen
 import com.example.ui.screens.AiEngineHubDialog
+import com.example.ui.screens.ApiSyncScreen
 import com.example.ui.screens.AutoAccountingHubDialog
 import com.example.ui.screens.ChangelogDialog
 import com.example.ui.screens.DualPhoneSyncScreen
@@ -141,6 +142,8 @@ class MainActivity : FragmentActivity() {
             val pendingApilotImport by viewModel.pendingApilotImport.collectAsStateWithLifecycle()
             val dualPhoneSyncState by viewModel.dualPhoneSyncState.collectAsStateWithLifecycle()
             val dualPhoneSyncOpen by viewModel.dualPhoneSyncOpen.collectAsStateWithLifecycle()
+            val apiSyncState by viewModel.apiSyncState.collectAsStateWithLifecycle()
+            val apiSyncOpen by viewModel.apiSyncOpen.collectAsStateWithLifecycle()
 
             val scope = rememberCoroutineScope()
             var apiHubOpen by remember { mutableStateOf(false) }
@@ -236,7 +239,8 @@ class MainActivity : FragmentActivity() {
                     )
                 } else {
                     val anyFullScreenOpen = apiHubOpen || ruleStudioOpen || autoAccountingHubOpen ||
-                        ledgerPreferencesOpen || gestureStudioOpen || changelogOpen || dualPhoneSyncOpen
+                        ledgerPreferencesOpen || gestureStudioOpen || changelogOpen ||
+                        dualPhoneSyncOpen || apiSyncOpen
                     val anyModalOpen = quickEntryVisible || updateDialogOpen ||
                         pendingApilotImport != null || anyFullScreenOpen
                     Box(
@@ -374,6 +378,8 @@ class MainActivity : FragmentActivity() {
                                                 onOpenAutoAccountingHub = { autoAccountingHubOpen = true },
                                                 onOpenGestureStudio = { gestureStudioOpen = true },
                                                 onOpenDualPhoneSync = viewModel::openDualPhoneSync,
+                                                apiSyncConfig = apiSyncState.config,
+                                                onOpenApiSync = viewModel::openApiSync,
                                                 onOpenLedgerPreferences = { ledgerPreferencesOpen = true },
                                                 onOpenChangelog = { changelogOpen = true },
                                                 onCheckForUpdate = {
@@ -627,6 +633,15 @@ class MainActivity : FragmentActivity() {
                             )
                         }
 
+                        LumaFullScreenPageOverlay(visible = apiSyncOpen) {
+                            ApiSyncScreen(
+                                syncState = apiSyncState,
+                                coordinator = viewModel.apiSyncCoordinator,
+                                onShowToast = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
+                                onDismiss = viewModel::closeApiSync
+                            )
+                        }
+
                         // Zero-hitch in-window Quick Entry Sheet (no separate Android Dialog window teardown)
                         LumaBottomSheetOverlay(
                             visible = quickEntryVisible,
@@ -650,6 +665,7 @@ class MainActivity : FragmentActivity() {
                                 onParseNaturalText = viewModel::parseNaturalLanguage,
                                 onParseLocalTextOnly = viewModel::parseNaturalLanguageLocalOnly,
                                 onParseReceiptUris = viewModel::parseReceiptUris,
+                                onCancelActiveParse = viewModel::cancelActiveParse,
                                 onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
                                 onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
                                 onUpdateDraft = viewModel::updateParsedDraft,

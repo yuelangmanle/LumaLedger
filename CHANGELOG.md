@@ -2,6 +2,16 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [4.4.0] - Build 26 (2026-12)
+
+### Bank-Grade Custom REST / WebDAV API Sync & One-Sentence AI Parse Responsiveness Overhaul
+- **Zero-Knowledge Encrypted REST / WebDAV API Sync Center (`ApiSyncEngine.kt` / `ApiSyncScreen.kt` / `LocalSecureStore.kt` / `ProfileHubScreen.kt`)**:
+  - Added full-screen **API 加密同步中心** supporting both Standard REST API (`GET` pull / `PUT` or `POST` push) and WebDAV single-file sync (`GET` / `PUT` with `If-Match` optimistic concurrency) plus Bearer Token, Custom Header (`X-API-Key`), and Basic Auth modes.
+  - Hardened transport and storage security: enforces HTTPS/TLS for all public hosts (private LAN `http://` requires explicit opt-in), blocks cloud link-local metadata addresses (`169.254.x.x`), embedded URL credentials, header injection, and cross-origin HTTP redirects (`followRedirects = false`), stores all tokens/passphrases encrypted via **AndroidKeyStore AES-256-GCM**, supports optional zero-knowledge **PBKDF2-HMAC-SHA256 (120k iters) + AES-256-GCM** end-to-end encryption (`luma-e2ee-v1`) and mutual **HMAC-SHA256** request/response signing with 128-bit nonce and ±300s replay-window protection, enforces 16MB wire / 32MB GZIP decompression caps, and runs $O(N+M)$ preview-before-write deduplication before committing.
+- **One-Sentence & Batch AI Recognition Responsiveness & Live UX Overhaul (`LumaViewModel.kt` / `QuickEntrySheet.kt` / `GlassComponents.kt` / `AiRepository.kt`)**:
+  - Fixed all root causes behind 「一句话识别 / AI 深度整理」 occasionally appearing unresponsive: tracked `activeParseJob` with monotonic `parseRequestSeq` so new taps cleanly supersede any stale/hung prior request instead of staying locked, added a 35-second timeout ceiling with automatic local Chinese NLP fallback banner, added 1-tap `cancelActiveParse()`, and ensured reopening the sheet never inherits a stuck `isParsing = true` state.
+  - Upgraded `QuickEntrySheet` & `LumaPrimaryButton` with instant soft-keyboard dismissal on tap, inline button spinner (`AI 识别中…`), a prominent **above-the-fold live progress card** displaying active engine name, live elapsed seconds (`已耗时 Xs`), and a 1-tap 「取消」 button, plus automatic smooth scroll to generated drafts.
+
 ## [4.3.0] - Build 25 (2026-12)
 
 ### Principal Architecture Audit: 100x Algorithmic & Database Acceleration + Financial Integrity Hardening

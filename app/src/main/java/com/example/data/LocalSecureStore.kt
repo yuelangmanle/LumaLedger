@@ -179,6 +179,7 @@ class LocalSecureStore(private val context: Context) {
         val LOCAL_SYNC_DEVICE_ID = stringPreferencesKey("local_sync_device_id")
         val TRUSTED_SYNC_DEVICES_JSON = stringPreferencesKey("trusted_sync_devices_json")
         val STRICT_TRUSTED_ONLY_MODE = booleanPreferencesKey("strict_trusted_only_mode")
+        val API_SYNC_CONFIG_JSON = stringPreferencesKey("api_sync_config_json")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -1211,6 +1212,87 @@ class LocalSecureStore(private val context: Context) {
         context.lumaDataStore.edit { prefs ->
             prefs[Keys.STRICT_TRUSTED_ONLY_MODE] = enabled
         }
+    }
+
+    // ---- Secure Custom REST / WebDAV API Sync Configuration ----
+
+    val apiSyncConfigFlow: Flow<com.example.sync.ApiSyncConfig> = context.lumaDataStore.data
+        .catch { emit(emptyPreferences()) }
+        .map { prefs -> deserializeApiSyncConfig(prefs[Keys.API_SYNC_CONFIG_JSON]) }
+
+    suspend fun getApiSyncConfigOnce(): com.example.sync.ApiSyncConfig {
+        val raw = context.lumaDataStore.data.first()[Keys.API_SYNC_CONFIG_JSON]
+        return deserializeApiSyncConfig(raw)
+    }
+
+    suspend fun saveApiSyncConfig(config: com.example.sync.ApiSyncConfig) {
+        context.lumaDataStore.edit { prefs ->
+            prefs[Keys.API_SYNC_CONFIG_JSON] = serializeApiSyncConfig(config)
+        }
+    }
+
+    suspend fun recordApiSyncResult(syncedAtMs: Long, revision: String, summary: String) {
+        context.lumaDataStore.edit { prefs ->
+            val current = deserializeApiSyncConfig(prefs[Keys.API_SYNC_CONFIG_JSON])
+            val updated = current.copy(
+                lastSyncedAtMs = syncedAtMs,
+                lastRemoteRevision = revision,
+                lastSyncSummary = summary
+            )
+            prefs[Keys.API_SYNC_CONFIG_JSON] = serializeApiSyncConfig(updated)
+        }
+    }
+
+    private fun serializeApiSyncConfig(cfg: com.example.sync.ApiSyncConfig): String = JSONObject().apply {
+        put("enabled", cfg.enabled)
+        put("protocol", cfg.protocol.name)
+        put("endpointUrl", cfg.endpointUrl)
+        put("writeMethod", cfg.writeMethod.name)
+        put("authMode", cfg.authMode.name)
+        put("customHeaderName", cfg.customHeaderName)
+        put("basicUsername", cfg.basicUsername)
+        put("encryptedAuthToken", cfg.encryptedAuthToken)
+        put("encryptedBasicPassword", cfg.encryptedBasicPassword)
+        put("encryptedHmacSecret", cfg.encryptedHmacSecret)
+        put("encryptedE2eePassphrase", cfg.encryptedE2eePassphrase)
+        put("allowPrivateLanHttp", cfg.allowPrivateLanHttp)
+        put("verifyServerHmacWhenPresent", cfg.verifyServerHmacWhenPresent)
+        put("includeCategoriesAndTags", cfg.includeCategoriesAndTags)
+        put("includeRulesAndMemory", cfg.includeRulesAndMemory)
+        put("balancePolicy", cfg.balancePolicy.name)
+        put("lastSyncedAtMs", cfg.lastSyncedAtMs)
+        put("lastRemoteRevision", cfg.lastRemoteRevision)
+        put("lastSyncSummary", cfg.lastSyncSummary)
+    }.toString()
+
+    private fun deserializeApiSyncConfig(raw: String?): com.example.sync.ApiSyncConfig {
+        if (raw.isNullOrBlank()) return com.example.sync.ApiSyncConfig()
+        return runCatching {
+            val obj = JSONObject(raw)
+            com.example.sync.ApiSyncConfig(
+                enabled = obj.optBoolean("enabled", false),
+                protocol = com.example.sync.ApiSyncProtocol.fromKey(obj.optString("protocol")),
+                endpointUrl = obj.optString("endpointUrl", ""),
+                writeMethod = com.example.sync.ApiSyncHttpWriteMethod.fromKey(obj.optString("writeMethod")),
+                authMode = com.example.sync.ApiSyncAuthMode.fromKey(obj.optString("authMode")),
+                customHeaderName = obj.optString("customHeaderName", "X-API-Key"),
+                basicUsername = obj.optString("basicUsername", ""),
+                encryptedAuthToken = obj.optString("encryptedAuthToken", ""),
+                encryptedBasicPassword = obj.optString("encryptedBasicPassword", ""),
+                encryptedHmacSecret = obj.optString("encryptedHmacSecret", ""),
+                encryptedE2eePassphrase = obj.optString("encryptedE2eePassphrase", ""),
+                allowPrivateLanHttp = obj.optBoolean("allowPrivateLanHttp", false),
+                verifyServerHmacWhenPresent = obj.optBoolean("verifyServerHmacWhenPresent", true),
+                includeCategoriesAndTags = obj.optBoolean("includeCategoriesAndTags", true),
+                includeRulesAndMemory = obj.optBoolean("includeRulesAndMemory", true),
+                balancePolicy = com.example.sync.AccountBalanceMergePolicy.entries.firstOrNull {
+                    it.name.equals(obj.optString("balancePolicy"), ignoreCase = true)
+                } ?: com.example.sync.AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA,
+                lastSyncedAtMs = obj.optLong("lastSyncedAtMs", 0L),
+                lastRemoteRevision = obj.optString("lastRemoteRevision", ""),
+                lastSyncSummary = obj.optString("lastSyncSummary", "")
+            )
+        }.getOrDefault(com.example.sync.ApiSyncConfig())
     }
 
     companion object {

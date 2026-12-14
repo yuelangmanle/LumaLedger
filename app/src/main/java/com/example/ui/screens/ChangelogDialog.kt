@@ -51,6 +51,17 @@ fun ChangelogDialog(
     val luma = LocalLumaColors.current
     val releases = listOf(
         ReleaseNoteEntry(
+            version = "v4.4.0",
+            buildLabel = "Build 26 · 银行级 API 加密同步中心与一句话 AI 识别响应全面优化版",
+            date = "2026-12",
+            headline = "全新推出银行级安全「自定义 REST API / WebDAV 同步中心」，支持端到端加密、双向签名防重放与先预览后入库；彻底解决一句话记账点击「AI 深度整理」偶发无反应与无反馈体验问题",
+            highlights = listOf(
+                "自定义 REST API / WebDAV 同步中心：支持标准 REST（GET/PUT/POST）与坚果云 / Nextcloud / NAS WebDAV 单文件同步，覆盖 Bearer Token、自定义请求头与 Basic 鉴权；拉取远端快照后先可视化预览新增与去重条数再原子合并入库，并内置一键复制接口规范模板。",
+                "多层银行级安全防护：公网默认强制 HTTPS 加密传输并拦截重定向防令牌泄露；所有密钥与口令均经本机硬件密钥库加密保存；可选开启 PBKDF2 + AES-256-GCM 端到端零知识加密（服务器全程仅存密文）与双向 HMAC-SHA256 防篡改/防重放签名校验。",
+                "一句话 AI 识别秒级响应与实时反馈：点击「AI 深度整理 / 交 AI 精析」立即收起键盘、按钮内嵌转圈并在首屏高亮展示当前引擎与实时计时进度条，支持随时一键取消；新点击自动接管残留慢请求，超过 35 秒无响应自动降级本机中文引擎兜底，彻底告别卡死无反应。"
+            )
+        ),
+        ReleaseNoteEntry(
             version = "v4.3.0",
             buildLabel = "Build 25 · 底层架构百倍提速与账务完整性全面审计加固版",
             date = "2026-12",

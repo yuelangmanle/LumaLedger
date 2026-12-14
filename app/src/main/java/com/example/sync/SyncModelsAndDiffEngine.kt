@@ -939,7 +939,7 @@ object SyncDiffEngine {
 
 object SyncPayloadCodec {
 
-    fun encodeSnapshotGzip(payload: SyncSnapshotPayload): ByteArray {
+    fun encodeSnapshotJson(payload: SyncSnapshotPayload): String {
         val root = JSONObject().apply {
             put("v", payload.protocolVersion)
             put("deviceName", payload.deviceName)
@@ -1006,7 +1006,11 @@ object SyncPayloadCodec {
                 put("learnedRulesJson", UserLearningEngine.serializeRules(payload.learnedRules))
             }
         }
-        val rawBytes = root.toString().toByteArray(Charsets.UTF_8)
+        return root.toString()
+    }
+
+    fun encodeSnapshotGzip(payload: SyncSnapshotPayload): ByteArray {
+        val rawBytes = encodeSnapshotJson(payload).toByteArray(Charsets.UTF_8)
         val out = ByteArrayOutputStream()
         GZIPOutputStream(out).use { it.write(rawBytes) }
         return out.toByteArray()
@@ -1014,7 +1018,11 @@ object SyncPayloadCodec {
 
     fun decodeSnapshotGzip(compressed: ByteArray): SyncSnapshotPayload {
         val raw = GZIPInputStream(ByteArrayInputStream(compressed)).use { it.readBytes() }
-        val root = JSONObject(String(raw, Charsets.UTF_8))
+        return decodeSnapshotJson(String(raw, Charsets.UTF_8))
+    }
+
+    fun decodeSnapshotJson(json: String): SyncSnapshotPayload {
+        val root = JSONObject(json)
 
         val ledgers = mutableListOf<SyncLedgerDto>()
         root.optJSONArray("ledgers")?.let { arr ->
