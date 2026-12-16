@@ -436,6 +436,205 @@ class SyncV5OverhaulTest {
         assertTrue(prefsAfter.cloudModelPool.routeIds.contains(ApiProfile.cloudModelRouteId("p_same", "gpt-4.1")))
     }
 
+    @Test
+    fun protocolV3DirectEcdhHandshakeEncryptsWithoutPinAndProducesMatchingFourDigitSas() {
+        val secretApiKey = "sk-ecdh-direct-secret-key-2026"
+        val snapWithApi = SyncSnapshotPayload(
+            protocolVersion = 2,
+            deviceName = "Redmi K80",
+            includeLedgerData = false,
+            includeApiProfiles = true,
+            apiProfiles = listOf(
+                SyncApiProfileDto(
+                    id = "prof_ecdh",
+                    name = "直连加密节点",
+                    baseUrl = "https://api.example.com/v1",
+                    modelName = "gpt-4o-mini",
+                    models = listOf("gpt-4o-mini"),
+                    rawApiKey = secretApiKey
+                )
+            )
+        )
+        val wireCapture = ByteArrayOutputStream()
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val hostSas = AtomicReference<String>()
+        val clientSas = AtomicReference<String>()
+        val hostReceived = AtomicReference<SyncSnapshotPayload>()
+        val hostEncrypted = AtomicReference(false)
+        val hostErr = AtomicReference<Throwable>()
+        val latch = CountDownLatch(1)
+
+        Thread {
+            try {
+                server.use { ss ->
+                    ss.soTimeout = 5_000
+                    ss.accept().use { sock ->
+                        sock.soTimeout = 5_000
+                        val ch = SyncFramedChannel(sock.getInputStream(), sock.getOutputStream(), sessionPin = "")
+                        val peer = ch.readClientHello()
+                        assertTrue("Host must detect Direct ECDH hello", peer.isDirectEcdh)
+                        assertEquals("client_ecdh_02", peer.deviceId)
+                        val sas = ch.hostCompleteEcdhKeyAgreement(
+                            localDeviceId = "host_ecdh_01",
+                            localDeviceName = "Xiaomi 15 Host"
+                        )
+                        assertEquals(4, sas.length)
+                        hostSas.set(sas)
+                        ch.hostSendEcdhApproved()
+                        val bytes = ch.hostExchangeSnapshotAfterHello(
+                            localBytes = SyncPayloadCodec.encodeSnapshotGzip(SyncSnapshotPayload(deviceName = "Xiaomi 15 Host"))
+                        )
+                        hostEncrypted.set(ch.isSessionEncrypted)
+                        hostReceived.set(SyncPayloadCodec.decodeSnapshotGzip(bytes))
+                    }
+                }
+            } catch (t: Throwable) {
+                hostErr.set(t)
+            } finally {
+                latch.countDown()
+            }
+        }.start()
+
+        Socket().use { sock ->
+            sock.connect(InetSocketAddress("127.0.0.1", port), 3_000)
+            sock.soTimeout = 5_000
+            val teeOut = object : FilterOutputStream(sock.getOutputStream()) {
+                override fun write(b: Int) {
+                    wireCapture.write(b)
+                    out.write(b)
+                }
+
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    wireCapture.write(b, off, len)
+                    out.write(b, off, len)
+                }
+            }
+            val ch = SyncFramedChannel(sock.getInputStream(), teeOut, sessionPin = "")
+            val hostPeer = ch.clientDirectEcdhHandshakeAndAwaitApproval(
+                localDeviceId = "client_ecdh_02",
+                localDeviceName = "Redmi K80",
+                onVerificationCodeReady = { code, _ -> clientSas.set(code) }
+            )
+            assertEquals("host_ecdh_01", hostPeer.deviceId)
+            ch.clientExchangeSnapshotAfterHello(
+                localBytes = SyncPayloadCodec.encodeSnapshotGzip(snapWithApi)
+            )
+            assertTrue("Direct ECDH client must negotiate AES-256-GCM", ch.isSessionEncrypted)
+        }
+
+        assertTrue(latch.await(5, TimeUnit.SECONDS))
+        assertEquals(null, hostErr.get())
+        assertTrue("Direct ECDH host must negotiate AES-256-GCM", hostEncrypted.get())
+        assertNotNull(hostSas.get())
+        assertEquals("Both phones MUST derive identical 4-digit ECDH SAS code", hostSas.get(), clientSas.get())
+
+        val wireString = String(wireCapture.toByteArray(), Charsets.ISO_8859_1)
+        assertFalse("Raw API key MUST NOT leak in plaintext over Direct ECDH", wireString.contains(secretApiKey))
+        assertTrue("Direct ECDH frame must carry LGC2 AES-GCM header", wireString.contains("LGC2"))
+        assertEquals(secretApiKey, hostReceived.get().apiProfiles.first().rawApiKey)
+    }
+
+    @Test
+    fun bleL2capPsmTicketAndGattMetadataRoundTripWithoutClassicMac() {
+        val qrOrNfcTicket = SyncPairingTicket(
+            deviceId = "hyperos_l2cap_01",
+            deviceName = "Xiaomi 15 Pro",
+            hostIp = "",
+            port = 0,
+            pin = "482910",
+            btAddress = "",
+            btName = "Xiaomi15Pro",
+            bleAddress = "64:A2:F9:11:22:33",
+            bleL2capPsm = 145,
+            preferredTransport = SyncTransportChannel.BLUETOOTH
+        )
+        assertTrue("BLE L2CAP ticket must support BLUETOOTH even without Classic MAC", qrOrNfcTicket.supportsChannel(SyncTransportChannel.BLUETOOTH))
+        assertTrue(qrOrNfcTicket.hasAnyEndpoint())
+        assertFalse(qrOrNfcTicket.isDirectEcdhTicket)
+
+        val uri = qrOrNfcTicket.toUriString()
+        val parsed = SyncPairingTicket.parseFromUriOrText(uri)
+        assertNotNull(parsed)
+        assertEquals(145, parsed!!.bleL2capPsm)
+        assertEquals("64:A2:F9:11:22:33", parsed.bleAddress)
+        assertTrue(parsed.supportsChannel(SyncTransportChannel.BLUETOOTH))
+
+        val gattJson = LumaBleDiscoveryEngine.encodeGattMetadataJson(qrOrNfcTicket)
+        val peer = LumaBleDiscoveryEngine.parseGattMetadataJson(
+            raw = gattJson,
+            rssi = -46,
+            fallbackPinHash = "",
+            localDeviceId = "other_phone",
+            bleAddress = "64:A2:F9:11:22:33"
+        )
+        assertNotNull(peer)
+        assertEquals(145, peer!!.bleL2capPsm)
+        assertEquals("64:A2:F9:11:22:33", peer.bleAddress)
+        assertTrue(SyncTransportChannel.BLUETOOTH in peer.availableChannels)
+
+        val directTicket = peer.toPairingTicket(pin = "", preferredChannel = SyncTransportChannel.BLUETOOTH)
+        assertEquals(145, directTicket.bleL2capPsm)
+        assertEquals("64:A2:F9:11:22:33", directTicket.bleAddress)
+        assertTrue(directTicket.supportsChannel(SyncTransportChannel.BLUETOOTH))
+        assertTrue(directTicket.isDirectEcdhTicket)
+    }
+
+    @Test
+    fun smartTaggingEngineAutoAppliesMealTagsByTimeAndRespectsExplicitMealOrGrocery() {
+        fun timeAt(hour: Int, minute: Int): Long {
+            val cal = java.util.Calendar.getInstance()
+            cal.set(2026, java.util.Calendar.DECEMBER, 15, hour, minute, 0)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            return cal.timeInMillis
+        }
+
+        assertEquals("早餐", com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(timeAt(7, 30)))
+        assertEquals("早餐", com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(timeAt(10, 29)))
+        assertEquals("午餐", com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(timeAt(10, 30)))
+        assertEquals("午餐", com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(timeAt(15, 59)))
+        assertEquals("晚餐", com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(timeAt(16, 0)))
+        assertEquals("晚餐", com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(timeAt(19, 45)))
+        assertEquals("晚餐", com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(timeAt(1, 15)))
+
+        // Generic food bill without explicit time word -> picks meal tag from timestamp
+        val lunchTags = com.example.ai.SmartTaggingEngine.inferTags(
+            rawText = "沙县小吃 18元",
+            categoryId = "food",
+            type = "EXPENSE",
+            timestampMillis = timeAt(12, 15)
+        )
+        assertTrue("Expected 午餐 in $lunchTags", "午餐" in lunchTags)
+
+        val breakfastBlankNote = com.example.ai.SmartTaggingEngine.inferTags(
+            rawText = "",
+            categoryId = "food",
+            type = "EXPENSE",
+            timestampMillis = timeAt(8, 10)
+        )
+        assertTrue("Expected 早餐 in $breakfastBlankNote", "早餐" in breakfastBlankNote)
+
+        // Explicit meal word ("昨晚吃火锅") recorded next morning at 08:00 -> keeps 晚餐, never adds 早餐!
+        val explicitDinnerAtMorning = com.example.ai.SmartTaggingEngine.inferTags(
+            rawText = "昨晚吃火锅 128元",
+            categoryId = "food",
+            type = "EXPENSE",
+            timestampMillis = timeAt(8, 0)
+        )
+        assertTrue("晚餐" in explicitDinnerAtMorning)
+        assertFalse("早餐" in explicitDinnerAtMorning)
+
+        // Grocery-only bill -> must NOT auto-attach meal tag
+        val groceryTags = com.example.ai.SmartTaggingEngine.inferTags(
+            rawText = "叮咚买菜 45元",
+            categoryId = "food",
+            type = "EXPENSE",
+            timestampMillis = timeAt(12, 0)
+        )
+        assertTrue("买菜" in groceryTags)
+        assertFalse("午餐" in groceryTags)
+    }
+
     private fun renderQrBitmap(
         qr: LumaQrCodeGenerator.QrMatrix,
         scale: Int,

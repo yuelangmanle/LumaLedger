@@ -2,6 +2,21 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [5.1.0] - Build 28 (2026-12)
+
+### Dual-Stack BLE L2CAP Bluetooth Fix, 1-Tap PIN-Free Direct Connect (ECDH P-256), Time-Based Food Meal Auto-Tags & Deep Background Battery Optimization
+- **Dual-Stack Bluetooth Sync — BLE L2CAP CoC First + Classic RFCOMM Fallback (`NearFieldSyncTransports.kt` / `LumaBleDiscoveryEngine.kt` / `SyncModelsAndDiffEngine.kt` / `DualPhoneSyncCoordinator.kt`)**:
+  - Solved real-device Bluetooth connection failures on Android 10–16 / HyperOS where Classic Bluetooth MAC is masked (`02:00:00:00:00:00`) and phones are not Classic-discoverable.
+  - Host now opens a BLE L2CAP Connection-Oriented Channel (`listenUsingInsecureL2capChannel`) alongside Classic RFCOMM and publishes its dynamic `psm` in Luma's exclusive BLE GATT metadata and pairing tickets; Client pauses BLE scanning to eliminate HyperOS radio contention and connects directly over BLE L2CAP CoC with zero system pairing dialogs, falling back cleanly to Classic RFCOMM when needed.
+- **1-Tap PIN-Free Direct Connect with Ephemeral ECDH P-256 (`SyncModelsAndDiffEngine.kt` / `DualPhoneSyncCoordinator.kt` / `DualPhoneSyncScreen.kt` / `DualPhoneSyncCards.kt`)**:
+  - Tapping any discovered nearby Luma phone (or magnetic proximity banner) now connects directly without typing a 6-digit PIN or link.
+  - Upgraded `SyncFramedChannel` to Protocol v3 ephemeral **ECDH P-256** key agreement + **AES-256-GCM** + dynamic **HMAC-SHA256** + 4-digit **SAS verification code** shown on both devices for Host 1-tap approval (and zero-prompt instant reconnect for already-trusted devices), while keeping 100% compatibility with Protocol v2 PIN/QR/NFC tickets.
+- **Time-Based Auto Meal Tags for Food Category (`SmartTaggingEngine.kt` / `LocalNlpParser.kt` / `UserLearningMemory.kt` / `FinanceRepository.kt` / `QuickEntrySheet.kt` / `CrossAppEdgeOverlayManager.kt`)**:
+  - Transactions categorized as `food` (餐饮) across manual entry, single/batch AI parsing, and auto-capture / Super Island automatically receive `#早餐` (`04:00–10:29`), `#午餐` (`10:30–15:59`), or `#晚餐` (`16:00–03:59`) based on transaction time (skipping when an explicit meal tag is already present or for grocery-only bills), with 1-tap `#tag ×` cancellation everywhere.
+- **Deep Background Battery & Wakeup Optimization (`PaymentAccessibilityCapture.kt` / `payment_accessibility_config.xml` / `PpOcrOnnxEngine.kt` / `DualPhoneSyncCoordinator.kt` / `LumaViewModel.kt` / `MainActivity.kt` / `luma_summary_widget_info.xml`)**:
+  - Dynamically scopes `PaymentAccessibilityService` `eventTypes` so `TYPE_WINDOW_CONTENT_CHANGED` is ONLY active while inside allowlisted payment apps with screen on (~95% fewer background Binder IPC wakeups), strips `FLAG_REQUEST_FILTER_KEY_EVENTS` when volume trigger is OFF, adds `ACTION_SCREEN_OFF`/`ACTION_SCREEN_ON` sleep receiver, caches prefs/PowerManager, and throttles passive content scans to 2.6s.
+  - Switched `PpOcrOnnxEngine` to lazy-only initialization (stopping background ONNX native warmup on boot/launch) and releases native ONNX sessions on screen-off / background; pauses Firestore live observer on `MainActivity.onStop()`; pauses Dual-Phone Sync BLE/NFC/LAN/Wi-Fi Direct radios immediately on background with 12s BLE power step-down and 5-minute idle auto-sleep; raised widget `updatePeriodMillis` from 30m to 6h.
+
 ## [5.0.0] - Build 27 (2026-12)
 
 ### Dual-Phone Sync Engine v5 Overhaul: P2P AI API Encrypted Sync, True Offline QR Decoding, Exclusive Luma Radar, Dual-Engine Tap & Hyper-Kinetic Liquid Glass Animations

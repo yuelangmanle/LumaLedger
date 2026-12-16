@@ -202,6 +202,31 @@ fun QuickEntrySheet(
     var selectedTags by remember(editingTx) {
         mutableStateOf(editingTx?.parsedTags?.toSet() ?: emptySet())
     }
+    var autoAppliedMealTag by remember(editingTx) { mutableStateOf<String?>(null) }
+    var userDismissedAutoMealTag by remember(editingTx) { mutableStateOf(false) }
+    LaunchedEffect(flowIdx, selectedCategoryId, selectedDateMillis, editingTx) {
+        if (editingTx != null) return@LaunchedEffect
+        val isFoodExpense = flowIdx == 0 && selectedCategoryId == "food"
+        if (isFoodExpense) {
+            if (!userDismissedAutoMealTag) {
+                val expectedMealTag = com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(selectedDateMillis)
+                val hasOtherManualMealTag = selectedTags.any {
+                    it in com.example.ai.SmartTaggingEngine.MEAL_TIME_TAGS && it != autoAppliedMealTag
+                }
+                if (!hasOtherManualMealTag) {
+                    val cleaned = autoAppliedMealTag?.let { selectedTags - it } ?: selectedTags
+                    selectedTags = cleaned + expectedMealTag
+                    autoAppliedMealTag = expectedMealTag
+                }
+            }
+        } else {
+            val prevAuto = autoAppliedMealTag
+            if (prevAuto != null) {
+                selectedTags = selectedTags - prevAuto
+                autoAppliedMealTag = null
+            }
+        }
+    }
     var customTagInput by remember(editingTx) { mutableStateOf("") }
     var saveAsTemplate by remember(editingTx) { mutableStateOf(false) }
     var templateTitle by remember(editingTx) { mutableStateOf("") }
@@ -634,25 +659,53 @@ fun QuickEntrySheet(
                     // Rich Multi-Tag Selector Strip (22+ presets + persistent custom tags)
                     if (flowIdx != 2) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Icon(LumaIcons.Label, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
-                                Text("账单标签（可多选，自动记忆新标签）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Icon(LumaIcons.Label, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(15.dp))
+                                    Text("账单标签（可多选，自动记忆新标签）", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
+                                }
+                                if (autoAppliedMealTag != null && autoAppliedMealTag in selectedTags) {
+                                    Text(
+                                        text = "已按时间自动打 #$autoAppliedMealTag · 轻点取消",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.champagne
+                                    )
+                                }
+                            }
+                            val displayTags = remember(selectedTags, state.allKnownTags) {
+                                (selectedTags.toList() + state.allKnownTags).distinct()
                             }
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                items(state.allKnownTags) { tag ->
+                                items(displayTags, key = { it }) { tag ->
                                     val active = tag in selectedTags
                                     Box(
                                         modifier = Modifier
+                                            .testTag("manual_tag_chip_$tag")
                                             .clip(RoundedCornerShape(11.dp))
                                             .background(if (active) luma.champagne else luma.glassSurface)
                                             .border(0.7.dp, if (active) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(11.dp))
                                             .clickable {
-                                                selectedTags = if (active) selectedTags - tag else selectedTags + tag
+                                                if (active) {
+                                                    selectedTags = selectedTags - tag
+                                                    if (tag == autoAppliedMealTag) {
+                                                        userDismissedAutoMealTag = true
+                                                        autoAppliedMealTag = null
+                                                    }
+                                                } else {
+                                                    selectedTags = selectedTags + tag
+                                                    if (tag in com.example.ai.SmartTaggingEngine.MEAL_TIME_TAGS) {
+                                                        userDismissedAutoMealTag = false
+                                                    }
+                                                }
                                             }
                                             .padding(horizontal = 10.dp, vertical = 5.dp)
                                     ) {
                                         Text(
-                                            text = "#$tag",
+                                            text = if (active) "#$tag ×" else "#$tag",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (active) Color.White else luma.textSecondary,
                                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
@@ -2130,7 +2183,12 @@ private fun ParsedDraftsPreviewSection(
                                                 )
                                                 else -> {
                                                     val newCat = FinanceCatalog.guessCategory(draft.note, code).id
-                                                    val newTags = com.example.ai.SmartTaggingEngine.inferTags(draft.note, newCat, code)
+                                                    val newTags = com.example.ai.SmartTaggingEngine.inferTags(
+                                                        rawText = draft.note,
+                                                        categoryId = newCat,
+                                                        type = code,
+                                                        timestampMillis = draft.timestampMillis ?: System.currentTimeMillis()
+                                                    )
                                                     onUpdateDraft(
                                                         draft.copy(
                                                             type = code,
@@ -2173,7 +2231,17 @@ private fun ParsedDraftsPreviewSection(
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(if (active) option.color else luma.subtleFill)
                                         .clickable {
-                                            onUpdateDraft(draft.copy(categoryId = option.id), true)
+                                            val updatedTags = if (option.id == "food" && draft.type == "EXPENSE" &&
+                                                draft.tags.none { it in com.example.ai.SmartTaggingEngine.MEAL_TIME_TAGS }
+                                            ) {
+                                                val mealTag = com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(
+                                                    draft.timestampMillis ?: System.currentTimeMillis()
+                                                )
+                                                (draft.tags + mealTag).distinct().take(5)
+                                            } else {
+                                                draft.tags
+                                            }
+                                            onUpdateDraft(draft.copy(categoryId = option.id, tags = updatedTags), true)
                                             editingCategoryDraftId = null
                                         }
                                         .padding(horizontal = 9.dp, vertical = 5.dp),

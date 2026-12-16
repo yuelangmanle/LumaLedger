@@ -60,23 +60,52 @@ internal fun DualPhoneStrangerApprovalCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
-                imageVector = LumaIcons.WarningAmber,
-                contentDescription = "陌生设备安全确认",
-                tint = luma.champagne,
+                imageVector = if (stranger.verificationCode.isNotBlank()) LumaIcons.Sync else LumaIcons.WarningAmber,
+                contentDescription = "设备连接安全确认",
+                tint = if (stranger.verificationCode.isNotBlank()) luma.incomeGreen else luma.champagne,
                 modifier = Modifier.size(20.dp)
             )
-            Text("陌生设备安全拦截", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+            Text(
+                text = if (stranger.verificationCode.isNotBlank()) "附近设备一键直连确认" else "陌生设备安全拦截",
+                style = MaterialTheme.typography.titleMedium,
+                color = luma.textPrimary
+            )
         }
         Spacer(Modifier.height(8.dp))
         Text(
             text = if (stranger.isIncomingHostRequest) {
-                "设备「${stranger.deviceName}」（指纹 #${stranger.shortFingerprint}）正通过 ${stranger.channel.label} 请求同步数据。确认信任后才会开始 AES-256-GCM 端到端加密传输。"
+                "设备「${stranger.deviceName}」（指纹 #${stranger.shortFingerprint}）正通过 ${stranger.channel.label} 请求同步数据。点击下方允许后将立即开启 AES-256-GCM 端到端加密传输，并自动记住该设备下次免确认秒连。"
             } else {
                 "识别到尚未保存的设备「${stranger.deviceName}」（指纹 #${stranger.shortFingerprint}）。确认这是您自己的手机后再建立加密连接。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = luma.textSecondary
         )
+        if (stranger.verificationCode.isNotBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(luma.incomeGreen.copy(alpha = 0.11f))
+                    .border(0.8.dp, luma.incomeGreen.copy(alpha = 0.36f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "双端 ECDH 安全核对码",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = luma.textSecondary
+                )
+                Text(
+                    text = stranger.verificationCode.toCharArray().joinToString(" "),
+                    style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                    color = luma.incomeGreen,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
         Spacer(Modifier.height(12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -91,7 +120,7 @@ internal fun DualPhoneStrangerApprovalCard(
                     .testTag("sync_reject_stranger_btn")
             )
             LumaPrimaryButton(
-                text = "信任并同步",
+                text = "允许并同步",
                 icon = LumaIcons.CheckCircleOutline,
                 onClick = onApprove,
                 modifier = Modifier

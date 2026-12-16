@@ -1,5 +1,7 @@
 package com.example.ai
 
+import java.util.Calendar
+
 /**
  * Deterministic, zero-allocation Chinese auto-tagging engine for everyday bookkeeping.
  *
@@ -13,6 +15,25 @@ package com.example.ai
 object SmartTaggingEngine {
 
     private const val MAX_AUTO_TAGS = 5
+
+    /** Meal-period tags that are mutually exclusive with automatic time-based meal tagging. */
+    val MEAL_TIME_TAGS: Set<String> = setOf("早餐", "午餐", "晚餐", "夜宵")
+
+    /**
+     * Infers the default Chinese meal-period tag (`早餐` / `午餐` / `晚餐`) from a timestamp:
+     * - 04:00 ~ 10:29 -> 早餐
+     * - 10:30 ~ 15:59 -> 午餐
+     * - 16:00 ~ 03:59 -> 晚餐
+     */
+    fun inferMealTagForTimestamp(timestampMillis: Long): String {
+        val cal = Calendar.getInstance().apply { timeInMillis = timestampMillis }
+        val minutesOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        return when {
+            minutesOfDay in (4 * 60)..(10 * 60 + 29) -> "早餐"
+            minutesOfDay in (10 * 60 + 30)..(15 * 60 + 59) -> "午餐"
+            else -> "晚餐"
+        }
+    }
 
     private val MEAL_TRIGGERS = listOf(
         "吃饭", "干饭", "黄焖鸡", "米饭", "盖饭", "盖浇饭", "炒菜", "快餐", "盒饭", "便当",
@@ -165,7 +186,8 @@ object SmartTaggingEngine {
         type: String,
         existingTags: List<String> = emptyList(),
         learnedTags: List<String> = emptyList(),
-        knownUserTags: List<String> = emptyList()
+        knownUserTags: List<String> = emptyList(),
+        timestampMillis: Long? = null
     ): List<String> {
         val result = LinkedHashSet<String>()
         fun addTag(tag: String) {
@@ -184,7 +206,12 @@ object SmartTaggingEngine {
 
         val text = rawText.trim()
         if (text.isBlank()) {
-            if (type == "EXPENSE" && categoryId == "food") addTag("吃饭")
+            if (type == "EXPENSE" && categoryId == "food") {
+                addTag("吃饭")
+                if (timestampMillis != null && result.none { it in MEAL_TIME_TAGS }) {
+                    addTag(inferMealTagForTimestamp(timestampMillis))
+                }
+            }
             return result.toList()
         }
         val lower = text.lowercase()
@@ -244,13 +271,16 @@ object SmartTaggingEngine {
             addTag("买菜")
         } else if (isMealContext) {
             addTag("吃饭")
-            // Precision meal-time tagging
+            // Precision meal-time tagging (explicit text wins; otherwise auto-tag 早餐/午餐/晚餐 by transaction time)
             when {
                 BREAKFAST_TRIGGERS.any { text.contains(it) } -> addTag("早餐")
                 LUNCH_TRIGGERS.any { text.contains(it) } -> addTag("午餐")
                 LATE_NIGHT_TRIGGERS.any { text.contains(it) } -> addTag("夜宵")
                 DINNER_TRIGGERS.any { text.contains(it) } ||
                     EVENING_TIME_TRIGGERS.any { text.contains(it) } -> addTag("晚餐")
+                categoryId == "food" && timestampMillis != null && result.none { it in MEAL_TIME_TAGS } -> {
+                    addTag(inferMealTagForTimestamp(timestampMillis))
+                }
             }
             if (text.contains("食堂")) addTag("食堂")
         }

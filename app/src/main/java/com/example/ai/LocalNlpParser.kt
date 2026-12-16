@@ -492,7 +492,8 @@ object LocalNlpParser {
             categoryId = categoryId,
             type = type,
             learnedTags = customTags,
-            knownUserTags = knownTags
+            knownUserTags = knownTags,
+            timestampMillis = effectiveDate?.timestampMillis ?: System.currentTimeMillis()
         )
 
         val draft = ParsedTransactionDraft(
@@ -652,7 +653,13 @@ object LocalNlpParser {
             ruleTags = learnedHit.preferredTags
         }
 
-        val tags = SmartTaggingEngine.inferTags(context, categoryId, type, learnedTags = ruleTags)
+        val tags = SmartTaggingEngine.inferTags(
+            rawText = context,
+            categoryId = categoryId,
+            type = type,
+            learnedTags = ruleTags,
+            timestampMillis = System.currentTimeMillis()
+        )
 
         return ParsedNotificationRecord(
             sourceApp = sourceApp,

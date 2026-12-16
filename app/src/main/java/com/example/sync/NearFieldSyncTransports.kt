@@ -67,6 +67,8 @@ data class DiscoveredSyncPeer(
     val port: Int = SyncPairingTicket.DEFAULT_LAN_PORT,
     val btAddress: String = "",
     val btName: String = "",
+    val bleAddress: String = "",
+    val bleL2capPsm: Int = 0,
     val p2pDeviceAddress: String = "",
     val p2pName: String = "",
     val p2pSsid: String = "",
@@ -102,6 +104,8 @@ data class DiscoveredSyncPeer(
             p2pPass = p2pPass,
             btAddress = btAddress,
             btName = btName.ifBlank { displayName },
+            bleAddress = bleAddress,
+            bleL2capPsm = bleL2capPsm,
             preferredTransport = resolvedPreferred,
             allowFallback = allowFallback
         )
@@ -147,6 +151,8 @@ data class DiscoveredSyncPeer(
                 val mergedPort = if (incoming.hostAddress.isNotBlank()) incoming.port else prev.port
                 val mergedBtMac = cleanBt.ifBlank { prev.btAddress }
                 val mergedBtName = incoming.btName.ifBlank { prev.btName }
+                val mergedBleAddr = incoming.bleAddress.ifBlank { prev.bleAddress }
+                val mergedBlePsm = if (incoming.bleL2capPsm > 0) incoming.bleL2capPsm else prev.bleL2capPsm
                 val mergedP2pMac = cleanP2p.ifBlank { prev.p2pDeviceAddress }
                 val mergedP2pName = incoming.p2pName.ifBlank { prev.p2pName }
                 val mergedP2pSsid = incoming.p2pSsid.ifBlank { prev.p2pSsid }
@@ -180,6 +186,8 @@ data class DiscoveredSyncPeer(
                     port = mergedPort,
                     btAddress = mergedBtMac,
                     btName = mergedBtName,
+                    bleAddress = mergedBleAddr,
+                    bleL2capPsm = mergedBlePsm,
                     p2pDeviceAddress = mergedP2pMac,
                     p2pName = mergedP2pName,
                     p2pSsid = mergedP2pSsid,
@@ -261,6 +269,11 @@ data class LocalHardwareAvailability(
     val bluetoothAddress: String
 )
 
+data class BluetoothHostStartResult(
+    val started: Boolean,
+    val l2capPsm: Int = 0
+)
+
 /**
  * Production-hardened v5.0.0 multi-transport engine:
  *  1. Strict Wi-Fi/Hotspot LAN IP allowlist (zero cellular CGNAT `rmnet*` or VPN `tun*` false IPs!).
@@ -296,6 +309,7 @@ class NearFieldSyncEngine(private val context: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var btServerSocket: BluetoothServerSocket? = null
+    private var bleL2capServerSocket: BluetoothServerSocket? = null
 
     fun inspectHardwareAvailability(): LocalHardwareAvailability {
         val ip = detectLocalLanIpv4()
@@ -506,7 +520,7 @@ class NearFieldSyncEngine(private val context: Context) {
                     reuseAddress = true
                     broadcast = true
                     bind(InetSocketAddress(SyncPairingTicket.UDP_BEACON_PORT))
-                    soTimeout = 850
+                    soTimeout = 1500
                 }
                 udpBeaconSocket = sock
                 val buf = ByteArray(256)
@@ -1353,22 +1367,68 @@ class NearFieldSyncEngine(private val context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    /**
+     * Dual-Stack Bluetooth Host Server (v5.1.0):
+     * 1. Primary (Android 10+ / API 29+): BLE L2CAP Connection-Oriented Channel (`listenUsingInsecureL2capChannel`),
+     *    requiring ZERO Classic MAC, ZERO Discoverable popup, and ZERO Bluetooth pairing prompt!
+     * 2. Parallel Fallback: Classic Bluetooth RFCOMM (`listenUsingInsecureRfcommWithServiceRecord`) for
+     *    already-bonded Classic phones and Android < 10 devices.
+     */
     @SuppressLint("MissingPermission")
     fun startBluetoothHostServer(
         onClientConnected: (SyncStreamConnection) -> Unit,
         onError: (String) -> Unit
-    ): Boolean {
+    ): BluetoothHostStartResult {
         stopBluetoothHost()
         if (!hasBluetoothPermission()) {
             onError("未授予蓝牙连接权限")
-            return false
+            return BluetoothHostStartResult(false)
         }
         val adapter = bluetoothAdapter()
         if (adapter == null || !adapter.isEnabled) {
             onError("请先开启系统蓝牙")
-            return false
+            return BluetoothHostStartResult(false)
         }
-        return try {
+
+        var l2capPsm = 0
+        var anyStarted = false
+
+        // 1. BLE L2CAP CoC Server (API 29+): works directly over the BLE RPA already seen by LumaBleDiscoveryEngine!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val l2capServer = adapter.listenUsingInsecureL2capChannel()
+                bleL2capServerSocket = l2capServer
+                l2capPsm = l2capServer.psm
+                anyStarted = true
+                Thread({
+                    try {
+                        while (bleL2capServerSocket === l2capServer) {
+                            val socket: BluetoothSocket = l2capServer.accept()
+                            onClientConnected(
+                                SyncStreamConnection(
+                                    inputStream = socket.inputStream,
+                                    outputStream = socket.outputStream,
+                                    peerLabel = socket.remoteDevice?.name.orEmpty().ifBlank { "附近蓝牙光羽手机" },
+                                    channel = SyncTransportChannel.BLUETOOTH,
+                                    transportLabel = "蓝牙 BLE L2CAP 高速直传通道",
+                                    closeable = socket
+                                )
+                            )
+                        }
+                    } catch (e: Exception) {
+                        if (bleL2capServerSocket === l2capServer) {
+                            Log.d(TAG, "BLE L2CAP host accept ended: ${e.message}")
+                        }
+                    }
+                }, "LumaBleL2capAccept").start()
+                Log.d(TAG, "BLE L2CAP CoC host listening on PSM=$l2capPsm")
+            }.onFailure { err ->
+                Log.w(TAG, "BLE L2CAP server start skipped: ${err.message}")
+            }
+        }
+
+        // 2. Classic RFCOMM Server (parallel fallback for bonded Classic phones)
+        runCatching {
             val uuid = UUID.fromString(SyncPairingTicket.BT_SERVICE_UUID)
             val server = try {
                 adapter.listenUsingInsecureRfcommWithServiceRecord(SyncPairingTicket.BT_SERVICE_NAME, uuid)
@@ -1376,6 +1436,7 @@ class NearFieldSyncEngine(private val context: Context) {
                 adapter.listenUsingRfcommWithServiceRecord(SyncPairingTicket.BT_SERVICE_NAME, uuid)
             }
             btServerSocket = server
+            anyStarted = true
             Thread({
                 try {
                     while (btServerSocket === server) {
@@ -1392,16 +1453,18 @@ class NearFieldSyncEngine(private val context: Context) {
                         )
                     }
                 } catch (e: Exception) {
-                    if (btServerSocket === server) {
+                    if (btServerSocket === server && bleL2capServerSocket == null) {
                         onError("蓝牙等待连接已结束：${e.message}")
                     }
                 }
             }, "LumaBtHostAccept").start()
-            true
-        } catch (e: Exception) {
-            onError("启动蓝牙服务失败：${e.message}")
-            false
+        }.onFailure { err ->
+            if (!anyStarted) {
+                onError("启动蓝牙服务失败：${err.message}")
+            }
         }
+
+        return BluetoothHostStartResult(started = anyStarted, l2capPsm = l2capPsm)
     }
 
     @SuppressLint("MissingPermission")
@@ -1409,6 +1472,9 @@ class NearFieldSyncEngine(private val context: Context) {
         btAddress: String,
         btName: String,
         fallbackDeviceName: String,
+        bleAddress: String = "",
+        bleL2capPsm: Int = 0,
+        deviceId: String = "",
         onStatus: (String) -> Unit
     ): SyncStreamConnection {
         if (!hasBluetoothPermission()) {
@@ -1416,6 +1482,34 @@ class NearFieldSyncEngine(private val context: Context) {
         }
         val adapter = bluetoothAdapter() ?: throw IllegalStateException("当前设备不支持蓝牙")
         if (!adapter.isEnabled) throw IllegalStateException("请先开启系统蓝牙")
+
+        // Stop BLE scan before opening a Bluetooth data socket to prevent radio contention on HyperOS/MIUI!
+        bleEngine.stopScanning()
+        if (adapter.isDiscovering) {
+            runCatching { adapter.cancelDiscovery() }
+        }
+
+        var l2capError: String? = null
+
+        // 0. PRIMARY (Android 10+ / API 29+): Direct BLE L2CAP CoC stream (ZERO pairing popup, ZERO Classic MAC!)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && bleL2capPsm > 0) {
+            val bleDev = bleEngine.getCachedBluetoothDevice(deviceId, bleAddress)
+                ?: bleAddress.trim().takeIf { SyncPairingTicket.isValidHardwareMac(it) }
+                    ?.let { runCatching { adapter.getRemoteDevice(it) }.getOrNull() }
+            if (bleDev != null) {
+                onStatus("正在通过蓝牙 BLE 高速通道免配对直连「${fallbackDeviceName.ifBlank { btName }}」…")
+                try {
+                    return connectBleL2capChannel(
+                        device = bleDev,
+                        psm = bleL2capPsm,
+                        peerLabel = fallbackDeviceName.ifBlank { btName.ifBlank { "附近蓝牙光羽手机" } }
+                    )
+                } catch (e: Exception) {
+                    l2capError = e.localizedMessage
+                    Log.w(TAG, "BLE L2CAP CoC connect failed (psm=$bleL2capPsm): ${e.message}, falling back to Classic RFCOMM")
+                }
+            }
+        }
 
         val cleanMac = btAddress.trim().takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
         if (cleanMac.isNotBlank()) {
@@ -1427,7 +1521,10 @@ class NearFieldSyncEngine(private val context: Context) {
             .map { it.trim().lowercase() }
             .filter { it.isNotBlank() }
         if (targetNames.isEmpty()) {
-            throw IllegalStateException("配对信息缺少蓝牙设备名称")
+            throw IllegalStateException(
+                if (l2capError != null) "蓝牙 BLE 直连失败（$l2capError）且缺少经典蓝牙名称"
+                else "配对信息缺少蓝牙设备名称"
+            )
         }
 
         // 1. Match among already-bonded Classic PHONES first (instant!)
@@ -1442,53 +1539,94 @@ class NearFieldSyncEngine(private val context: Context) {
             return connectBluetoothPeer(bondedMatch.address, bondedMatch.name.orEmpty())
         }
 
-        // 2. Targeted 10s Classic BR/EDR lookup matching ONLY the exact target phone name
+        // 2. Targeted 6s Classic BR/EDR lookup matching ONLY the exact target phone name
         onStatus("正在近场定位蓝牙主机「${btName.ifBlank { fallbackDeviceName }}」…")
-        val discoveredDevice = withTimeout(10_000L) {
-            suspendCancellableCoroutine<BluetoothDevice> { cont ->
-                var receiverRef: BroadcastReceiver? = null
-                fun cleanup() {
-                    receiverRef?.let { r -> runCatching { context.unregisterReceiver(r) } }
-                    receiverRef = null
-                    runCatching { adapter.cancelDiscovery() }
-                }
-                val receiver = object : BroadcastReceiver() {
-                    override fun onReceive(ctx: Context?, intent: Intent?) {
-                        if (intent?.action != BluetoothDevice.ACTION_FOUND) return
-                        val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
-                        } ?: return
-                        if (dev.type == BluetoothDevice.DEVICE_TYPE_LE) return // Never RFCOMM-connect a BLE random MAC!
-                        val n = dev.name.orEmpty().trim().lowercase()
-                        if (n.isNotBlank() && targetNames.any { n == it || n.contains(it) || it.contains(n) }) {
-                            if (cont.isActive) {
-                                cleanup()
-                                cont.resume(dev)
+        val discoveredDevice = try {
+            withTimeout(6_500L) {
+                suspendCancellableCoroutine<BluetoothDevice> { cont ->
+                    var receiverRef: BroadcastReceiver? = null
+                    fun cleanup() {
+                        receiverRef?.let { r -> runCatching { context.unregisterReceiver(r) } }
+                        receiverRef = null
+                        runCatching { adapter.cancelDiscovery() }
+                    }
+                    val receiver = object : BroadcastReceiver() {
+                        override fun onReceive(ctx: Context?, intent: Intent?) {
+                            if (intent?.action != BluetoothDevice.ACTION_FOUND) return
+                            val dev = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+                            } else {
+                                @Suppress("DEPRECATION")
+                                intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+                            } ?: return
+                            if (dev.type == BluetoothDevice.DEVICE_TYPE_LE) return
+                            val n = dev.name.orEmpty().trim().lowercase()
+                            if (n.isNotBlank() && targetNames.any { n == it || n.contains(it) || it.contains(n) }) {
+                                if (cont.isActive) {
+                                    cleanup()
+                                    cont.resume(dev)
+                                }
                             }
                         }
                     }
-                }
-                receiverRef = receiver
-                val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
-                } else {
-                    @Suppress("UnspecifiedRegisterReceiverFlag")
-                    context.registerReceiver(receiver, filter)
-                }
-                cont.invokeOnCancellation { cleanup() }
-                if (adapter.isDiscovering) adapter.cancelDiscovery()
-                if (!adapter.startDiscovery() && cont.isActive) {
-                    cleanup()
-                    cont.resumeWithException(IOException("无法启动附近蓝牙扫描"))
+                    receiverRef = receiver
+                    val filter = IntentFilter(BluetoothDevice.ACTION_FOUND)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        context.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED)
+                    } else {
+                        @Suppress("UnspecifiedRegisterReceiverFlag")
+                        context.registerReceiver(receiver, filter)
+                    }
+                    cont.invokeOnCancellation { cleanup() }
+                    if (adapter.isDiscovering) adapter.cancelDiscovery()
+                    if (!adapter.startDiscovery() && cont.isActive) {
+                        cleanup()
+                        cont.resumeWithException(IOException("无法启动附近蓝牙扫描"))
+                    }
                 }
             }
+        } catch (e: Exception) {
+            val detail = l2capError?.let { "BLE 通道：$it；" }.orEmpty()
+            throw IOException("${detail}未能连通蓝牙主机（请确认两台手机都已开启蓝牙，且对方处于「发起同步」页面）", e)
         }
         onStatus("已发现蓝牙主机「${discoveredDevice.name}」，正在建立加密通道…")
         return connectBluetoothPeer(discoveredDevice.address, discoveredDevice.name.orEmpty())
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun connectBleL2capChannel(
+        device: BluetoothDevice,
+        psm: Int,
+        peerLabel: String
+    ): SyncStreamConnection = withTimeout(9_500L) {
+        withContext(Dispatchers.IO) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                throw IllegalStateException("Android 10 及以上支持 BLE L2CAP 高速直连")
+            }
+            // Brief settle delay after stopping BLE scanner to avoid controller busy errors
+            delay(160L)
+            var lastErr: Exception? = null
+            repeat(2) { attempt ->
+                var sock: BluetoothSocket? = null
+                try {
+                    if (attempt > 0) delay(350L)
+                    sock = device.createInsecureL2capChannel(psm)
+                    sock.connect()
+                    return@withContext SyncStreamConnection(
+                        inputStream = sock.inputStream,
+                        outputStream = sock.outputStream,
+                        peerLabel = peerLabel,
+                        channel = SyncTransportChannel.BLUETOOTH,
+                        transportLabel = "蓝牙 BLE L2CAP 高速直传",
+                        closeable = sock
+                    )
+                } catch (e: Exception) {
+                    runCatching { sock?.close() }
+                    lastErr = e
+                }
+            }
+            throw IOException("BLE L2CAP 通道握手超时（${lastErr?.localizedMessage ?: "连接被拒绝"}）", lastErr)
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -1496,6 +1634,7 @@ class NearFieldSyncEngine(private val context: Context) {
         withContext(Dispatchers.IO) {
             val adapter = bluetoothAdapter() ?: throw IllegalStateException("设备不支持蓝牙")
             if (!adapter.isEnabled) throw IllegalStateException("请先打开系统蓝牙")
+            bleEngine.stopScanning()
             if (adapter.isDiscovering) {
                 runCatching { adapter.cancelDiscovery() }
                 delay(250L)
@@ -1507,7 +1646,10 @@ class NearFieldSyncEngine(private val context: Context) {
             val attempts: List<() -> BluetoothSocket> = listOf(
                 { device.createInsecureRfcommSocketToServiceRecord(uuid) },
                 { device.createRfcommSocketToServiceRecord(uuid) },
-                { device.createInsecureRfcommSocketToServiceRecord(uuid) }
+                {
+                    val method = device.javaClass.getMethod("createInsecureRfcommSocket", Int::class.javaPrimitiveType)
+                    method.invoke(device, 1) as BluetoothSocket
+                }
             )
             var connectedSocket: BluetoothSocket? = null
             for ((idx, creator) in attempts.withIndex()) {
@@ -1540,6 +1682,9 @@ class NearFieldSyncEngine(private val context: Context) {
         val prev = btServerSocket
         btServerSocket = null
         runCatching { prev?.close() }
+        val prevL2cap = bleL2capServerSocket
+        bleL2capServerSocket = null
+        runCatching { prevL2cap?.close() }
     }
 
     fun stopAll() {

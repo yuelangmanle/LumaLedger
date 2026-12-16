@@ -24,6 +24,8 @@ import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelUuid
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -57,12 +59,28 @@ class LumaBleDiscoveryEngine(private val context: Context) {
     private var scanner: BluetoothLeScanner? = null
     private var scanCallback: ScanCallback? = null
     private val isScanning = AtomicBoolean(false)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var powerSaveStepDownRunnable: Runnable? = null
 
-    // Cache GATT-resolved peers keyed by BLE MAC (and refreshed when advert pinHash changes)
+    // Cache GATT-resolved peers keyed by BLE MAC (and live BluetoothDevice handles for direct BLE L2CAP CoC)
     private val resolvedByMac = ConcurrentHashMap<String, Pair<String, DiscoveredSyncPeer>>()
+    private val cachedDevicesByDid = ConcurrentHashMap<String, BluetoothDevice>()
+    private val cachedDevicesByMac = ConcurrentHashMap<String, BluetoothDevice>()
     private val pendingGattMacs = ConcurrentHashMap.newKeySet<String>()
     private val closeProximityHits = ConcurrentHashMap<String, Pair<Long, Int>>()
     private val lastProximityTriggerMs = ConcurrentHashMap<String, Long>()
+
+    fun getCachedBluetoothDevice(deviceId: String, bleAddress: String): BluetoothDevice? {
+        val cleanDid = deviceId.trim()
+        if (cleanDid.isNotBlank()) {
+            cachedDevicesByDid[cleanDid]?.let { return it }
+        }
+        val cleanMac = bleAddress.trim()
+        if (cleanMac.isNotBlank()) {
+            cachedDevicesByMac[cleanMac]?.let { return it }
+        }
+        return null
+    }
 
     private fun bluetoothManager(): BluetoothManager? =
         context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -243,6 +261,20 @@ class LumaBleDiscoveryEngine(private val context: Context) {
         return runCatching {
             leScanner.startScan(listOf(filter), settings, cb)
             isScanning.set(true)
+            // Battery optimization: step down from LOW_LATENCY to BALANCED after 12s while keeping discovery live
+            val stepDown = Runnable {
+                if (isScanning.get() && scanCallback === cb) {
+                    runCatching {
+                        leScanner.stopScan(cb)
+                        val balanced = ScanSettings.Builder()
+                            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
+                            .build()
+                        leScanner.startScan(listOf(filter), balanced, cb)
+                    }
+                }
+            }
+            powerSaveStepDownRunnable = stepDown
+            mainHandler.postDelayed(stepDown, 12_000L)
             true
         }.getOrDefault(false)
     }
@@ -257,6 +289,7 @@ class LumaBleDiscoveryEngine(private val context: Context) {
     ) {
         val device = result.device ?: return
         val mac = device.address ?: return
+        cachedDevicesByMac[mac] = device
         val rssi = result.rssi
         val record = result.scanRecord
         val serviceData = record?.getServiceData(SERVICE_DATA_PARCEL_UUID)
@@ -268,8 +301,13 @@ class LumaBleDiscoveryEngine(private val context: Context) {
 
         val cached = resolvedByMac[mac]
         if (cached != null && (advPinHash.isBlank() || cached.first == advPinHash)) {
-            val updated = cached.second.copy(rssi = rssi, lastSeenMs = System.currentTimeMillis())
+            val updated = cached.second.copy(
+                bleAddress = mac,
+                rssi = rssi,
+                lastSeenMs = System.currentTimeMillis()
+            )
             resolvedByMac[mac] = cached.first to updated
+            if (updated.deviceId.isNotBlank()) cachedDevicesByDid[updated.deviceId] = device
             onPeerDiscovered(updated)
             checkUltraCloseProximity(updated, rssi, onUltraCloseProximity)
             return
@@ -285,9 +323,11 @@ class LumaBleDiscoveryEngine(private val context: Context) {
             onResolved = { peer ->
                 pendingGattMacs.remove(mac)
                 if (peer != null) {
-                    resolvedByMac[mac] = (peer.pinHash.ifBlank { advPinHash }) to peer
-                    onPeerDiscovered(peer)
-                    checkUltraCloseProximity(peer, rssi, onUltraCloseProximity)
+                    val withBle = peer.copy(bleAddress = mac)
+                    resolvedByMac[mac] = (withBle.pinHash.ifBlank { advPinHash }) to withBle
+                    if (withBle.deviceId.isNotBlank()) cachedDevicesByDid[withBle.deviceId] = device
+                    onPeerDiscovered(withBle)
+                    checkUltraCloseProximity(withBle, rssi, onUltraCloseProximity)
                 }
             }
         )
@@ -408,6 +448,8 @@ class LumaBleDiscoveryEngine(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun stopScanning() {
+        powerSaveStepDownRunnable?.let { mainHandler.removeCallbacks(it) }
+        powerSaveStepDownRunnable = null
         if (isScanning.getAndSet(false)) {
             scanCallback?.let { cb ->
                 runCatching { scanner?.stopScan(cb) }
@@ -450,7 +492,9 @@ class LumaBleDiscoveryEngine(private val context: Context) {
             var flags = 0
             if (ticket.hostIp.isNotBlank()) flags = flags or FLAG_LAN
             if (ticket.p2pSsid.isNotBlank() || ticket.p2pName.isNotBlank()) flags = flags or FLAG_P2P
-            if (SyncPairingTicket.isValidHardwareMac(ticket.btAddress) || ticket.btName.isNotBlank()) flags = flags or FLAG_BT
+            if (ticket.bleL2capPsm > 0 || SyncPairingTicket.isValidHardwareMac(ticket.btAddress) || ticket.btName.isNotBlank()) {
+                flags = flags or FLAG_BT
+            }
             return flags
         }
 
@@ -474,7 +518,7 @@ class LumaBleDiscoveryEngine(private val context: Context) {
         }
 
         fun encodeGattMetadataJson(ticket: SyncPairingTicket): String = JSONObject().apply {
-            put("v", 2)
+            put("v", 3)
             put("did", ticket.deviceId.take(24))
             put("name", ticket.deviceName.take(24))
             put("ph", SyncFingerprint.pinMatchToken(ticket.pin, ticket.deviceId))
@@ -490,6 +534,7 @@ class LumaBleDiscoveryEngine(private val context: Context) {
             if (ticket.p2pPort != SyncPairingTicket.DEFAULT_WIFI_DIRECT_PORT) put("p2pp", ticket.p2pPort)
             if (SyncPairingTicket.isValidHardwareMac(ticket.btAddress)) put("bt", ticket.btAddress)
             if (ticket.btName.isNotBlank()) put("btn", ticket.btName.take(24))
+            if (ticket.bleL2capPsm > 0) put("psm", ticket.bleL2capPsm)
             put("pref", when (ticket.preferredTransport) {
                 SyncTransportChannel.LAN_WIFI -> "LAN"
                 SyncTransportChannel.WIFI_DIRECT -> "P2P"
@@ -501,7 +546,8 @@ class LumaBleDiscoveryEngine(private val context: Context) {
             raw: String,
             rssi: Int,
             fallbackPinHash: String,
-            localDeviceId: String
+            localDeviceId: String,
+            bleAddress: String = ""
         ): DiscoveredSyncPeer? {
             if (!raw.trimStart().startsWith("{")) return null
             return runCatching {
@@ -517,6 +563,7 @@ class LumaBleDiscoveryEngine(private val context: Context) {
                 val p2pp = obj.optInt("p2pp", SyncPairingTicket.DEFAULT_WIFI_DIRECT_PORT)
                 val bt = obj.optString("bt", "").trim().takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
                 val btn = obj.optString("btn", "").trim()
+                val psm = obj.optInt("psm", 0).coerceAtLeast(0)
                 val ph = obj.optString("ph", "").trim().ifBlank { fallbackPinHash }
 
                 val channels = linkedSetOf<SyncTransportChannel>()
@@ -536,6 +583,8 @@ class LumaBleDiscoveryEngine(private val context: Context) {
                     port = port,
                     btAddress = bt,
                     btName = btn.ifBlank { name },
+                    bleAddress = bleAddress,
+                    bleL2capPsm = psm,
                     p2pName = p2pn,
                     p2pSsid = ps,
                     p2pPass = pp,

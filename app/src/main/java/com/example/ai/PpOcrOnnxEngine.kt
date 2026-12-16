@@ -298,13 +298,19 @@ object PpOcrOnnxEngine {
 
     private var cachedPack: LoadedOnnxPack? = null
 
-    fun initialize(context: Context, config: LocalOcrTuningConfig) {
+    fun initialize(
+        context: Context,
+        config: LocalOcrTuningConfig,
+        eagerWarmup: Boolean = false
+    ) {
         appContextRef = context.applicationContext
         currentConfig = config.normalized()
         PpOcrModelManager.refreshV4Status(context.applicationContext)
         OnDeviceReceiptOcrEngine.activeProvider = AdaptiveLocalOcrProvider
-        // Non-blocking background extraction + ONNX warmup so the very first receipt scan feels instant
-        warmUpAsync(context.applicationContext)
+        // Lazy by default: avoid spinning ONNX threads & pinning native RAM on cold start / background service bind
+        if (eagerWarmup) {
+            warmUpAsync(context.applicationContext)
+        }
     }
 
     fun warmUpAsync(context: Context? = appContextRef) {

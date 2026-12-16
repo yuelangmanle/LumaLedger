@@ -512,8 +512,8 @@ class CrossAppEdgeOverlayManager(
             val allTagOptions = buildList {
                 addAll(selectedTags)
                 knownTags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.forEach { if (it !in this) add(it) }
-                listOf("日常", "外卖", "咖啡", "网购", "报销", "聚餐", "交通", "会员").forEach { if (it !in this) add(it) }
-            }
+                listOf("早餐", "午餐", "晚餐", "日常", "外卖", "咖啡", "网购", "报销", "聚餐", "交通", "会员").forEach { if (it !in this) add(it) }
+            }.toMutableList()
 
             var isEditing = false
             var isRescanning = false
@@ -1021,7 +1021,7 @@ class CrossAppEdgeOverlayManager(
                 allTagOptions.forEach { tagName ->
                     val active = tagName in selectedTags
                     val chip = TextView(context).apply {
-                        text = if (active) "#$tagName ✓" else "#$tagName"
+                        text = if (active) "#$tagName ×" else "#$tagName"
                         setTextColor(if (active) Color.parseColor("#0A0B0E") else textSecondary)
                         setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                         typeface = Typeface.create("sans-serif-medium", if (active) Typeface.BOLD else Typeface.NORMAL)
@@ -1166,8 +1166,18 @@ class CrossAppEdgeOverlayManager(
                                         setOnClickListener { v ->
                                             v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                             chosenCategoryId = cat.id
-                                            currentRecord = currentRecord.copy(categoryId = cat.id)
+                                            if (cat.id == "food" && currentRecord.type == "EXPENSE" &&
+                                                selectedTags.none { it in com.example.ai.SmartTaggingEngine.MEAL_TIME_TAGS }
+                                            ) {
+                                                val mealTag = com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(System.currentTimeMillis())
+                                                if (selectedTags.size < 5) {
+                                                    selectedTags.add(mealTag)
+                                                    if (mealTag !in allTagOptions) allTagOptions.add(0, mealTag)
+                                                }
+                                            }
+                                            currentRecord = currentRecord.copy(categoryId = cat.id, tags = selectedTags.toList())
                                             closePickerPanel()
+                                            rebuildTagChips()
                                             refreshCardDisplay(syncInputs = false)
                                         }
                                     }

@@ -272,7 +272,8 @@ object UserLearningEngine {
             type = resolvedType,
             existingTags = draft.tags,
             learnedTags = mergedLearnedTags,
-            knownUserTags = knownUserTags
+            knownUserTags = knownUserTags,
+            timestampMillis = resolvedTs ?: System.currentTimeMillis()
         )
 
         return draft.copy(

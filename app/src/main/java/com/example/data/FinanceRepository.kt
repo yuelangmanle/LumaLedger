@@ -898,7 +898,8 @@ class FinanceRepository(
                 com.example.ai.SmartTaggingEngine.inferTags(
                     rawText = "${record.merchant} ${record.rawText}",
                     categoryId = record.categoryId,
-                    type = record.type
+                    type = record.type,
+                    timestampMillis = record.createdAt
                 ).joinToString(",")
             }
             val effectiveType = if (record.type == "REFUND") "INCOME" else record.type
@@ -1016,7 +1017,8 @@ class FinanceRepository(
             val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
                 rawText = "${pending.merchant} ${pending.rawText}",
                 categoryId = pending.categoryId,
-                type = pending.type
+                type = pending.type,
+                timestampMillis = pending.createdAt
             ).joinToString(",")
             val effectiveType = if (pending.type == "REFUND") "INCOME" else pending.type
 
@@ -1124,7 +1126,8 @@ class FinanceRepository(
                 val autoTagsCsv = com.example.ai.SmartTaggingEngine.inferTags(
                     rawText = "${pending.merchant} ${pending.rawText}",
                     categoryId = effectiveCat,
-                    type = effectiveType
+                    type = effectiveType,
+                    timestampMillis = pending.createdAt
                 ).joinToString(",")
                 val tx = normalizeTx(
                     TransactionEntity(

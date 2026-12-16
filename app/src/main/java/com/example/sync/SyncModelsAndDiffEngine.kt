@@ -26,12 +26,18 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
+import javax.crypto.KeyAgreement
 import javax.crypto.Mac
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -346,18 +352,25 @@ data class SyncPairingTicket(
     val p2pPass: String = "",
     val btAddress: String = "",
     val btName: String = "",
+    val bleAddress: String = "",
+    val bleL2capPsm: Int = 0,
     val preferredTransport: SyncTransportChannel = SyncTransportChannel.LAN_WIFI,
     val allowFallback: Boolean = true,
     val createdAt: Long = System.currentTimeMillis()
 ) {
+    val isDirectEcdhTicket: Boolean
+        get() = pin.isBlank()
+
     fun hasAnyEndpoint(): Boolean =
         hostIp.isNotBlank() || p2pSsid.isNotBlank() || isValidHardwareMac(p2pAddress) || p2pName.isNotBlank() ||
+            (bleL2capPsm > 0 && isValidHardwareMac(bleAddress)) ||
             isValidHardwareMac(btAddress) || btName.isNotBlank()
 
     fun supportsChannel(channel: SyncTransportChannel): Boolean = when (channel) {
         SyncTransportChannel.LAN_WIFI -> hostIp.isNotBlank()
         SyncTransportChannel.WIFI_DIRECT -> p2pSsid.isNotBlank() || isValidHardwareMac(p2pAddress) || p2pName.isNotBlank()
-        SyncTransportChannel.BLUETOOTH -> isValidHardwareMac(btAddress) || btName.isNotBlank()
+        SyncTransportChannel.BLUETOOTH -> (bleL2capPsm > 0 && isValidHardwareMac(bleAddress)) ||
+            isValidHardwareMac(btAddress) || btName.isNotBlank()
     }
 
     fun toUriString(): String {
@@ -399,6 +412,12 @@ data class SyncPairingTicket(
         }
         if (btName.isNotBlank()) {
             parts += "btn=${enc(btName.take(24))}"
+        }
+        if (bleL2capPsm > 0) {
+            parts += "psm=$bleL2capPsm"
+            if (isValidHardwareMac(bleAddress)) {
+                parts += "ba=${enc(bleAddress)}"
+            }
         }
         return "luma://sync?${parts.joinToString("&")}"
     }
@@ -486,8 +505,10 @@ data class SyncPairingTicket(
                     val pp = map["pp"].orEmpty().trim()
                     val bt = map["bt"].orEmpty().trim().takeIf { isValidHardwareMac(it) }.orEmpty()
                     val btn = map["btn"].orEmpty().trim()
+                    val ba = map["ba"].orEmpty().trim().takeIf { isValidHardwareMac(it) }.orEmpty()
+                    val psm = map["psm"]?.toIntOrNull()?.takeIf { it > 0 } ?: 0
                     val hasAny = ip.isNotBlank() || ps.isNotBlank() || p2p.isNotBlank() || p2pn.isNotBlank() ||
-                        bt.isNotBlank() || btn.isNotBlank()
+                        (psm > 0 && ba.isNotBlank()) || bt.isNotBlank() || btn.isNotBlank()
                     if (pin.length == 6 && hasAny) {
                         val pref = SyncTransportChannel.fromCode(map["pref"] ?: map["mode"])
                         return SyncPairingTicket(
@@ -503,6 +524,8 @@ data class SyncPairingTicket(
                             p2pPass = pp,
                             btAddress = bt,
                             btName = btn,
+                            bleAddress = ba,
+                            bleL2capPsm = psm,
                             preferredTransport = pref,
                             allowFallback = map["fb"] != "0"
                         )
@@ -1576,6 +1599,11 @@ class SyncFramedChannel(
     private var sessionAesKey: SecretKeySpec? = null
     @Volatile
     private var sessionAadBytes: ByteArray? = null
+    @Volatile
+    private var dynamicHmacKeyBytes: ByteArray? = null
+    @Volatile
+    var verificationCode: String = ""
+        private set
 
     val isSessionEncrypted: Boolean
         get() = sessionAesKey != null
@@ -1646,17 +1674,132 @@ class SyncFramedChannel(
         val deviceId: String,
         val deviceName: String,
         val sessionNonce: String = "",
-        val supportsGcm256: Boolean = false
+        val supportsGcm256: Boolean = false,
+        val isDirectEcdh: Boolean = false,
+        val verificationCode: String = ""
     )
 
     private var lastClientNonce: String = ""
+    private var pendingClientEcdhPubHex: String = ""
 
+    /**
+     * Host reads initial client hello. Supports BOTH:
+     * - Protocol v2 (`FRAME_HELLO`): 6-digit PIN / QR / NFC pre-shared secret handshake
+     * - Protocol v3 (`FRAME_ECDH_HELLO`): 1-tap Direct Connect using ephemeral ECDH P-256 + 4-digit SAS
+     */
     fun readClientHello(): PeerHelloInfo {
         val frame = readFrame()
-        if (frame.type != FRAME_HELLO) throw IOException("握手帧异常")
-        val info = parseHelloPayload(frame.payload)
-        lastClientNonce = info.sessionNonce
-        return info
+        return when (frame.type) {
+            FRAME_HELLO -> {
+                val info = parseHelloPayload(frame.payload, isDirectEcdh = false)
+                lastClientNonce = info.sessionNonce
+                pendingClientEcdhPubHex = ""
+                info
+            }
+            FRAME_ECDH_HELLO -> {
+                val obj = runCatching { JSONObject(String(frame.payload, Charsets.UTF_8)) }.getOrNull()
+                    ?: throw IOException("直连密钥协商帧格式异常")
+                val pubHex = obj.optString("pub", "").trim()
+                val cNonce = obj.optString("nonce", "").trim()
+                if (pubHex.isBlank() || cNonce.isBlank()) {
+                    throw SecurityException("直连 ECDH 公钥或随机数缺失")
+                }
+                lastClientNonce = cNonce
+                pendingClientEcdhPubHex = pubHex
+                PeerHelloInfo(
+                    deviceId = obj.optString("did", "").trim(),
+                    deviceName = obj.optString("name", "附近光羽手机").ifBlank { "附近光羽手机" },
+                    sessionNonce = cNonce,
+                    supportsGcm256 = true,
+                    isDirectEcdh = true
+                )
+            }
+            else -> throw IOException("握手帧异常")
+        }
+    }
+
+    /**
+     * Protocol v3 Direct ECDH (Host side): completes P-256 key agreement immediately,
+     * sends Host's ephemeral public key back to Client, activates AES-256-GCM + ECDH HMAC,
+     * and returns the 4-digit Short Authentication String (SAS) shown identically on both phones.
+     */
+    fun hostCompleteEcdhKeyAgreement(localDeviceId: String, localDeviceName: String): String {
+        val clientPubBytes = hexToBytes(pendingClientEcdhPubHex)
+        val hostKeyPair = generateEcdhKeyPair()
+        val sharedSecret = computeEcdhSharedSecret(hostKeyPair, clientPubBytes)
+        val hostNonce = generateSessionNonceHex()
+        val hostPubHex = SyncFingerprint.bytesToHex(hostKeyPair.public.encoded)
+        val replyBytes = JSONObject().apply {
+            put("did", localDeviceId)
+            put("name", localDeviceName)
+            put("nonce", hostNonce)
+            put("pub", hostPubHex)
+            put("enc", "ecdh_gcm256")
+        }.toString().toByteArray(Charsets.UTF_8)
+        // Send reply using FRAME_ECDH_HELLO framing before activating post-ECDH dynamic HMAC key
+        writeFrame(FRAME_ECDH_HELLO, replyBytes)
+        return activateEcdhSessionKeys(sharedSecret, lastClientNonce, hostNonce)
+    }
+
+    fun hostSendEcdhApproved() {
+        writeFrame(FRAME_ECDH_APPROVED, byteArrayOf(1))
+    }
+
+    /**
+     * Protocol v3 Direct ECDH (Client side): initiates 1-tap direct connection without a 6-digit PIN.
+     * Immediately negotiates AES-256-GCM + 4-digit SAS verification code, notifies [onVerificationCodeReady],
+     * and waits for Host approval (instant 0-prompt if already trusted, or 1-tap Host confirmation).
+     */
+    fun clientDirectEcdhHandshakeAndAwaitApproval(
+        localDeviceId: String,
+        localDeviceName: String,
+        onVerificationCodeReady: ((code: String, hostInfo: PeerHelloInfo) -> Unit)? = null
+    ): PeerHelloInfo {
+        val clientKeyPair = generateEcdhKeyPair()
+        val clientNonce = generateSessionNonceHex()
+        val clientPubHex = SyncFingerprint.bytesToHex(clientKeyPair.public.encoded)
+        val helloBytes = JSONObject().apply {
+            put("did", localDeviceId)
+            put("name", localDeviceName)
+            put("nonce", clientNonce)
+            put("pub", clientPubHex)
+            put("enc", "ecdh_gcm256")
+        }.toString().toByteArray(Charsets.UTF_8)
+        writeFrame(FRAME_ECDH_HELLO, helloBytes)
+
+        val resp = readFrame()
+        if (resp.type == FRAME_REJECTED) {
+            val msg = String(resp.payload, Charsets.UTF_8).ifBlank { "对端拒绝了连接请求" }
+            throw SecurityException(msg)
+        }
+        if (resp.type != FRAME_ECDH_HELLO) throw IOException("主机直连密钥协商响应异常")
+        val obj = JSONObject(String(resp.payload, Charsets.UTF_8))
+        val hostPubHex = obj.optString("pub", "").trim()
+        val hostNonce = obj.optString("nonce", "").trim()
+        if (hostPubHex.isBlank() || hostNonce.isBlank()) {
+            throw SecurityException("主机 ECDH 公钥协商数据不完整")
+        }
+        val sharedSecret = computeEcdhSharedSecret(clientKeyPair, hexToBytes(hostPubHex))
+        val sasCode = activateEcdhSessionKeys(sharedSecret, clientNonce, hostNonce)
+        val hostInfo = PeerHelloInfo(
+            deviceId = obj.optString("did", "").trim(),
+            deviceName = obj.optString("name", "附近光羽主机").ifBlank { "附近光羽主机" },
+            sessionNonce = hostNonce,
+            supportsGcm256 = true,
+            isDirectEcdh = true,
+            verificationCode = sasCode
+        )
+        onVerificationCodeReady?.invoke(sasCode, hostInfo)
+
+        val decision = readFrame()
+        if (decision.type == FRAME_REJECTED) {
+            val msg = String(decision.payload, Charsets.UTF_8).ifBlank { "对端用户拒绝了本次直连请求" }
+            throw SecurityException(msg)
+        }
+        if (decision.type != FRAME_ECDH_APPROVED) {
+            throw IOException("主机未确认直连授权")
+        }
+        return hostInfo
     }
 
     fun sendHelloReply(localDeviceId: String, localDeviceName: String) {
@@ -1680,7 +1823,7 @@ class SyncFramedChannel(
             throw SecurityException(msg)
         }
         if (resp.type != FRAME_HELLO) throw IOException("主机握手响应异常")
-        val hostInfo = parseHelloPayload(resp.payload)
+        val hostInfo = parseHelloPayload(resp.payload, isDirectEcdh = false)
         if (hostInfo.supportsGcm256 && hostInfo.sessionNonce.isNotBlank()) {
             negotiateSessionAesKey(clientNonce = clientNonce, hostNonce = hostInfo.sessionNonce)
         }
@@ -1748,10 +1891,20 @@ class SyncFramedChannel(
     ): Pair<PeerHelloInfo, ByteArray> {
         return if (isHost) {
             val peer = readClientHello()
-            sendHelloReply(localDeviceId, localDeviceName)
-            peer to hostExchangeSnapshotAfterHello(localBytes, onProgress)
+            if (peer.isDirectEcdh) {
+                val sas = hostCompleteEcdhKeyAgreement(localDeviceId, localDeviceName)
+                hostSendEcdhApproved()
+                peer.copy(verificationCode = sas) to hostExchangeSnapshotAfterHello(localBytes, onProgress)
+            } else {
+                sendHelloReply(localDeviceId, localDeviceName)
+                peer to hostExchangeSnapshotAfterHello(localBytes, onProgress)
+            }
         } else {
-            val peer = clientSendHelloAndAwaitReply(localDeviceId, localDeviceName)
+            val peer = if (sessionPin.isBlank()) {
+                clientDirectEcdhHandshakeAndAwaitApproval(localDeviceId, localDeviceName)
+            } else {
+                clientSendHelloAndAwaitReply(localDeviceId, localDeviceName)
+            }
             peer to clientExchangeSnapshotAfterHello(localBytes, onProgress)
         }
     }
@@ -1760,6 +1913,44 @@ class SyncFramedChannel(
         val bytes = ByteArray(16)
         secureRandom.nextBytes(bytes)
         return SyncFingerprint.bytesToHex(bytes)
+    }
+
+    private fun generateEcdhKeyPair(): KeyPair {
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"), secureRandom)
+        return kpg.generateKeyPair()
+    }
+
+    private fun computeEcdhSharedSecret(localPair: KeyPair, peerX509PubBytes: ByteArray): ByteArray {
+        val kf = KeyFactory.getInstance("EC")
+        val peerPub = kf.generatePublic(X509EncodedKeySpec(peerX509PubBytes))
+        val ka = KeyAgreement.getInstance("ECDH")
+        ka.init(localPair.private)
+        ka.doPhase(peerPub, true)
+        return ka.generateSecret()
+    }
+
+    private fun activateEcdhSessionKeys(
+        sharedSecret: ByteArray,
+        clientNonce: String,
+        hostNonce: String
+    ): String {
+        val secretHex = SyncFingerprint.bytesToHex(sharedSecret)
+        val md = MessageDigest.getInstance("SHA-256")
+        val aesKeyBytes = md.digest("LUMA_SYNC_ECDH_AES_V3|$secretHex|$clientNonce|$hostNonce".toByteArray(Charsets.UTF_8))
+        val hmacKeyBytes = md.digest("LUMA_SYNC_ECDH_HMAC_V3|$secretHex|$clientNonce|$hostNonce".toByteArray(Charsets.UTF_8))
+        val sasDigest = md.digest("LUMA_SYNC_SAS_V3|$secretHex|$clientNonce|$hostNonce".toByteArray(Charsets.UTF_8))
+        val sasInt = ((sasDigest[0].toInt() and 0x7F) shl 24) or
+            ((sasDigest[1].toInt() and 0xFF) shl 16) or
+            ((sasDigest[2].toInt() and 0xFF) shl 8) or
+            (sasDigest[3].toInt() and 0xFF)
+        val code = (1000 + (sasInt % 9000)).toString()
+
+        sessionAesKey = SecretKeySpec(aesKeyBytes, "AES")
+        sessionAadBytes = "LUMA_ECDH_GCM256|$clientNonce|$hostNonce".toByteArray(Charsets.UTF_8)
+        dynamicHmacKeyBytes = hmacKeyBytes
+        verificationCode = code
+        return code
     }
 
     private fun negotiateSessionAesKey(clientNonce: String, hostNonce: String) {
@@ -1811,7 +2002,7 @@ class SyncFramedChannel(
             put("enc", "gcm256")
         }.toString().toByteArray(Charsets.UTF_8)
 
-    private fun parseHelloPayload(bytes: ByteArray): PeerHelloInfo {
+    private fun parseHelloPayload(bytes: ByteArray, isDirectEcdh: Boolean): PeerHelloInfo {
         val text = String(bytes, Charsets.UTF_8).trim()
         return runCatching {
             val obj = JSONObject(text)
@@ -1819,15 +2010,24 @@ class SyncFramedChannel(
                 deviceId = obj.optString("did", "").trim(),
                 deviceName = obj.optString("name", "对端光羽手机").ifBlank { "对端光羽手机" },
                 sessionNonce = obj.optString("nonce", "").trim(),
-                supportsGcm256 = obj.optString("enc", "").equals("gcm256", ignoreCase = true)
+                supportsGcm256 = obj.optString("enc", "").equals("gcm256", ignoreCase = true),
+                isDirectEcdh = isDirectEcdh
             )
         }.getOrElse {
-            PeerHelloInfo(deviceId = "", deviceName = text.removePrefix("LUMA_HELLO_V2:").ifBlank { "对端光羽手机" })
+            PeerHelloInfo(
+                deviceId = "",
+                deviceName = text.removePrefix("LUMA_HELLO_V2:").ifBlank { "对端光羽手机" },
+                isDirectEcdh = isDirectEcdh
+            )
         }
     }
 
     private fun computeHmac(type: Byte, payload: ByteArray): ByteArray {
-        val keyBytes = "LUMA_SYNC_V1:$sessionPin".toByteArray(Charsets.UTF_8)
+        val keyBytes = when {
+            type == FRAME_ECDH_HELLO -> ECDH_HELLO_HMAC_KEY
+            dynamicHmacKeyBytes != null -> dynamicHmacKeyBytes!!
+            else -> "LUMA_SYNC_V1:$sessionPin".toByteArray(Charsets.UTF_8)
+        }
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(keyBytes, "HmacSHA256"))
         mac.update(type)
@@ -1835,16 +2035,29 @@ class SyncFramedChannel(
         return mac.doFinal()
     }
 
+    private fun hexToBytes(hex: String): ByteArray {
+        val clean = hex.trim()
+        if (clean.length % 2 != 0) throw IllegalArgumentException("Invalid hex length")
+        val out = ByteArray(clean.length / 2)
+        for (i in out.indices) {
+            out[i] = clean.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+        return out
+    }
+
     companion object {
         private const val MAGIC = 0x4C554D31 // "LUM1"
         private val GCM_MAGIC = byteArrayOf(0x4C, 0x47, 0x43, 0x32) // "LGC2"
+        private val ECDH_HELLO_HMAC_KEY = "LUMA_SYNC_ECDH_HELLO_V3".toByteArray(Charsets.UTF_8)
         private const val GCM_IV_BYTES = 12
         private const val GCM_TAG_BITS = 128
-        private const val IO_CHUNK_BYTES = 4096 // Bluetooth RFCOMM L2CAP-safe chunk size
+        private const val IO_CHUNK_BYTES = 4096 // Bluetooth L2CAP/RFCOMM-safe chunk size
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
         const val FRAME_HELLO: Byte = 0
         const val FRAME_SNAPSHOT: Byte = 1
         const val FRAME_ACK_OK: Byte = 2
         const val FRAME_REJECTED: Byte = 3
+        const val FRAME_ECDH_HELLO: Byte = 4
+        const val FRAME_ECDH_APPROVED: Byte = 5
     }
 }

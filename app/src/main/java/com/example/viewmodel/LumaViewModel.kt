@@ -651,7 +651,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val prefs = secureStore.getPreferencesOnce()
                 FinanceCatalog.setCustomCategories(prefs.customCategories)
-                com.example.ai.PpOcrOnnxEngine.initialize(getApplication(), prefs.localOcrTuning)
+                // Lazy OCR initialization: do not warm up ONNX native threads on cold launch
+                com.example.ai.PpOcrOnnxEngine.initialize(
+                    context = getApplication(),
+                    config = prefs.localOcrTuning,
+                    eagerWarmup = false
+                )
                 _selectedYearMonth.value = BillingCycleEngine.currentCycleAnchor(
                     System.currentTimeMillis(),
                     prefs.paydayStartDay
@@ -767,9 +772,10 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             record.categoryId
         }
         val inferredTags = com.example.ai.SmartTaggingEngine.inferTags(
-            record.merchant,
-            resolvedCategoryId,
-            effectiveType
+            rawText = record.merchant,
+            categoryId = resolvedCategoryId,
+            type = effectiveType,
+            timestampMillis = record.createdAt
         )
         val draftTx = TransactionEntity(
             id = 0L,
@@ -1716,18 +1722,50 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         showToast(msg)
     }
 
+    @Volatile
+    private var activeCloudUid: String? = null
+
+    @Volatile
+    private var isAppInForeground: Boolean = true
+
     // --- Optional Firebase Cloud Sync (Strictly Gated Behind Authenticated UID) ---
     fun bindAuthenticatedCloudObserver(uid: String?) {
+        activeCloudUid = uid?.takeIf { it.isNotBlank() }
         cloudObserveJob?.cancel()
         cloudObserveJob = null
-        if (uid.isNullOrBlank()) {
+        val targetUid = activeCloudUid
+        if (targetUid == null) {
             _cloudLiveStatus.value = CloudLiveStatus.LocalOnly
             return
         }
+        if (!isAppInForeground) return
         cloudObserveJob = viewModelScope.launch {
-            cloudSyncRepo.observeRemoteTransactionCount(uid).collect { status ->
+            cloudSyncRepo.observeRemoteTransactionCount(targetUid).collect { status ->
                 _cloudLiveStatus.value = status
             }
+        }
+    }
+
+    /**
+     * Deep battery guard called from MainActivity.onStop():
+     * pauses Firestore live socket observer & releases idle native ONNX sessions while backgrounded.
+     */
+    fun onAppBackgrounded() {
+        isAppInForeground = false
+        cloudObserveJob?.cancel()
+        cloudObserveJob = null
+        com.example.ai.PpOcrOnnxEngine.releaseAllSessions()
+    }
+
+    /**
+     * Called from MainActivity.onStart() to restore Firestore live observer cleanly.
+     */
+    fun onAppForegrounded() {
+        val wasBg = !isAppInForeground
+        isAppInForeground = true
+        val uid = activeCloudUid
+        if (wasBg && uid != null && cloudObserveJob == null) {
+            bindAuthenticatedCloudObserver(uid)
         }
     }
 

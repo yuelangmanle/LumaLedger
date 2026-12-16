@@ -40,7 +40,8 @@ data class PendingStrangerApproval(
     val deviceName: String,
     val channel: SyncTransportChannel,
     val sourceLabel: String,
-    val isIncomingHostRequest: Boolean
+    val isIncomingHostRequest: Boolean,
+    val verificationCode: String = ""
 ) {
     val shortFingerprint: String
         get() = deviceId.take(6).uppercase(Locale.ROOT).ifBlank { "未知指纹" }
@@ -135,6 +136,8 @@ class DualPhoneSyncCoordinator(
 
     private var activeExchangeJob: Job? = null
     private var pinLookupJob: Job? = null
+    private var idleRadioTimeoutJob: Job? = null
+    private var resumeRadarOnForeground: Boolean = false
     private var hostConnectionClaimed = AtomicBoolean(false)
     private val commitInProgress = AtomicBoolean(false)
     private var pendingHostApprovalDeferred: CompletableDeferred<Boolean>? = null
@@ -399,9 +402,11 @@ class DualPhoneSyncCoordinator(
                 onStatusMessage = { }
             )
         }
+        scheduleIdleRadioAutoStop("附近雷达已自动休眠省电，点击「刷新」可重新扫描")
     }
 
     fun stopNearbyRadar() {
+        idleRadioTimeoutJob?.cancel()
         transport.stopLanDiscovery()
         transport.bleEngine.stopScanning()
         if (_state.value.phase != DualPhoneSyncPhase.HOSTING &&
@@ -411,6 +416,62 @@ class DualPhoneSyncCoordinator(
             transport.stopWifiDirect()
         }
         _state.update { it.copy(isRadarActive = false) }
+    }
+
+    /**
+     * Immediately stops all BLE/LAN/Wi-Fi Direct/Multicast radios when the Activity enters background (`ON_STOP`),
+     * preventing severe background battery drain if the user presses Home or locks the screen.
+     */
+    fun pauseForBackground() {
+        val phase = _state.value.phase
+        if (phase == DualPhoneSyncPhase.EXCHANGING || phase == DualPhoneSyncPhase.COMMITTING) {
+            return // Let active encrypted transfer finish cleanly
+        }
+        resumeRadarOnForeground = _state.value.isRadarActive || phase == DualPhoneSyncPhase.IDLE
+        idleRadioTimeoutJob?.cancel()
+        pinLookupJob?.cancel()
+        if (phase == DualPhoneSyncPhase.HOSTING) {
+            stopActiveTransports()
+            _state.update {
+                it.copy(
+                    phase = DualPhoneSyncPhase.IDLE,
+                    activeHostingChannels = emptyList(),
+                    activeTicket = null,
+                    statusMessage = "进入后台已自动关闭主机广播以省电，可重新点击「发起同步」"
+                )
+            }
+        } else {
+            stopNearbyRadar()
+        }
+    }
+
+    fun resumeFromForeground() {
+        if (resumeRadarOnForeground && _state.value.phase == DualPhoneSyncPhase.IDLE) {
+            resumeRadarOnForeground = false
+            ensureUnifiedNearbyRadarRunning()
+        }
+    }
+
+    private fun scheduleIdleRadioAutoStop(timeoutMessage: String) {
+        idleRadioTimeoutJob?.cancel()
+        idleRadioTimeoutJob = scope.launch {
+            delay(IDLE_RADIO_TIMEOUT_MS)
+            val phase = _state.value.phase
+            if (phase == DualPhoneSyncPhase.IDLE && _state.value.isRadarActive) {
+                stopNearbyRadar()
+                _state.update { it.copy(statusMessage = timeoutMessage) }
+            } else if (phase == DualPhoneSyncPhase.HOSTING) {
+                stopActiveTransports()
+                _state.update {
+                    it.copy(
+                        phase = DualPhoneSyncPhase.IDLE,
+                        activeHostingChannels = emptyList(),
+                        activeTicket = null,
+                        statusMessage = "主机广播已超过 5 分钟自动停止省电，需要时可再次发起"
+                    )
+                }
+            }
+        }
     }
 
     // ---------------- Direct 6-Digit PIN or Full Ticket Connect (ZERO IP / ZERO List Click!) ----------------
@@ -503,6 +564,28 @@ class DualPhoneSyncCoordinator(
         }
     }
 
+    /**
+     * 1-Tap Direct Connect to any discovered nearby Luma phone — ZERO 6-digit PIN typing needed!
+     * Uses Protocol v3 Ephemeral ECDH P-256 + AES-256-GCM + 4-digit SAS verification:
+     *  - Previously trusted devices connect and transfer with ZERO prompts.
+     *  - New devices show a crisp 1-tap Host confirmation with a matching 4-digit verification code.
+     */
+    fun connectDiscoveredPeerDirectly(
+        peer: DiscoveredSyncPeer,
+        sourceLabel: String = "附近光羽一键直连"
+    ) {
+        val ticket = peer.toPairingTicket(
+            pin = "", // Blank PIN activates Protocol v3 Direct ECDH P-256 handshake
+            preferredChannel = _state.value.preferredTransport,
+            allowFallback = _state.value.autoFallbackEnabled
+        )
+        connectWithTicket(
+            ticket = ticket,
+            sourceLabel = sourceLabel,
+            bypassStrangerGate = !_state.value.strictTrustedOnlyMode
+        )
+    }
+
     fun connectDiscoveredPeerWithPin(
         peer: DiscoveredSyncPeer,
         pin: String,
@@ -560,6 +643,7 @@ class DualPhoneSyncCoordinator(
         var p2pAddr = ""
         var btName = ""
         var btAddr = ""
+        var bleL2capPsm = 0
         val startupErrors = mutableListOf<String>()
 
         fun handleIncomingClient(conn: SyncStreamConnection) {
@@ -660,10 +744,10 @@ class DualPhoneSyncCoordinator(
             }
         }
 
-        // 3. Bluetooth Classic RFCOMM listener
+        // 3. Dual-Stack Bluetooth listener (BLE L2CAP CoC primary + Classic RFCOMM fallback)
         if (SyncTransportChannel.BLUETOOTH in chain) {
             if (hw.bluetoothEnabled && hw.bluetoothPermitted) {
-                val ok = transport.startBluetoothHostServer(
+                val btRes = transport.startBluetoothHostServer(
                     onClientConnected = ::handleIncomingClient,
                     onError = { err ->
                         if (_state.value.phase == DualPhoneSyncPhase.HOSTING && activeChannels.size <= 1) {
@@ -671,9 +755,10 @@ class DualPhoneSyncCoordinator(
                         }
                     }
                 )
-                if (ok) {
+                if (btRes.started) {
                     btName = hw.bluetoothName.ifBlank { deviceName }
                     btAddr = hw.bluetoothAddress
+                    bleL2capPsm = btRes.l2capPsm
                     activeChannels += SyncTransportChannel.BLUETOOTH
                 }
             } else if (pref == SyncTransportChannel.BLUETOOTH) {
@@ -713,16 +798,18 @@ class DualPhoneSyncCoordinator(
             p2pPort = p2pPort,
             btAddress = btAddr,
             btName = btName,
+            bleL2capPsm = bleL2capPsm,
             preferredTransport = effectivePref,
             allowFallback = allowFallback
         )
 
         LumaNfcController.updateHostTicketUri(ticket.toUriString())
         transport.updateLanHostBeaconTicket(ticket)
-        // 4. Always start Exclusive Luma BLE Advertising + GATT Metadata Server for zero-junk discovery & magnetic tap!
+        // 4. Always start Exclusive Luma BLE Advertising + GATT Metadata Server (includes BLE L2CAP PSM!)
         if (hw.bluetoothEnabled && hw.bluetoothAdvertisePermitted) {
             transport.bleEngine.startHostAdvertisingAndGatt(ticket)
         }
+        scheduleIdleRadioAutoStop("主机广播已超过 5 分钟自动停止省电")
 
         _state.update {
             it.copy(
@@ -904,6 +991,9 @@ class DualPhoneSyncCoordinator(
                                 btAddress = ticket.btAddress,
                                 btName = ticket.btName,
                                 fallbackDeviceName = ticket.deviceName,
+                                bleAddress = ticket.bleAddress,
+                                bleL2capPsm = ticket.bleL2capPsm,
+                                deviceId = ticket.deviceId,
                                 onStatus = { msg -> _state.update { it.copy(statusMessage = msg) } }
                             )
                         }
@@ -1051,6 +1141,15 @@ class DualPhoneSyncCoordinator(
                         val hello = withContext(Dispatchers.IO) { channel.readClientHello() }
                         activePeerName = hello.deviceName.ifBlank { conn.peerLabel }
                         val trusted = isDeviceTrusted(deviceId = hello.deviceId)
+
+                        // Protocol v3 Direct ECDH: complete P-256 key agreement immediately so BOTH phones display
+                        // the identical 4-digit SAS verification code before any data is exchanged!
+                        val sasCode = if (hello.isDirectEcdh) {
+                            withContext(Dispatchers.IO) {
+                                channel.hostCompleteEcdhKeyAgreement(localDeviceId, localDeviceName)
+                            }
+                        } else ""
+
                         if (!trusted) {
                             if (_state.value.strictTrustedOnlyMode) {
                                 withContext(Dispatchers.IO) {
@@ -1067,19 +1166,24 @@ class DualPhoneSyncCoordinator(
                                         deviceId = hello.deviceId,
                                         deviceName = hello.deviceName,
                                         channel = conn.channel,
-                                        sourceLabel = "收到外部设备同步请求",
-                                        isIncomingHostRequest = true
+                                        sourceLabel = if (hello.isDirectEcdh) "附近光羽手机一键直连请求" else "收到外部设备同步请求",
+                                        isIncomingHostRequest = true,
+                                        verificationCode = sasCode
                                     ),
-                                    statusMessage = "陌生设备「${hello.deviceName}」请求同步账本，确认信任后才会传输数据"
+                                    statusMessage = if (sasCode.isNotBlank()) {
+                                        "设备「${hello.deviceName}」请求直连（安全核对码 $sasCode），点击允许即开始加密同步"
+                                    } else {
+                                        "陌生设备「${hello.deviceName}」请求同步账本，确认信任后才会传输数据"
+                                    }
                                 )
                             }
                             val approved = approval.await()
                             pendingHostApprovalDeferred = null
                             if (!approved) {
                                 withContext(Dispatchers.IO) {
-                                    channel.sendRejected("对端用户拒绝了本次陌生设备同步请求")
+                                    channel.sendRejected("对端用户拒绝了本次同步请求")
                                 }
-                                throw UserRejectedStrangerException("已拒绝陌生设备「${hello.deviceName}」的同步请求")
+                                throw UserRejectedStrangerException("已拒绝设备「${hello.deviceName}」的同步请求")
                             }
                         }
 
@@ -1102,7 +1206,11 @@ class DualPhoneSyncCoordinator(
                         }
                         val tStart = System.currentTimeMillis()
                         val remoteBytes = withContext(Dispatchers.IO) {
-                            channel.sendHelloReply(localDeviceId, localDeviceName)
+                            if (hello.isDirectEcdh) {
+                                channel.hostSendEcdhApproved()
+                            } else {
+                                channel.sendHelloReply(localDeviceId, localDeviceName)
+                            }
                             if (localSnap.includeApiProfiles && !channel.isSessionEncrypted) {
                                 channel.sendRejected("对端版本不支持 AES-256-GCM 端到端加密，已中止 API 密钥传输")
                                 throw SecurityException("对端版本过低不支持 AES-256-GCM 加密，已拒绝明文发送 API 密钥")
@@ -1120,7 +1228,22 @@ class DualPhoneSyncCoordinator(
                         Triple(hello, decodedRemote, localSnap)
                     } else {
                         val hello = withContext(Dispatchers.IO) {
-                            channel.clientSendHelloAndAwaitReply(localDeviceId, localDeviceName)
+                            if (pin.isBlank()) {
+                                channel.clientDirectEcdhHandshakeAndAwaitApproval(
+                                    localDeviceId = localDeviceId,
+                                    localDeviceName = localDeviceName,
+                                    onVerificationCodeReady = { code, hostInfo ->
+                                        activePeerName = hostInfo.deviceName.ifBlank { activePeerName }
+                                        _state.update { st ->
+                                            st.copy(
+                                                statusMessage = "已加密握手 · 安全核对码 $code（等待「$activePeerName」点按允许，已信任设备自动秒过）"
+                                            )
+                                        }
+                                    }
+                                )
+                            } else {
+                                channel.clientSendHelloAndAwaitReply(localDeviceId, localDeviceName)
+                            }
                         }
                         activePeerName = hello.deviceName.ifBlank { conn.peerLabel }
                         val trusted = isDeviceTrusted(deviceId = hello.deviceId)
@@ -1355,12 +1478,14 @@ class DualPhoneSyncCoordinator(
     }
 
     fun stopActiveTransports() {
+        idleRadioTimeoutJob?.cancel()
         LumaNfcController.updateHostTicketUri("")
         transport.stopAll()
         _state.update { it.copy(isRadarActive = false) }
     }
 
     fun shutdown() {
+        idleRadioTimeoutJob?.cancel()
         pinLookupJob?.cancel()
         clearPendingApprovals()
         activeExchangeJob?.cancel()
@@ -1373,7 +1498,7 @@ class DualPhoneSyncCoordinator(
         SyncTriggerMethod.QR_CODE ->
             "展示本机同步二维码供对方扫一扫，或直接打开相机扫描对方二维码秒连"
         SyncTriggerMethod.CODE_OR_IP ->
-            "直接输入对方 6 位口令秒连，或从下方「附近光羽手机」列表一键点选"
+            "点击下方附近光羽手机即可免口令一键直连，也可直接输入 6 位口令秒连"
     }
 
     private fun hostingGuidanceFor(
@@ -1383,11 +1508,11 @@ class DualPhoneSyncCoordinator(
         val channelSummary = activeChannels.joinToString(" → ") { it.shortLabel }
         return when (trigger) {
             SyncTriggerMethod.NFC_TAP ->
-                "主机广播已开启（底层：$channelSummary）· 另一台打开此页轻贴背部约 0.5 秒，或直接输 6 位码"
+                "主机广播已开启（底层：$channelSummary）· 另一台打开此页轻贴背部约 0.5 秒，或点附近设备一键直连"
             SyncTriggerMethod.QR_CODE ->
                 "全通道同步二维码已就绪（底层：$channelSummary）· 另一台直接扫一扫即可加密直传"
             SyncTriggerMethod.CODE_OR_IP ->
-                "主机已就绪（底层：$channelSummary）· 在另一台输入下方 6 位口令即可自动找到本机直连"
+                "主机已就绪（底层：$channelSummary）· 另一台点击附近列表即可免口令直连，或输 6 位码"
         }
     }
 
@@ -1395,5 +1520,6 @@ class DualPhoneSyncCoordinator(
 
     companion object {
         private const val TAG = "DualPhoneSyncCoord"
+        private const val IDLE_RADIO_TIMEOUT_MS = 5 * 60 * 1000L
     }
 }
