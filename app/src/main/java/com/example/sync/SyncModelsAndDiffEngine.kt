@@ -1,9 +1,13 @@
 package com.example.sync
 
 import androidx.compose.runtime.Immutable
+import com.example.ai.ApiProfile
+import com.example.ai.CloudModelPoolConfig
+import com.example.ai.CloudPoolStrategy
 import com.example.ai.CustomLocalRule
 import com.example.ai.LearnedCorrectionRule
 import com.example.ai.LocalRuleEngine
+import com.example.ai.ScenarioRouting
 import com.example.ai.UserLearningEngine
 import com.example.data.AccountEntity
 import com.example.data.CustomCategorySpec
@@ -27,7 +31,9 @@ import java.security.SecureRandom
 import java.util.Locale
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 
@@ -82,8 +88,97 @@ enum class AccountBalanceMergePolicy(val title: String, val subtitle: String) {
 
 @Immutable
 data class SyncScopeOptions(
+    val includeLedgerData: Boolean = true,
     val includeCategoriesAndTags: Boolean = true,
-    val includeRulesAndMemory: Boolean = true
+    val includeRulesAndMemory: Boolean = true,
+    val includeApiProfiles: Boolean = false
+) {
+    val hasAnySelected: Boolean
+        get() = includeLedgerData || includeCategoriesAndTags || includeRulesAndMemory || includeApiProfiles
+
+    val isApiOnlyMode: Boolean
+        get() = includeApiProfiles && !includeLedgerData && !includeCategoriesAndTags && !includeRulesAndMemory
+
+    companion object {
+        fun ledgerOnly() = SyncScopeOptions(
+            includeLedgerData = true,
+            includeCategoriesAndTags = true,
+            includeRulesAndMemory = true,
+            includeApiProfiles = false
+        )
+
+        fun ledgerAndApi() = SyncScopeOptions(
+            includeLedgerData = true,
+            includeCategoriesAndTags = true,
+            includeRulesAndMemory = true,
+            includeApiProfiles = true
+        )
+
+        fun apiOnly() = SyncScopeOptions(
+            includeLedgerData = false,
+            includeCategoriesAndTags = false,
+            includeRulesAndMemory = false,
+            includeApiProfiles = true
+        )
+    }
+}
+
+object SyncApiKeyMask {
+    fun mask(rawKey: String): String {
+        val clean = rawKey.trim()
+        if (clean.isEmpty()) return "未填密钥"
+        if (clean.length <= 8) return "••••${clean.takeLast(2)}"
+        return "${clean.take(4)}••••${clean.takeLast(4)}"
+    }
+}
+
+/**
+ * Custom AI API profile DTO transferred strictly inside the Protocol v2 AES-256-GCM
+ * encrypted P2P snapshot channel between two LumaLedger phones.
+ * Never persisted in plaintext, never logged, and immediately re-encrypted on the
+ * receiving device using its own Android Keystore key.
+ */
+@Immutable
+data class SyncApiProfileDto(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val modelName: String,
+    val models: List<String> = emptyList(),
+    val visionModels: Set<String> = emptySet(),
+    val providerType: String = "custom",
+    val sourceTag: String = ApiProfile.SOURCE_LOCAL,
+    val rawApiKey: String = "",
+    val enableThinking: Boolean = false,
+    val supportsVision: Boolean = false
+) {
+    val effectiveModels: List<String>
+        get() = buildList {
+            if (modelName.isNotBlank()) add(modelName.trim())
+            models.forEach { m ->
+                val clean = m.trim()
+                if (clean.isNotBlank() && clean !in this) add(clean)
+            }
+        }
+
+    val hasApiKey: Boolean get() = rawApiKey.isNotBlank()
+    val maskedApiKey: String get() = SyncApiKeyMask.mask(rawApiKey)
+    val normalizedBaseUrl: String get() = baseUrl.trim().trimEnd('/').lowercase(Locale.ROOT)
+}
+
+enum class SyncApiProfileAction {
+    NEW,
+    UPDATE_EXISTING
+}
+
+@Immutable
+data class SyncApiProfileDiffItem(
+    val profile: SyncApiProfileDto,
+    val action: SyncApiProfileAction,
+    val existingLocalProfileId: String? = null,
+    val existingLocalName: String? = null,
+    val willUpdateKey: Boolean = false,
+    val addedModelCount: Int = 0
 )
 
 @Immutable
@@ -348,6 +443,17 @@ data class SyncPairingTicket(
             RegexOption.IGNORE_CASE
         )
 
+        private val OPTICAL_PIN_ONLY_REGEX = Regex(
+            """LUMA[^\r\n]*[#＃]\s*(\d{6})""",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun extractOpticalSixDigitPin(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isBlank()) return null
+            return OPTICAL_PIN_ONLY_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+        }
+
         fun generateSixDigitPin(): String {
             val rnd = SecureRandom()
             return String.format(Locale.US, "%06d", rnd.nextInt(1_000_000))
@@ -496,9 +602,10 @@ data class SyncTxDto(
 
 @Immutable
 data class SyncSnapshotPayload(
-    val protocolVersion: Int = 1,
+    val protocolVersion: Int = 2,
     val deviceName: String,
     val exportedAt: Long = System.currentTimeMillis(),
+    val includeLedgerData: Boolean = true,
     val ledgers: List<SyncLedgerDto> = emptyList(),
     val accounts: List<SyncAccountDto> = emptyList(),
     val transactions: List<SyncTxDto> = emptyList(),
@@ -507,7 +614,11 @@ data class SyncSnapshotPayload(
     val customTags: List<String> = emptyList(),
     val includeRulesAndMemory: Boolean = true,
     val customRules: List<CustomLocalRule> = emptyList(),
-    val learnedRules: List<LearnedCorrectionRule> = emptyList()
+    val learnedRules: List<LearnedCorrectionRule> = emptyList(),
+    val includeApiProfiles: Boolean = false,
+    val apiProfiles: List<SyncApiProfileDto> = emptyList(),
+    val apiRouting: ScenarioRouting? = null,
+    val cloudModelPool: CloudModelPoolConfig? = null
 )
 
 @Immutable
@@ -535,16 +646,27 @@ data class SyncDiffReport(
     val newCustomCategories: List<CustomCategorySpec>,
     val newCustomTags: List<String>,
     val newCustomRules: List<CustomLocalRule>,
-    val newLearnedRules: List<LearnedCorrectionRule>
+    val newLearnedRules: List<LearnedCorrectionRule>,
+    val apiProfileDiffs: List<SyncApiProfileDiffItem> = emptyList(),
+    val duplicateApiProfileCount: Int = 0,
+    val peerExpectedNewApiProfileCount: Int = 0,
+    val incomingApiRouting: ScenarioRouting? = null,
+    val incomingCloudModelPool: CloudModelPoolConfig? = null
 ) {
     val totalDuplicateTxCount: Int get() = exactDuplicateTxCount + fuzzyDuplicateTxCount
     val mergedExistingAccountCount: Int get() = accountDiffs.count { !it.isNewAccount }
     val newAccountCount: Int get() = newAccounts.size
+    val newApiProfileCount: Int get() = apiProfileDiffs.count { it.action == SyncApiProfileAction.NEW }
+    val updateApiProfileCount: Int get() = apiProfileDiffs.count { it.action == SyncApiProfileAction.UPDATE_EXISTING }
+    val hasLedgerChanges: Boolean
+        get() = newTransactions.isNotEmpty() || newAccounts.isNotEmpty() || newLedgers.isNotEmpty()
+    val hasApiChanges: Boolean
+        get() = apiProfileDiffs.isNotEmpty() || incomingApiRouting != null ||
+            (incomingCloudModelPool != null && incomingCloudModelPool.routeIds.isNotEmpty())
     val totalOptionalExtrasCount: Int
         get() = newCustomCategories.size + newCustomTags.size + newCustomRules.size + newLearnedRules.size
     val hasAnyLocalChanges: Boolean
-        get() = newTransactions.isNotEmpty() || newAccounts.isNotEmpty() ||
-            newLedgers.isNotEmpty() || totalOptionalExtrasCount > 0
+        get() = hasLedgerChanges || totalOptionalExtrasCount > 0 || hasApiChanges
 }
 
 @Immutable
@@ -558,6 +680,9 @@ data class SyncCommitSummary(
     val importedTagCount: Int,
     val importedRuleCount: Int,
     val importedLearnedCount: Int,
+    val importedApiProfileCount: Int = 0,
+    val updatedApiProfileCount: Int = 0,
+    val skippedDuplicateApiCount: Int = 0,
     val peerDeviceName: String
 )
 
@@ -571,6 +696,50 @@ object SyncFingerprint {
     fun normalizeKey(raw: String): String {
         if (raw.isEmpty()) return ""
         return raw.trim().lowercase(Locale.ROOT).replace(SPACE_PUNCT, "")
+    }
+
+    /**
+     * Non-reversible 8-hex-char pairing match token derived from `(pin, deviceId)`.
+     * Advertised over LAN UDP / BLE / Wi-Fi Direct DNS-SD so typing a 6-digit PIN directly
+     * auto-matches the exact nearby Luma phone WITHOUT ever broadcasting the plaintext PIN!
+     */
+    fun pinMatchToken(pin: String, deviceId: String): String {
+        val cleanPin = pin.filter { it.isDigit() }
+        if (cleanPin.length != 6) return ""
+        val md = SHA256_TL.get() ?: MessageDigest.getInstance("SHA-256")
+        md.reset()
+        val digest = md.digest("LUMA_PIN_MATCH_V1|$cleanPin|${deviceId.trim().lowercase(Locale.ROOT)}".toByteArray(Charsets.UTF_8))
+        val hex = CharArray(8)
+        for (i in 0 until 4) {
+            val v = digest[i].toInt() and 0xFF
+            hex[i * 2] = HEX_CHARS[v ushr 4]
+            hex[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(hex)
+    }
+
+    fun deviceIdHash4Bytes(deviceId: String): ByteArray {
+        val md = SHA256_TL.get() ?: MessageDigest.getInstance("SHA-256")
+        md.reset()
+        return md.digest("LUMA_DID_V1|${deviceId.trim().lowercase(Locale.ROOT)}".toByteArray(Charsets.UTF_8)).copyOf(4)
+    }
+
+    fun hexTo4Bytes(hex8: String): ByteArray {
+        if (hex8.length < 8) return ByteArray(4)
+        return ByteArray(4) { i ->
+            hex8.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: 0
+        }
+    }
+
+    fun bytesToHex(bytes: ByteArray, offset: Int = 0, len: Int = bytes.size - offset): String {
+        val safeLen = len.coerceAtLeast(0).coerceAtMost(bytes.size - offset)
+        val out = CharArray(safeLen * 2)
+        for (i in 0 until safeLen) {
+            val v = bytes[offset + i].toInt() and 0xFF
+            out[i * 2] = HEX_CHARS[v ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
+        return String(out)
     }
 
     fun exactTxHash(
@@ -772,19 +941,25 @@ object SyncDiffEngine {
         transportLabel: String,
         scope: SyncScopeOptions
     ): SyncDiffReport {
+        val syncLedgerData = scope.includeLedgerData && remote.includeLedgerData
+
         val localLedgerKeys = local.ledgers.mapTo(HashSet(local.ledgers.size * 2)) { SyncFingerprint.normalizeKey(it.name) }
         val seenNewLedgers = HashSet<String>()
-        val newLedgers = remote.ledgers.filter {
-            val k = SyncFingerprint.normalizeKey(it.name)
-            k.isNotBlank() && k !in localLedgerKeys && seenNewLedgers.add(k)
-        }
+        val newLedgers = if (syncLedgerData) {
+            remote.ledgers.filter {
+                val k = SyncFingerprint.normalizeKey(it.name)
+                k.isNotBlank() && k !in localLedgerKeys && seenNewLedgers.add(k)
+            }
+        } else emptyList()
 
         val localAccountsByKey = local.accounts.associateBy { accountKey(it.name, it.isLiability) }
         val seenNewAccounts = HashSet<String>()
-        val newAccounts = remote.accounts.filter {
-            val k = accountKey(it.name, it.isLiability)
-            k !in localAccountsByKey && seenNewAccounts.add(k)
-        }
+        val newAccounts = if (syncLedgerData) {
+            remote.accounts.filter {
+                val k = accountKey(it.name, it.isLiability)
+                k !in localAccountsByKey && seenNewAccounts.add(k)
+            }
+        } else emptyList()
 
         // O(N + M) 2-tier transaction dedup: exact SHA-256 hash first, then O(1) ±120s bucket-indexed fuzzy match
         val localHashes = HashSet<String>((local.transactions.size * 2).coerceAtLeast(16))
@@ -804,24 +979,26 @@ object SyncDiffEngine {
         var exactDupes = 0
         var fuzzyDupes = 0
 
-        remote.transactions.forEach { remoteTx ->
-            remoteHashes.add(remoteTx.syncHash)
-            val rIdx = indexTx(remoteTx)
-            remoteFuzzyIndex.add(rIdx)
+        if (syncLedgerData) {
+            remote.transactions.forEach { remoteTx ->
+                remoteHashes.add(remoteTx.syncHash)
+                val rIdx = indexTx(remoteTx)
+                remoteFuzzyIndex.add(rIdx)
 
-            if (remoteTx.amountCny <= 0.0) return@forEach
-            if (remoteTx.syncHash in localHashes || remoteTx.syncHash in acceptedNewHashes) {
-                exactDupes++
-                return@forEach
+                if (remoteTx.amountCny <= 0.0) return@forEach
+                if (remoteTx.syncHash in localHashes || remoteTx.syncHash in acceptedNewHashes) {
+                    exactDupes++
+                    return@forEach
+                }
+                if (localFuzzyIndex.hasFuzzyMatch(rIdx)) {
+                    fuzzyDupes++
+                    return@forEach
+                }
+                acceptedNewHashes.add(remoteTx.syncHash)
+                acceptedNewTxs.add(remoteTx)
+                // Add into localFuzzyIndex so duplicate fuzzy copies inside remote payload are also caught in O(1)!
+                localFuzzyIndex.add(rIdx)
             }
-            if (localFuzzyIndex.hasFuzzyMatch(rIdx)) {
-                fuzzyDupes++
-                return@forEach
-            }
-            acceptedNewHashes.add(remoteTx.syncHash)
-            acceptedNewTxs.add(remoteTx)
-            // Add into localFuzzyIndex so duplicate fuzzy copies inside remote payload are also caught in O(1)!
-            localFuzzyIndex.add(rIdx)
         }
 
         // O(N) estimate of how many transactions from local will be newly imported on peer phone
@@ -867,20 +1044,22 @@ object SyncDiffEngine {
         }
 
         val seenRemoteDiffKeys = HashSet<String>()
-        val accountDiffs = remote.accounts.mapNotNull { peerAcc ->
-            val key = accountKey(peerAcc.name, peerAcc.isLiability)
-            if (!seenRemoteDiffKeys.add(key)) return@mapNotNull null
-            val localMatch = localAccountsByKey[key]
-            SyncAccountDiffItem(
-                accountName = peerAcc.name,
-                isNewAccount = localMatch == null,
-                isLiability = peerAcc.isLiability,
-                localBalance = localMatch?.balance,
-                peerBalance = peerAcc.balance,
-                incrementalDeltaCny = MoneyMath.fromCents(deltaCentsByAccKey[key] ?: 0L),
-                newTxCount = countByAccKey[key] ?: 0
-            )
-        }
+        val accountDiffs = if (syncLedgerData) {
+            remote.accounts.mapNotNull { peerAcc ->
+                val key = accountKey(peerAcc.name, peerAcc.isLiability)
+                if (!seenRemoteDiffKeys.add(key)) return@mapNotNull null
+                val localMatch = localAccountsByKey[key]
+                SyncAccountDiffItem(
+                    accountName = peerAcc.name,
+                    isNewAccount = localMatch == null,
+                    isLiability = peerAcc.isLiability,
+                    localBalance = localMatch?.balance,
+                    peerBalance = peerAcc.balance,
+                    incrementalDeltaCny = MoneyMath.fromCents(deltaCentsByAccKey[key] ?: 0L),
+                    newTxCount = countByAccKey[key] ?: 0
+                )
+            }
+        } else emptyList()
 
         // Optional scopes: Custom Categories & Tags
         val newCustomCategories = if (scope.includeCategoriesAndTags && remote.includeCategoriesAndTags) {
@@ -916,6 +1095,59 @@ object SyncDiffEngine {
             }
         } else emptyList()
 
+        // P2P AI API Profiles Sync Diff (always previewed when remote phone sends API profiles,
+        // even if receiving user forgot to toggle API sync beforehand — user confirms in Diff Preview!)
+        val apiDiffs = mutableListOf<SyncApiProfileDiffItem>()
+        var duplicateApiCount = 0
+        if (remote.includeApiProfiles && remote.apiProfiles.isNotEmpty()) {
+            val localProfiles = local.apiProfiles
+            val seenIncomingKeys = HashSet<String>()
+            remote.apiProfiles.forEach { incoming ->
+                val normUrl = incoming.normalizedBaseUrl
+                if (normUrl.isBlank()) return@forEach
+                val dedupIncomingKey = "$normUrl|${SyncFingerprint.normalizeKey(incoming.name)}|${incoming.rawApiKey.takeLast(6)}"
+                if (!seenIncomingKeys.add(dedupIncomingKey)) return@forEach
+
+                val localMatch = findMatchingLocalApiProfile(localProfiles, incoming)
+                if (localMatch == null) {
+                    apiDiffs += SyncApiProfileDiffItem(
+                        profile = incoming,
+                        action = SyncApiProfileAction.NEW,
+                        willUpdateKey = incoming.hasApiKey,
+                        addedModelCount = incoming.effectiveModels.size
+                    )
+                } else {
+                    val localModelsSet = localMatch.effectiveModels.toSet()
+                    val addedModels = incoming.effectiveModels.count { it !in localModelsSet }
+                    val addedVision = incoming.visionModels.count { it !in localMatch.visionModels }
+                    val keyChanged = incoming.hasApiKey && incoming.rawApiKey != localMatch.rawApiKey
+                    val settingsChanged = incoming.enableThinking != localMatch.enableThinking ||
+                        (incoming.modelName.isNotBlank() && incoming.modelName != localMatch.modelName)
+                    if (addedModels == 0 && addedVision == 0 && !keyChanged && !settingsChanged) {
+                        duplicateApiCount++
+                    } else {
+                        apiDiffs += SyncApiProfileDiffItem(
+                            profile = incoming,
+                            action = SyncApiProfileAction.UPDATE_EXISTING,
+                            existingLocalProfileId = localMatch.id,
+                            existingLocalName = localMatch.name,
+                            willUpdateKey = keyChanged,
+                            addedModelCount = addedModels
+                        )
+                    }
+                }
+            }
+        }
+
+        val peerExpectedNewApi = if (local.includeApiProfiles && local.apiProfiles.isNotEmpty()) {
+            local.apiProfiles.count { lp ->
+                lp.normalizedBaseUrl.isNotBlank() && findMatchingLocalApiProfile(remote.apiProfiles, lp) == null
+            }
+        } else 0
+
+        val incomingRouting = if (remote.includeApiProfiles) remote.apiRouting else null
+        val incomingPool = if (remote.includeApiProfiles) remote.cloudModelPool else null
+
         return SyncDiffReport(
             peerDeviceName = remote.deviceName,
             transportLabel = transportLabel,
@@ -925,12 +1157,42 @@ object SyncDiffEngine {
             newTransactions = acceptedNewTxs.sortedByDescending { it.timestamp },
             exactDuplicateTxCount = exactDupes,
             fuzzyDuplicateTxCount = fuzzyDupes,
-            peerExpectedNewTxCount = peerExpectedNewTx,
+            peerExpectedNewTxCount = if (syncLedgerData) peerExpectedNewTx else 0,
             newCustomCategories = newCustomCategories,
             newCustomTags = newCustomTags,
             newCustomRules = newCustomRules,
-            newLearnedRules = newLearnedRules
+            newLearnedRules = newLearnedRules,
+            apiProfileDiffs = apiDiffs,
+            duplicateApiProfileCount = duplicateApiCount,
+            peerExpectedNewApiProfileCount = peerExpectedNewApi,
+            incomingApiRouting = incomingRouting,
+            incomingCloudModelPool = incomingPool
         )
+    }
+
+    private fun findMatchingLocalApiProfile(
+        pool: List<SyncApiProfileDto>,
+        target: SyncApiProfileDto
+    ): SyncApiProfileDto? {
+        if (pool.isEmpty()) return null
+        // 1. Exact ID match
+        pool.firstOrNull { it.id == target.id }?.let { return it }
+        val normUrl = target.normalizedBaseUrl
+        val normName = SyncFingerprint.normalizeKey(target.name)
+        // 2. Same normalized BaseURL + exact same non-blank API key
+        if (target.hasApiKey) {
+            pool.firstOrNull {
+                it.normalizedBaseUrl == normUrl && it.rawApiKey == target.rawApiKey
+            }?.let { return it }
+        }
+        // 3. Same normalized BaseURL + same normalized name
+        pool.firstOrNull {
+            it.normalizedBaseUrl == normUrl && SyncFingerprint.normalizeKey(it.name) == normName
+        }?.let { return it }
+        // 4. Unique normalized BaseURL match when local has only 1 entry for that endpoint
+        val sameUrl = pool.filter { it.normalizedBaseUrl == normUrl }
+        if (sameUrl.size == 1) return sameUrl.first()
+        return null
     }
 
     fun accountKey(name: String, isLiability: Boolean): String =
@@ -944,8 +1206,10 @@ object SyncPayloadCodec {
             put("v", payload.protocolVersion)
             put("deviceName", payload.deviceName)
             put("exportedAt", payload.exportedAt)
+            put("includeLedger", payload.includeLedgerData)
             put("includeCatTags", payload.includeCategoriesAndTags)
             put("includeRules", payload.includeRulesAndMemory)
+            put("includeApi", payload.includeApiProfiles)
 
             put("ledgers", JSONArray().apply {
                 payload.ledgers.forEach { l ->
@@ -1004,6 +1268,46 @@ object SyncPayloadCodec {
             if (payload.includeRulesAndMemory) {
                 put("customRulesJson", LocalRuleEngine.serializeCustomRules(payload.customRules))
                 put("learnedRulesJson", UserLearningEngine.serializeRules(payload.learnedRules))
+            }
+            if (payload.includeApiProfiles) {
+                put("apiProfiles", JSONArray().apply {
+                    payload.apiProfiles.forEach { p ->
+                        put(JSONObject().apply {
+                            put("id", p.id)
+                            put("name", p.name)
+                            put("baseUrl", p.baseUrl)
+                            put("modelName", p.modelName)
+                            put("models", JSONArray(p.effectiveModels))
+                            put("visionModels", JSONArray(p.visionModels.toList()))
+                            put("providerType", p.providerType)
+                            put("sourceTag", p.sourceTag)
+                            put("rawApiKey", p.rawApiKey)
+                            put("enableThinking", p.enableThinking)
+                            put("supportsVision", p.supportsVision)
+                        })
+                    }
+                })
+                payload.apiRouting?.let { r ->
+                    put("apiRouting", JSONObject().apply {
+                        put("advisor", r.advisorProfileId)
+                        put("batch", r.batchParseProfileId)
+                        put("receipt", r.receiptOcrProfileId)
+                        put("notify", r.autoNotifyProfileId)
+                    })
+                }
+                payload.cloudModelPool?.let { pool ->
+                    put("cloudModelPool", JSONObject().apply {
+                        put("enabled", pool.enabled)
+                        put("strategy", pool.strategy.name)
+                        put("routeIds", JSONArray(pool.routeIds))
+                        put("usesPerRoute", JSONObject().apply {
+                            pool.usesPerRoute.forEach { (k, v) -> put(k, v) }
+                        })
+                        put("visionOverrides", JSONObject().apply {
+                            pool.visionOverrides.forEach { (k, v) -> put(k, v) }
+                        })
+                    })
+                }
             }
         }
         return root.toString()
@@ -1115,10 +1419,99 @@ object SyncPayloadCodec {
             UserLearningEngine.deserializeRules(root.optString("learnedRulesJson", ""))
         } else emptyList()
 
+        val includeLedger = root.optBoolean("includeLedger", true)
+        val includeApi = root.optBoolean("includeApi", false)
+        val apiProfiles = mutableListOf<SyncApiProfileDto>()
+        if (includeApi) {
+            root.optJSONArray("apiProfiles")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val url = o.optString("baseUrl", "").trim()
+                    if (url.isBlank()) continue
+                    val primaryModel = o.optString("modelName", "").trim()
+                    val modelsList = buildList {
+                        o.optJSONArray("models")?.let { ma ->
+                            for (j in 0 until ma.length()) {
+                                val m = ma.optString(j, "").trim()
+                                if (m.isNotBlank() && m !in this) add(m)
+                            }
+                        }
+                        if (primaryModel.isNotBlank() && primaryModel !in this) add(0, primaryModel)
+                    }
+                    val visionSet = mutableSetOf<String>()
+                    o.optJSONArray("visionModels")?.let { va ->
+                        for (j in 0 until va.length()) {
+                            val vm = va.optString(j, "").trim()
+                            if (vm.isNotBlank()) visionSet.add(vm)
+                        }
+                    }
+                    apiProfiles += SyncApiProfileDto(
+                        id = o.optString("id", "").ifBlank { "sync_api_$i" },
+                        name = o.optString("name", "同步 API").ifBlank { "同步 API" },
+                        baseUrl = url,
+                        modelName = primaryModel.ifBlank { modelsList.firstOrNull().orEmpty() },
+                        models = modelsList,
+                        visionModels = visionSet,
+                        providerType = o.optString("providerType", "custom"),
+                        sourceTag = o.optString("sourceTag", ApiProfile.SOURCE_LOCAL),
+                        rawApiKey = o.optString("rawApiKey", ""),
+                        enableThinking = o.optBoolean("enableThinking", false),
+                        supportsVision = o.optBoolean("supportsVision", false) || visionSet.isNotEmpty()
+                    )
+                }
+            }
+        }
+        val apiRouting = if (includeApi) {
+            root.optJSONObject("apiRouting")?.let { ro ->
+                ScenarioRouting(
+                    advisorProfileId = ro.optString("advisor", ApiProfile.BUILTIN_GEMINI_ID),
+                    batchParseProfileId = ro.optString("batch", ApiProfile.LOCAL_LLM_ID),
+                    receiptOcrProfileId = ro.optString("receipt", ApiProfile.MLKIT_OFFLINE_OCR_ID),
+                    autoNotifyProfileId = ro.optString("notify", ApiProfile.LOCAL_LLM_ID)
+                )
+            }
+        } else null
+        val cloudPool = if (includeApi) {
+            root.optJSONObject("cloudModelPool")?.let { po ->
+                val routes = buildList {
+                    po.optJSONArray("routeIds")?.let { ra ->
+                        for (i in 0 until ra.length()) {
+                            val r = ra.optString(i, "").trim()
+                            if (r.isNotBlank()) add(r)
+                        }
+                    }
+                }.distinct()
+                val uses = mutableMapOf<String, Int>()
+                po.optJSONObject("usesPerRoute")?.let { uo ->
+                    val keys = uo.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        uses[k] = uo.optInt(k, 1).coerceIn(1, 20)
+                    }
+                }
+                val vis = mutableMapOf<String, Boolean>()
+                po.optJSONObject("visionOverrides")?.let { vo ->
+                    val keys = vo.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        vis[k] = vo.optBoolean(k, false)
+                    }
+                }
+                CloudModelPoolConfig(
+                    enabled = po.optBoolean("enabled", false),
+                    strategy = CloudPoolStrategy.fromKey(po.optString("strategy")),
+                    routeIds = routes,
+                    usesPerRoute = uses,
+                    visionOverrides = vis
+                )
+            }
+        } else null
+
         return SyncSnapshotPayload(
             protocolVersion = root.optInt("v", 1),
             deviceName = root.optString("deviceName", "对端光羽设备"),
             exportedAt = root.optLong("exportedAt", System.currentTimeMillis()),
+            includeLedgerData = includeLedger,
             ledgers = ledgers,
             accounts = accounts,
             transactions = transactions,
@@ -1127,7 +1520,11 @@ object SyncPayloadCodec {
             customTags = customTags,
             includeRulesAndMemory = includeRules,
             customRules = customRules,
-            learnedRules = learnedRules
+            learnedRules = learnedRules,
+            includeApiProfiles = includeApi,
+            apiProfiles = apiProfiles,
+            apiRouting = apiRouting,
+            cloudModelPool = cloudPool
         )
     }
 }
@@ -1146,17 +1543,25 @@ data class SyncTransferProgress(
     val direction: SyncTransferDirection = SyncTransferDirection.CONNECTING,
     val bytesTransferred: Long = 0L,
     val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
     val channel: SyncTransportChannel = SyncTransportChannel.LAN_WIFI,
-    val peerName: String = ""
+    val peerName: String = "",
+    val isEndToEndEncrypted: Boolean = true
 ) {
     val fraction: Float
         get() = if (totalBytes > 0L) (bytesTransferred.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
 /**
- * Authenticated, length-prefixed 4KB-chunked framed channel shared across LAN TCP, Wi-Fi Direct,
- * and Bluetooth RFCOMM. 4KB chunking prevents Bluetooth L2CAP MTU buffer drops on Xiaomi/Samsung
- * AND streams real-time byte-level Sending / Receiving progress to the transfer animation UI.
+ * End-to-End Encrypted (AES-256-GCM + HMAC-SHA256), length-prefixed 4KB-chunked framed channel
+ * shared across LAN TCP, Wi-Fi Direct, and Bluetooth RFCOMM.
+ *
+ * Security Protocol v2:
+ *  - Both sides exchange random 128-bit session nonces inside HMAC-authenticated HELLO frames.
+ *  - A unique per-session 256-bit AES key is derived via SHA-256("LUMA_SYNC_AES_V2|pin|cNonce|hNonce").
+ *  - Every snapshot payload is encrypted on the wire with AES-256-GCM (fresh 96-bit IV + 128-bit tag
+ *    + AAD bound to the session nonces & frame type) on top of outer HMAC-SHA256 frame authentication.
+ *  - 4KB chunking prevents Bluetooth L2CAP MTU drops and drives real-time throughput animations.
  */
 class SyncFramedChannel(
     inputStream: InputStream,
@@ -1165,6 +1570,15 @@ class SyncFramedChannel(
 ) {
     private val din = DataInputStream(java.io.BufferedInputStream(inputStream, 32 * 1024))
     private val dout = DataOutputStream(java.io.BufferedOutputStream(outputStream, 32 * 1024))
+    private val secureRandom = SecureRandom()
+
+    @Volatile
+    private var sessionAesKey: SecretKeySpec? = null
+    @Volatile
+    private var sessionAadBytes: ByteArray? = null
+
+    val isSessionEncrypted: Boolean
+        get() = sessionAesKey != null
 
     data class Frame(val type: Byte, val payload: ByteArray)
 
@@ -1173,14 +1587,15 @@ class SyncFramedChannel(
         payload: ByteArray,
         onBytesSent: ((sent: Long, total: Long) -> Unit)? = null
     ) {
-        val mac = computeHmac(type, payload)
+        val wirePayload = if (type == FRAME_SNAPSHOT) encryptSnapshotIfNegotiated(payload) else payload
+        val mac = computeHmac(type, wirePayload)
         synchronized(dout) {
             dout.writeInt(MAGIC)
             dout.writeByte(type.toInt())
-            dout.writeInt(payload.size)
+            dout.writeInt(wirePayload.size)
             dout.write(mac)
             var offset = 0
-            val total = payload.size
+            val total = wirePayload.size
             if (total == 0) {
                 dout.flush()
                 onBytesSent?.invoke(0L, 0L)
@@ -1188,7 +1603,7 @@ class SyncFramedChannel(
             }
             while (offset < total) {
                 val chunk = minOf(IO_CHUNK_BYTES, total - offset)
-                dout.write(payload, offset, chunk)
+                dout.write(wirePayload, offset, chunk)
                 dout.flush()
                 offset += chunk
                 onBytesSent?.invoke(offset.toLong(), total.toLong())
@@ -1210,35 +1625,46 @@ class SyncFramedChannel(
         }
         val expectedMac = ByteArray(32)
         din.readFully(expectedMac)
-        val payload = ByteArray(len)
+        val wirePayload = ByteArray(len)
         var offset = 0
         while (offset < len) {
             val chunk = minOf(IO_CHUNK_BYTES, len - offset)
-            val n = din.read(payload, offset, chunk)
+            val n = din.read(wirePayload, offset, chunk)
             if (n < 0) throw IOException("连接提前断开（已接收 $offset / $len 字节）")
             offset += n
             onBytesReceived?.invoke(offset.toLong(), len.toLong())
         }
-        val actualMac = computeHmac(type, payload)
+        val actualMac = computeHmac(type, wirePayload)
         if (!MessageDigest.isEqual(expectedMac, actualMac)) {
             throw SecurityException("配对码校验未通过，请确认两台手机的 6 位配对码一致")
         }
-        return Frame(type, payload)
+        val finalPayload = if (type == FRAME_SNAPSHOT) decryptSnapshotIfNegotiated(wirePayload) else wirePayload
+        return Frame(type, finalPayload)
     }
 
     data class PeerHelloInfo(
         val deviceId: String,
-        val deviceName: String
+        val deviceName: String,
+        val sessionNonce: String = "",
+        val supportsGcm256: Boolean = false
     )
+
+    private var lastClientNonce: String = ""
 
     fun readClientHello(): PeerHelloInfo {
         val frame = readFrame()
         if (frame.type != FRAME_HELLO) throw IOException("握手帧异常")
-        return parseHelloPayload(frame.payload)
+        val info = parseHelloPayload(frame.payload)
+        lastClientNonce = info.sessionNonce
+        return info
     }
 
     fun sendHelloReply(localDeviceId: String, localDeviceName: String) {
-        writeFrame(FRAME_HELLO, encodeHelloPayload(localDeviceId, localDeviceName))
+        val hostNonce = generateSessionNonceHex()
+        if (lastClientNonce.isNotBlank()) {
+            negotiateSessionAesKey(clientNonce = lastClientNonce, hostNonce = hostNonce)
+        }
+        writeFrame(FRAME_HELLO, encodeHelloPayload(localDeviceId, localDeviceName, hostNonce))
     }
 
     fun sendRejected(reason: String) {
@@ -1246,14 +1672,19 @@ class SyncFramedChannel(
     }
 
     fun clientSendHelloAndAwaitReply(localDeviceId: String, localDeviceName: String): PeerHelloInfo {
-        writeFrame(FRAME_HELLO, encodeHelloPayload(localDeviceId, localDeviceName))
+        val clientNonce = generateSessionNonceHex()
+        writeFrame(FRAME_HELLO, encodeHelloPayload(localDeviceId, localDeviceName, clientNonce))
         val resp = readFrame()
         if (resp.type == FRAME_REJECTED) {
             val msg = String(resp.payload, Charsets.UTF_8).ifBlank { "对端拒绝了陌生设备连接" }
             throw SecurityException(msg)
         }
         if (resp.type != FRAME_HELLO) throw IOException("主机握手响应异常")
-        return parseHelloPayload(resp.payload)
+        val hostInfo = parseHelloPayload(resp.payload)
+        if (hostInfo.supportsGcm256 && hostInfo.sessionNonce.isNotBlank()) {
+            negotiateSessionAesKey(clientNonce = clientNonce, hostNonce = hostInfo.sessionNonce)
+        }
+        return hostInfo
     }
 
     fun hostExchangeSnapshotAfterHello(
@@ -1325,10 +1756,59 @@ class SyncFramedChannel(
         }
     }
 
-    private fun encodeHelloPayload(deviceId: String, deviceName: String): ByteArray =
+    private fun generateSessionNonceHex(): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        return SyncFingerprint.bytesToHex(bytes)
+    }
+
+    private fun negotiateSessionAesKey(clientNonce: String, hostNonce: String) {
+        val md = MessageDigest.getInstance("SHA-256")
+        val keyMaterial = md.digest("LUMA_SYNC_AES_V2|$sessionPin|$clientNonce|$hostNonce".toByteArray(Charsets.UTF_8))
+        sessionAesKey = SecretKeySpec(keyMaterial, "AES")
+        sessionAadBytes = "LUMA_GCM256|$clientNonce|$hostNonce".toByteArray(Charsets.UTF_8)
+    }
+
+    private fun encryptSnapshotIfNegotiated(plaintext: ByteArray): ByteArray {
+        val key = sessionAesKey ?: return plaintext
+        val iv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+        sessionAadBytes?.let { cipher.updateAAD(it) }
+        val cipherBytes = cipher.doFinal(plaintext)
+        val out = ByteArray(GCM_MAGIC.size + iv.size + cipherBytes.size)
+        System.arraycopy(GCM_MAGIC, 0, out, 0, GCM_MAGIC.size)
+        System.arraycopy(iv, 0, out, GCM_MAGIC.size, iv.size)
+        System.arraycopy(cipherBytes, 0, out, GCM_MAGIC.size + iv.size, cipherBytes.size)
+        return out
+    }
+
+    private fun decryptSnapshotIfNegotiated(wire: ByteArray): ByteArray {
+        val key = sessionAesKey ?: return wire
+        if (wire.size < GCM_MAGIC.size + GCM_IV_BYTES + 16 ||
+            wire[0] != GCM_MAGIC[0] || wire[1] != GCM_MAGIC[1] ||
+            wire[2] != GCM_MAGIC[2] || wire[3] != GCM_MAGIC[3]
+        ) {
+            throw SecurityException("端到端加密数据帧校验失败（拒绝明文降级）")
+        }
+        val iv = wire.copyOfRange(GCM_MAGIC.size, GCM_MAGIC.size + GCM_IV_BYTES)
+        val cipherBytes = wire.copyOfRange(GCM_MAGIC.size + GCM_IV_BYTES, wire.size)
+        return try {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            sessionAadBytes?.let { cipher.updateAAD(it) }
+            cipher.doFinal(cipherBytes)
+        } catch (e: Exception) {
+            throw SecurityException("AES-256-GCM 密文解密或完整性校验失败", e)
+        }
+    }
+
+    private fun encodeHelloPayload(deviceId: String, deviceName: String, nonce: String): ByteArray =
         JSONObject().apply {
             put("did", deviceId)
             put("name", deviceName)
+            put("nonce", nonce)
+            put("enc", "gcm256")
         }.toString().toByteArray(Charsets.UTF_8)
 
     private fun parseHelloPayload(bytes: ByteArray): PeerHelloInfo {
@@ -1337,7 +1817,9 @@ class SyncFramedChannel(
             val obj = JSONObject(text)
             PeerHelloInfo(
                 deviceId = obj.optString("did", "").trim(),
-                deviceName = obj.optString("name", "对端光羽手机").ifBlank { "对端光羽手机" }
+                deviceName = obj.optString("name", "对端光羽手机").ifBlank { "对端光羽手机" },
+                sessionNonce = obj.optString("nonce", "").trim(),
+                supportsGcm256 = obj.optString("enc", "").equals("gcm256", ignoreCase = true)
             )
         }.getOrElse {
             PeerHelloInfo(deviceId = "", deviceName = text.removePrefix("LUMA_HELLO_V2:").ifBlank { "对端光羽手机" })
@@ -1355,6 +1837,9 @@ class SyncFramedChannel(
 
     companion object {
         private const val MAGIC = 0x4C554D31 // "LUM1"
+        private val GCM_MAGIC = byteArrayOf(0x4C, 0x47, 0x43, 0x32) // "LGC2"
+        private const val GCM_IV_BYTES = 12
+        private const val GCM_TAG_BITS = 128
         private const val IO_CHUNK_BYTES = 4096 // Bluetooth RFCOMM L2CAP-safe chunk size
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
         const val FRAME_HELLO: Byte = 0

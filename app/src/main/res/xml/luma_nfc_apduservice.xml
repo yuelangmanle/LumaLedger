@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/nfc_hce_sync_description"
-    android:requireDeviceUnlock="true">
+    android:requireDeviceUnlock="false">
     <!-- Strictly exclusive private LumaSync AID: never conflicts with transit cards, door locks, or system wallets -->
     <aid-group
         android:category="other"

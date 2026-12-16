@@ -12,28 +12,29 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +42,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,14 +50,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.sync.DiscoveredSyncPeer
 import com.example.sync.DualPhoneSyncCoordinator
@@ -63,35 +63,34 @@ import com.example.sync.DualPhoneSyncPhase
 import com.example.sync.DualPhoneSyncUiState
 import com.example.sync.LumaNfcController
 import com.example.sync.SyncPairingTicket
+import com.example.sync.SyncScopeOptions
 import com.example.sync.SyncTransferDirection
 import com.example.sync.SyncTransferProgress
 import com.example.sync.SyncTransportChannel
 import com.example.sync.SyncTriggerMethod
-import com.example.sync.TrustedSyncDevice
 import com.example.ui.components.LumaAmbientBackdrop
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaPrimaryButton
+import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
-import com.example.ui.components.lumaLiquidGlass
-import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 /**
- * Dual-Phone Near-Field Bidirectional Sync & Smart Deduplication Hub (v4.2.1):
- * Cleanly separates:
- *  - Pairing Trigger Layer (default In-App NFC Tap | QR Code Scan | Pairing Code & Discovery)
- *  - Underlying Transport Layer (LAN Wi-Fi | Wi-Fi Direct | Bluetooth + Automatic Failover)
- *  - Zero-Leak Stranger Protection + Persistent Trusted Devices with Cross-Transport Identity Merging
+ * Dual-Phone Near-Field Sync & P2P Encrypted AI API Sync Screen (v5.0.0):
+ *  - 100% focused on phone-to-phone local encrypted sync (bills, accounts, ledgers, categories, rules, AND AI API configs!)
+ *  - One-tap Sync Content Presets:「账单+账户」|「账单+API」|「仅同步 API」
+ *  - Clean 3-trigger UX:「碰一碰」|「扫二维码」|「口令 / 附近」
+ *  - Direct 6-digit PIN auto-connect (no IP typing, no mandatory list tap)
+ *  - Exclusive Luma-only nearby radar (LAN + BLE UUID + Wi-Fi Direct DNS-SD), strictly deduplicated by deviceId
+ *  - Dual-Engine 碰一碰 (Android 15/HyperOS HCE + BLE Ultra-Close Magnetic Proximity)
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DualPhoneSyncScreen(
-    activity: Activity,
+    activity: Activity?,
     syncState: DualPhoneSyncUiState,
     coordinator: DualPhoneSyncCoordinator,
     onShowToast: (String, Boolean) -> Unit,
@@ -99,392 +98,415 @@ fun DualPhoneSyncScreen(
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
-    val nfcStatus = remember(syncState.phase, syncState.triggerMethod) {
-        LumaNfcController.checkStatus(context)
+
+    var directPinOrLinkInput by remember { mutableStateOf("") }
+    var proximityPinInput by remember { mutableStateOf("") }
+    var selectedPeerForPin by remember { mutableStateOf<DiscoveredSyncPeer?>(null) }
+    var selectedPeerPinInput by remember { mutableStateOf("") }
+    var manualIpInput by remember { mutableStateOf("") }
+    var manualPinInput by remember { mutableStateOf("") }
+    var showAdvancedManual by remember { mutableStateOf(false) }
+    var showTransportSettings by remember { mutableStateOf(false) }
+    var showOpticalScanner by remember { mutableStateOf(false) }
+
+    var nfcStatus by remember { mutableStateOf(LumaNfcController.checkStatus(context)) }
+
+    val nearbyPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        coordinator.refreshLocalNetwork()
+        coordinator.ensureUnifiedNearbyRadarRunning(forceRestart = true)
     }
 
-    var opticalScannerOpen by remember { mutableStateOf(false) }
-    var manualIp by remember { mutableStateOf("") }
-    var manualPin by remember { mutableStateOf("") }
-    var pendingPeerForPin by remember { mutableStateOf<DiscoveredSyncPeer?>(null) }
-    var peerPinInput by remember { mutableStateOf("") }
-    var pendingChannelActionAfterPerm by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+    val cameraPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) opticalScannerOpen = true
-        else onShowToast("未授予相机权限，可使用粘贴口令或相册识图", true)
+        if (granted) showOpticalScanner = true
+        else onShowToast("请授予相机权限以扫描同步二维码", true)
     }
 
-    val p2pPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        coordinator.refreshLocalNetwork()
-        if (result.values.any { it }) {
-            pendingChannelActionAfterPerm?.invoke()
-            pendingChannelActionAfterPerm = null
-        } else {
-            onShowToast("未授予附近 Wi-Fi 设备权限，将继续优先使用局域网或蓝牙通道", true)
-            pendingChannelActionAfterPerm = null
-        }
-    }
-
-    val btPermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        coordinator.refreshLocalNetwork()
-        if (result.values.all { it }) {
-            pendingChannelActionAfterPerm?.invoke()
-            pendingChannelActionAfterPerm = null
-        } else {
-            onShowToast("未授予蓝牙连接/扫描权限，无法使用蓝牙离线通道", true)
-            pendingChannelActionAfterPerm = null
-        }
-    }
-
-    val btDiscoverableLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { res ->
-        if (res.resultCode > 0) {
-            onShowToast("已开启蓝牙可被发现（${res.resultCode}秒），另一台未配对手机现在可直接搜索到本机", false)
-        } else {
-            onShowToast("未开启蓝牙可见，若两台手机尚未配对建议先开启或在系统蓝牙中配对", true)
-        }
-    }
-
-    fun requestChannelPermissionIfNeeded(channel: SyncTransportChannel, onGranted: () -> Unit) {
-        when (channel) {
-            SyncTransportChannel.LAN_WIFI -> onGranted()
-            SyncTransportChannel.WIFI_DIRECT -> {
-                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES)
-                } else {
-                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-                }
-                val ok = perms.all {
-                    ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-                }
-                if (ok) onGranted()
-                else {
-                    pendingChannelActionAfterPerm = onGranted
-                    p2pPermissionLauncher.launch(perms)
-                }
+    fun requestMissingNearbyPermissions() {
+        val perms = buildList {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                add(Manifest.permission.BLUETOOTH_SCAN)
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+                add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            } else {
+                add(Manifest.permission.ACCESS_FINE_LOCATION)
             }
-            SyncTransportChannel.BLUETOOTH -> {
-                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN)
-                } else {
-                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
-                }
-                val ok = perms.all {
-                    ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-                }
-                if (ok) onGranted()
-                else {
-                    pendingChannelActionAfterPerm = onGranted
-                    btPermissionLauncher.launch(perms)
-                }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            } else {
+                add(Manifest.permission.ACCESS_FINE_LOCATION)
             }
+        }.distinct().filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (perms.isNotEmpty()) {
+            nearbyPermLauncher.launch(perms.toTypedArray())
         }
     }
 
-    fun launchOpticalScanner() {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        if (granted) opticalScannerOpen = true
-        else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-    }
-
-    fun copyTicketToClipboard(ticket: SyncPairingTicket) {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("LumaSyncTicket", ticket.toUriString()))
-        onShowToast("已复制加密配对口令，可在另一台手机粘贴一键直连", false)
-    }
-
-    fun pasteAndConnectClipboard() {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-        val ticket = SyncPairingTicket.parseFromUriOrText(text)
-        if (ticket == null) {
-            onShowToast("剪贴板未检测到有效光羽配对口令（需包含 luma://sync 或 LUMA ... #6位码）", true)
-        } else {
-            coordinator.connectWithTicket(ticket, sourceLabel = "口令粘贴")
+    // Auto-request nearby permissions & start exclusive Luma radar once on entry
+    LaunchedEffect(Unit) {
+        nfcStatus = LumaNfcController.checkStatus(context)
+        coordinator.refreshLocalNetwork()
+        requestMissingNearbyPermissions()
+        if (syncState.phase == DualPhoneSyncPhase.IDLE) {
+            coordinator.ensureUnifiedNearbyRadarRunning()
         }
     }
 
-    // Strictly In-App NFC Lifecycle Binding:
-    //  - HOSTING -> Foreground Private-AID HCE only (zero collision with transit/door cards)
-    //  - IDLE / DISCOVERING -> Silent ReaderMode (FLAG_READER_NO_PLATFORM_SOUNDS)
-    //  - onDispose -> Fully releases BOTH HCE & ReaderMode immediately!
-    DisposableEffect(syncState.phase, syncState.activeTicket?.toUriString(), nfcStatus.isNfcEnabled) {
-        val ticketUri = syncState.activeTicket?.toUriString().orEmpty()
-        if (nfcStatus.isNfcEnabled) {
-            if (syncState.phase == DualPhoneSyncPhase.HOSTING && ticketUri.isNotBlank()) {
-                LumaNfcController.disableReaderMode(activity)
-                LumaNfcController.enableHostTapBroadcast(activity, ticketUri)
-            } else if (syncState.phase == DualPhoneSyncPhase.IDLE ||
-                syncState.phase == DualPhoneSyncPhase.DISCOVERING
-            ) {
+    // Lock-free in-place HCE ticket URI update (NEVER tears down HCE when Wi-Fi Direct SSID arrives!)
+    val activeTicketUri = syncState.activeTicket?.toUriString().orEmpty()
+    LaunchedEffect(activeTicketUri) {
+        if (syncState.phase == DualPhoneSyncPhase.HOSTING && activeTicketUri.isNotBlank()) {
+            LumaNfcController.updateHostTicketUri(activeTicketUri)
+        }
+    }
+
+    // Bind NFC HCE vs ReaderMode strictly on role change (isHosting), NOT on ticket URI updates!
+    val isHosting = syncState.phase == DualPhoneSyncPhase.HOSTING
+    DisposableEffect(activity, isHosting, nfcStatus.isNfcEnabled) {
+        if (activity != null && nfcStatus.isNfcEnabled) {
+            if (isHosting) {
+                LumaNfcController.enableHostTapBroadcast(activity, activeTicketUri)
+            } else {
                 LumaNfcController.disableHostTapBroadcast(activity)
                 LumaNfcController.enableReaderMode(
                     activity = activity,
                     onTicketReceived = { ticket ->
-                        coordinator.connectWithTicket(ticket, sourceLabel = "NFC 碰一碰")
+                        coordinator.connectWithTicket(ticket, sourceLabel = "NFC 碰一碰秒连")
                     },
-                    onProximityNotice = { notice ->
-                        coordinator.reportNfcProximityHint(notice)
-                        onShowToast(notice, true)
+                    onProximityNotice = { hint ->
+                        coordinator.reportNfcProximityHint(hint)
                     }
                 )
             }
         }
         onDispose {
-            LumaNfcController.disableHostTapBroadcast(activity)
-            LumaNfcController.disableReaderMode(activity)
+            if (activity != null) {
+                LumaNfcController.disableReaderMode(activity)
+                LumaNfcController.disableHostTapBroadcast(activity)
+            }
         }
     }
 
-    BackHandler {
-        if (opticalScannerOpen) {
-            opticalScannerOpen = false
-        } else {
-            coordinator.stopActiveTransports()
-            onDismiss()
+    DisposableEffect(Unit) {
+        onDispose {
+            if (syncState.phase == DualPhoneSyncPhase.HOSTING ||
+                syncState.phase == DualPhoneSyncPhase.DISCOVERING ||
+                syncState.phase == DualPhoneSyncPhase.IDLE
+            ) {
+                coordinator.stopActiveTransports()
+            }
         }
     }
 
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val inBlockingPhase = syncState.phase == DualPhoneSyncPhase.STRANGER_APPROVAL ||
-        syncState.phase == DualPhoneSyncPhase.CONNECTING ||
-        syncState.phase == DualPhoneSyncPhase.EXCHANGING ||
-        syncState.phase == DualPhoneSyncPhase.DIFF_PREVIEW ||
-        syncState.phase == DualPhoneSyncPhase.COMMITTING ||
-        syncState.phase == DualPhoneSyncPhase.COMPLETED
+    val handleDismiss: () -> Unit = {
+        coordinator.stopActiveTransports()
+        onDismiss()
+    }
 
-    LumaAmbientBackdrop {
+    BackHandler(onBack = handleDismiss)
+
+    LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
         ) {
-            LumaModalHeader(
-                eyebrow = "DUAL-PHONE SYNC",
-                title = "双机同步与去重互传",
-                subtitle = if (syncState.localShortFingerprint.isNotBlank()) {
-                    "本机指纹 #${syncState.localShortFingerprint} · 仅应用内触发防误触"
-                } else {
-                    "应用内 NFC 碰一碰 · 信任设备保护 · 自动兜底"
-                },
-                onDismiss = {
-                    coordinator.stopActiveTransports()
-                    onDismiss()
-                }
-            )
+            // Fixed clean header
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 6.dp)
+            ) {
+                LumaModalHeader(
+                    eyebrow = "DUAL-PHONE ENCRYPTED SYNC",
+                    title = "双机同步与去重互传",
+                    subtitle = "本机指纹 #${syncState.localShortFingerprint.ifBlank { "LUMA" }} · 账单与 AI API 端到端加密直传",
+                    onDismiss = handleDismiss
+                )
+            }
 
             LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 6.dp,
-                    bottom = navBottom + 28.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                modifier = Modifier.weight(1f),
+                contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 52.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. High-priority active flow cards
+                // 1. Live Active Exchange / Connecting Stage (Hyper-Kinetic Liquid Glass Animation)
+                if (syncState.phase == DualPhoneSyncPhase.CONNECTING ||
+                    syncState.phase == DualPhoneSyncPhase.EXCHANGING
+                ) {
+                    item {
+                        val progress = syncState.transferProgress ?: SyncTransferProgress(
+                            direction = SyncTransferDirection.CONNECTING,
+                            channel = syncState.preferredTransport,
+                            peerName = "对端光羽手机"
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SyncTransferBeamStage(
+                                progress = progress,
+                                localDeviceName = syncState.localDeviceName
+                            )
+                            LumaGlassCard {
+                                Text(
+                                    text = syncState.statusMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = luma.textSecondary
+                                )
+                                syncState.activeFailoverNote?.let { note ->
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        text = "自动兜底：$note",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = luma.champagne,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Spacer(Modifier.height(12.dp))
+                                LumaFrostedButton(
+                                    text = "取消当前同步",
+                                    icon = LumaIcons.Close,
+                                    onClick = { coordinator.resetToIdle() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("sync_cancel_transfer_btn")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2. Stranger Approval Security Shield
                 if (syncState.phase == DualPhoneSyncPhase.STRANGER_APPROVAL && syncState.pendingStranger != null) {
-                    item(key = "stranger_approval") {
-                        StrangerApprovalGuardCard(
-                            pending = syncState.pendingStranger,
+                    item {
+                        DualPhoneStrangerApprovalCard(
+                            stranger = syncState.pendingStranger,
                             onApprove = coordinator::approveStrangerConnection,
                             onReject = coordinator::rejectStrangerConnection
                         )
                     }
                 }
 
-                if (syncState.phase == DualPhoneSyncPhase.CONNECTING ||
-                    syncState.phase == DualPhoneSyncPhase.EXCHANGING ||
-                    syncState.phase == DualPhoneSyncPhase.COMMITTING
+                // 3. Diff Preview Before Commit (Bills + Accounts + Optional P2P AI API Profiles)
+                if ((syncState.phase == DualPhoneSyncPhase.DIFF_PREVIEW ||
+                        syncState.phase == DualPhoneSyncPhase.COMMITTING) &&
+                    syncState.diffReport != null
                 ) {
-                    item(key = "live_progress") {
-                        LiveSyncProgressCard(
-                            syncState = syncState,
-                            onCancel = coordinator::resetToIdle
-                        )
-                    }
-                }
-
-                if (syncState.phase == DualPhoneSyncPhase.DIFF_PREVIEW && syncState.diffReport != null) {
-                    item(key = "diff_preview") {
-                        SyncDiffPreviewCard(
+                    item {
+                        DualPhoneDiffPreviewCard(
                             diff = syncState.diffReport,
                             balancePolicy = syncState.balancePolicy,
-                            onSelectPolicy = coordinator::updateBalancePolicy,
+                            importApiProfiles = syncState.importIncomingApiProfiles,
+                            importApiRouting = syncState.importIncomingApiRouting,
+                            isCommitting = syncState.phase == DualPhoneSyncPhase.COMMITTING,
+                            onBalancePolicyChange = coordinator::updateBalancePolicy,
+                            onImportApiProfilesChange = coordinator::setImportIncomingApiProfiles,
+                            onImportApiRoutingChange = coordinator::setImportIncomingApiRouting,
                             onConfirmMerge = coordinator::confirmAndApplyMerge,
                             onCancel = coordinator::resetToIdle
                         )
                     }
                 }
 
+                // 4. Completion Summary
                 if (syncState.phase == DualPhoneSyncPhase.COMPLETED && syncState.commitSummary != null) {
-                    item(key = "completed_summary") {
-                        SyncCompletedSummaryCard(
+                    item {
+                        DualPhoneCompletedCard(
                             summary = syncState.commitSummary,
-                            onSyncAgain = coordinator::resetToIdle,
-                            onDone = {
-                                coordinator.resetToIdle()
-                                onDismiss()
-                            }
+                            onDone = coordinator::resetToIdle
                         )
                     }
                 }
 
-                if (syncState.phase == DualPhoneSyncPhase.ERROR && !syncState.errorMessage.isNullOrBlank()) {
-                    item(key = "error_card") {
-                        LumaGlassCard(contentPadding = 16.dp) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = LumaIcons.ErrorOutline,
-                                        contentDescription = "错误",
-                                        tint = luma.expenseCoral,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Text(
-                                        text = "同步未完成",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = luma.expenseCoral,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                // 5. Idle / Hosting / Error Main Interactive Hub
+                val showMainHub = syncState.phase == DualPhoneSyncPhase.IDLE ||
+                    syncState.phase == DualPhoneSyncPhase.HOSTING ||
+                    syncState.phase == DualPhoneSyncPhase.DISCOVERING ||
+                    syncState.phase == DualPhoneSyncPhase.ERROR
+
+                if (showMainHub) {
+                    // Step 1: Compact "What to Sync" Quick Selector (Bills vs Bills+API vs API-Only)
+                    item {
+                        SyncContentPresetBar(
+                            scope = syncState.scopeOptions,
+                            localCustomApiCount = syncState.localCustomApiCount,
+                            onUpdateScope = coordinator::updateScopeOptions
+                        )
+                    }
+
+                    // Step 2: Clean 3-tab Trigger Selector: 碰一碰 | 扫二维码 | 口令 / 附近
+                    item {
+                        LumaSegmentedControl(
+                            items = listOf("碰一碰", "扫二维码", "口令 / 附近"),
+                            selectedIndex = SyncTriggerMethod.entries.indexOf(syncState.triggerMethod).coerceAtLeast(0),
+                            onSelect = { idx ->
+                                coordinator.selectTriggerMethod(SyncTriggerMethod.entries[idx])
+                                if (idx == 2 && syncState.phase == DualPhoneSyncPhase.IDLE) {
+                                    coordinator.ensureUnifiedNearbyRadarRunning()
                                 }
-                                Text(
-                                    text = syncState.errorMessage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = luma.textPrimary
-                                )
-                                LumaFrostedButton(
-                                    text = "返回重试",
-                                    onClick = coordinator::resetToIdle,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("sync_error_retry_btn")
-                                )
+                            }
+                        )
+                    }
+
+                    // Single, never-duplicated Error Banner (only when errorMessage != null)
+                    syncState.errorMessage?.let { err ->
+                        item {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(luma.expenseCoral.copy(alpha = 0.12f))
+                                    .border(0.7.dp, luma.expenseCoral.copy(alpha = 0.36f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp)
+                            ) {
+                                Text(err, style = MaterialTheme.typography.labelMedium, color = luma.expenseCoral)
                             }
                         }
                     }
-                }
 
-                // 2. Main Interactive Hub (Trigger Tabs + Hero + Transport Channel + Trusted Devices + Scope)
-                if (!inBlockingPhase) {
-                    item(key = "trigger_tabs") {
-                        TriggerMethodTabBar(
-                            selected = syncState.triggerMethod,
-                            onSelect = coordinator::selectTriggerMethod
-                        )
-                    }
-
-                    item(key = "trigger_hero") {
+                    // Step 3: Trigger Content Card
+                    item {
                         when (syncState.triggerMethod) {
-                            SyncTriggerMethod.NFC_TAP -> NfcTriggerHeroCard(
-                                syncState = syncState,
-                                nfcStatus = nfcStatus,
-                                onStartHosting = coordinator::startUnifiedHosting,
-                                onStopHosting = coordinator::resetToIdle,
-                                onCopyTicket = { syncState.activeTicket?.let(::copyTicketToClipboard) },
-                                onOpenSystemNfcSettings = {
-                                    runCatching { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
-                                }
-                            )
-                            SyncTriggerMethod.QR_CODE -> QrTriggerHeroCard(
-                                syncState = syncState,
-                                onStartHosting = coordinator::startUnifiedHosting,
-                                onStopHosting = coordinator::resetToIdle,
-                                onScanQr = ::launchOpticalScanner,
-                                onCopyTicket = { syncState.activeTicket?.let(::copyTicketToClipboard) }
-                            )
-                            SyncTriggerMethod.CODE_OR_IP -> CodeAndDiscoveryHeroCard(
-                                syncState = syncState,
-                                manualIp = manualIp,
-                                onManualIpChange = { manualIp = it },
-                                manualPin = manualPin,
-                                onManualPinChange = { manualPin = it },
-                                onStartHosting = coordinator::startUnifiedHosting,
-                                onStopHosting = coordinator::resetToIdle,
-                                onCopyTicket = { syncState.activeTicket?.let(::copyTicketToClipboard) },
-                                onPasteClipboard = ::pasteAndConnectClipboard,
-                                onStartDiscovery = {
-                                    requestChannelPermissionIfNeeded(syncState.preferredTransport) {
-                                        coordinator.startNearbyDiscovery(syncState.preferredTransport)
+                            SyncTriggerMethod.NFC_TAP -> {
+                                NfcTapTriggerSection(
+                                    syncState = syncState,
+                                    nfcStatus = nfcStatus,
+                                    proximityPinInput = proximityPinInput,
+                                    onProximityPinChange = { proximityPinInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                                    onConnectProximityPeer = { peer ->
+                                        coordinator.connectDiscoveredPeerWithPin(peer, proximityPinInput, "磁吸贴近直连")
+                                    },
+                                    onDismissProximity = coordinator::dismissProximityBanner,
+                                    onStartHosting = {
+                                        requestMissingNearbyPermissions()
+                                        coordinator.startUnifiedHosting()
+                                    },
+                                    onStopHosting = coordinator::resetToIdle,
+                                    onOpenNfcSettings = {
+                                        runCatching { context.startActivity(Intent(Settings.ACTION_NFC_SETTINGS)) }
                                     }
-                                },
-                                onPeerSelected = { peer ->
-                                    pendingPeerForPin = peer
-                                    peerPinInput = ""
-                                },
-                                onManualConnect = {
-                                    val cleanIp = manualIp.trim()
-                                    val cleanPin = manualPin.filter { it.isDigit() }
-                                    if (cleanIp.isBlank() || cleanPin.length != 6) {
-                                        onShowToast("请填写对方局域网 IP 和 6 位安全配对码", true)
-                                    } else {
-                                        coordinator.connectWithTicket(
-                                            SyncPairingTicket(
-                                                deviceName = "手动输入主机",
-                                                hostIp = cleanIp,
-                                                pin = cleanPin,
-                                                preferredTransport = SyncTransportChannel.LAN_WIFI,
-                                                allowFallback = false
-                                            ),
-                                            sourceLabel = "手动 IP 直连"
-                                        )
+                                )
+                            }
+
+                            SyncTriggerMethod.QR_CODE -> {
+                                QrCodeTriggerSection(
+                                    syncState = syncState,
+                                    onStartHosting = {
+                                        requestMissingNearbyPermissions()
+                                        coordinator.startUnifiedHosting()
+                                    },
+                                    onStopHosting = coordinator::resetToIdle,
+                                    onOpenScanner = {
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                                            showOpticalScanner = true
+                                        } else {
+                                            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+                                        }
+                                    },
+                                    onCopyTicket = { uri ->
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("LumaSyncTicket", uri))
+                                        onShowToast("已复制全通道加密口令", false)
                                     }
-                                }
-                            )
+                                )
+                            }
+
+                            SyncTriggerMethod.CODE_OR_IP -> {
+                                CodeAndRadarTriggerSection(
+                                    syncState = syncState,
+                                    directInput = directPinOrLinkInput,
+                                    onDirectInputChange = { directPinOrLinkInput = it },
+                                    onConnectDirect = { coordinator.connectByDirectInput(directPinOrLinkInput) },
+                                    onPasteClipboard = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                        if (text.isNotBlank()) {
+                                            directPinOrLinkInput = text
+                                            coordinator.connectByDirectInput(text)
+                                        } else {
+                                            onShowToast("剪贴板为空", true)
+                                        }
+                                    },
+                                    onStartHosting = {
+                                        requestMissingNearbyPermissions()
+                                        coordinator.startUnifiedHosting()
+                                    },
+                                    onStopHosting = coordinator::resetToIdle,
+                                    onRefreshRadar = {
+                                        requestMissingNearbyPermissions()
+                                        coordinator.ensureUnifiedNearbyRadarRunning(forceRestart = true)
+                                    },
+                                    selectedPeer = selectedPeerForPin,
+                                    selectedPeerPin = selectedPeerPinInput,
+                                    onSelectPeer = { peer ->
+                                        selectedPeerForPin = if (selectedPeerForPin?.id == peer.id) null else peer
+                                        selectedPeerPinInput = directPinOrLinkInput.filter { it.isDigit() }.take(6)
+                                    },
+                                    onSelectedPeerPinChange = { selectedPeerPinInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                                    onConnectSelectedPeer = { peer ->
+                                        coordinator.connectDiscoveredPeerWithPin(peer, selectedPeerPinInput, "附近光羽直连")
+                                        selectedPeerForPin = null
+                                        selectedPeerPinInput = ""
+                                    },
+                                    showAdvancedManual = showAdvancedManual,
+                                    onToggleAdvancedManual = { showAdvancedManual = !showAdvancedManual },
+                                    manualIp = manualIpInput,
+                                    onManualIpChange = { manualIpInput = it },
+                                    manualPin = manualPinInput,
+                                    onManualPinChange = { manualPinInput = it.filter { ch -> ch.isDigit() }.take(6) },
+                                    onConnectManualIp = {
+                                        val ip = manualIpInput.trim()
+                                        val pin = manualPinInput.filter { it.isDigit() }
+                                        if (ip.isBlank() || pin.length != 6) {
+                                            onShowToast("请输入有效的局域网 IP 和 6 位安全码", true)
+                                        } else {
+                                            coordinator.connectWithTicket(
+                                                SyncPairingTicket(
+                                                    deviceName = "局域网主机 $ip",
+                                                    hostIp = ip,
+                                                    pin = pin,
+                                                    preferredTransport = SyncTransportChannel.LAN_WIFI,
+                                                    allowFallback = false
+                                                ),
+                                                sourceLabel = "手动 IP 直连",
+                                                bypassStrangerGate = !syncState.strictTrustedOnlyMode
+                                            )
+                                        }
+                                    },
+                                    onCopyHostPinOrUri = { uri ->
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("LumaSyncTicket", uri))
+                                        onShowToast("已复制加密同步口令", false)
+                                    }
+                                )
+                            }
                         }
                     }
 
-                    item(key = "transport_selector") {
-                        UnderlyingTransportCard(
+                    // Step 4: Compact Collapsible Transport & Fine-Grained Scope Settings Card
+                    item {
+                        TransportAndScopeSettingsCard(
                             syncState = syncState,
-                            onSelectChannel = { ch ->
-                                requestChannelPermissionIfNeeded(ch) {
-                                    coordinator.selectPreferredTransport(ch)
-                                }
-                            },
+                            expanded = showTransportSettings,
+                            onToggleExpand = { showTransportSettings = !showTransportSettings },
+                            onSelectChannel = coordinator::selectPreferredTransport,
                             onToggleAutoFallback = coordinator::setAutoFallbackEnabled,
-                            onRequestBluetoothDiscoverable = {
-                                requestChannelPermissionIfNeeded(SyncTransportChannel.BLUETOOTH) {
-                                    runCatching {
-                                        btDiscoverableLauncher.launch(coordinator.createBluetoothDiscoverableIntent())
-                                    }.onFailure {
-                                        onShowToast("无法唤起系统蓝牙可见弹窗：${it.message}", true)
-                                    }
-                                }
-                            }
+                            onUpdateScope = coordinator::updateScopeOptions
                         )
                     }
 
-                    item(key = "trusted_devices") {
-                        TrustedDevicesCard(
+                    // Step 5: Trusted Devices (Unified Multi-Channel)
+                    item {
+                        DualPhoneTrustedDevicesCard(
                             trustedDevices = syncState.trustedDevices,
-                            strictTrustedOnlyMode = syncState.strictTrustedOnlyMode,
-                            onToggleStrictMode = coordinator::setStrictTrustedOnlyMode,
-                            onRemoveDevice = coordinator::removeTrustedDevice
-                        )
-                    }
-
-                    item(key = "sync_scope") {
-                        SyncScopeSettingsCard(
-                            scopeOptions = syncState.scopeOptions,
-                            enabled = syncState.phase == DualPhoneSyncPhase.IDLE ||
-                                syncState.phase == DualPhoneSyncPhase.HOSTING,
-                            onChange = coordinator::updateScopeOptions
+                            strictTrustedOnly = syncState.strictTrustedOnlyMode,
+                            onToggleStrictTrustedOnly = coordinator::setStrictTrustedOnlyMode,
+                            onRemoveTrusted = coordinator::removeTrustedDevice
                         )
                     }
                 }
@@ -492,827 +514,565 @@ fun DualPhoneSyncScreen(
         }
     }
 
-    if (opticalScannerOpen) {
+    if (showOpticalScanner) {
         DualPhoneOpticalScannerDialog(
             onTicketDetected = { ticket ->
-                opticalScannerOpen = false
-                coordinator.connectWithTicket(ticket, sourceLabel = "相机扫码直连")
+                showOpticalScanner = false
+                coordinator.connectWithTicket(ticket, sourceLabel = "二维码直连")
+            },
+            onSixDigitPinDetected = { pin ->
+                showOpticalScanner = false
+                directPinOrLinkInput = pin
+                coordinator.connectByDirectSixDigitPin(pin)
             },
             onRequestManualInput = {
-                opticalScannerOpen = false
+                showOpticalScanner = false
                 coordinator.selectTriggerMethod(SyncTriggerMethod.CODE_OR_IP)
             },
-            onDismiss = { opticalScannerOpen = false }
-        )
-    }
-
-    pendingPeerForPin?.let { peer ->
-        PeerPinConnectDialog(
-            peer = peer,
-            pin = peerPinInput,
-            onPinChange = { peerPinInput = it },
-            onConnect = {
-                val pin = peerPinInput
-                pendingPeerForPin = null
-                coordinator.connectDiscoveredPeerWithPin(peer, pin)
-            },
-            onDismiss = { pendingPeerForPin = null }
+            onDismiss = { showOpticalScanner = false }
         )
     }
 }
 
 @Composable
-private fun TriggerMethodTabBar(
-    selected: SyncTriggerMethod,
-    onSelect: (SyncTriggerMethod) -> Unit
+private fun SyncContentPresetBar(
+    scope: SyncScopeOptions,
+    localCustomApiCount: Int,
+    onUpdateScope: (SyncScopeOptions) -> Unit
 ) {
     val luma = LocalLumaColors.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .lumaLiquidGlass(shape = RoundedCornerShape(20.dp))
-            .padding(5.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        SyncTriggerMethod.entries.forEach { method ->
-            val isSelected = selected == method
-            val icon = when (method) {
-                SyncTriggerMethod.NFC_TAP -> LumaIcons.Nfc
-                SyncTriggerMethod.QR_CODE -> LumaIcons.QrCodeScanner
-                SyncTriggerMethod.CODE_OR_IP -> LumaIcons.Search
-            }
-            val label = when (method) {
-                SyncTriggerMethod.NFC_TAP -> "NFC 碰一碰"
-                SyncTriggerMethod.QR_CODE -> "二维码扫码"
-                SyncTriggerMethod.CODE_OR_IP -> "口令 / 发现"
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .lumaTactilePress(onClick = { onSelect(method) })
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(if (isSelected) luma.champagne.copy(alpha = 0.20f) else Color.Transparent)
-                    .border(
-                        width = if (isSelected) 1.dp else 0.dp,
-                        color = if (isSelected) luma.champagne.copy(alpha = 0.65f) else Color.Transparent,
-                        shape = RoundedCornerShape(15.dp)
-                    )
-                    .padding(vertical = 10.dp, horizontal = 6.dp)
-                    .testTag("sync_trigger_${method.name.lowercase()}"),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
+    val selectedPreset = when {
+        scope.isApiOnlyMode -> 2
+        scope.includeApiProfiles -> 1
+        else -> 0
+    }
+
+    LumaGlassCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = if (isSelected) luma.champagne else luma.textSecondary,
-                    modifier = Modifier.size(19.dp)
+                    imageVector = LumaIcons.AutoAwesome,
+                    contentDescription = "选择双机同步内容",
+                    tint = luma.champagne,
+                    modifier = Modifier.size(16.dp)
                 )
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isSelected) luma.textPrimary else luma.textSecondary,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1
-                )
+                Text("本次双机同步内容", style = MaterialTheme.typography.titleSmall, color = luma.textPrimary)
             }
+            Text(
+                text = if (scope.includeApiProfiles) "含 $localCustomApiCount 个 API" else "仅记账数据",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (scope.includeApiProfiles) luma.incomeGreen else luma.textTertiary,
+                fontWeight = FontWeight.SemiBold
+            )
         }
+        Spacer(Modifier.height(8.dp))
+        LumaSegmentedControl(
+            items = listOf("账单与账户", "账单 + API", "仅同步 API"),
+            selectedIndex = selectedPreset,
+            onSelect = { idx ->
+                when (idx) {
+                    0 -> onUpdateScope(SyncScopeOptions.ledgerOnly())
+                    1 -> onUpdateScope(SyncScopeOptions.ledgerAndApi())
+                    2 -> onUpdateScope(SyncScopeOptions.apiOnly())
+                }
+            }
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = when (selectedPreset) {
+                2 -> "仅在两台手机间加密互传自定义 AI API（接口、密钥与模型列表），不改动双方账单。"
+                1 -> "一次连接同步账单、账户、分类规则与 AI API 配置；API 密钥全程 AES-256-GCM 加密直传。"
+                else -> "同步账单、账户、账本及分类规则（可点右侧一键勾选同步 AI API 配置）。"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = luma.textSecondary
+        )
     }
 }
 
 @Composable
-private fun NfcTriggerHeroCard(
+private fun NfcTapTriggerSection(
     syncState: DualPhoneSyncUiState,
     nfcStatus: LumaNfcController.NfcHardwareStatus,
+    proximityPinInput: String,
+    onProximityPinChange: (String) -> Unit,
+    onConnectProximityPeer: (DiscoveredSyncPeer) -> Unit,
+    onDismissProximity: () -> Unit,
     onStartHosting: () -> Unit,
     onStopHosting: () -> Unit,
-    onCopyTicket: () -> Unit,
-    onOpenSystemNfcSettings: () -> Unit
+    onOpenNfcSettings: () -> Unit
 ) {
     val luma = LocalLumaColors.current
     val isHosting = syncState.phase == DualPhoneSyncPhase.HOSTING
-    LumaGlassCard(contentPadding = 16.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            NfcMagneticTapStage(
-                isHosting = isHosting,
-                isConnecting = syncState.phase == DualPhoneSyncPhase.CONNECTING,
-                nfcAvailable = nfcStatus.hasNfcHardware,
-                nfcEnabled = nfcStatus.isNfcEnabled,
-                handshakeEventId = syncState.handshakeEventId,
-                activeChannels = syncState.activeHostingChannels
-            )
+    val closePeer = syncState.proximityDetectedPeer
 
-            // Explicit NFC Role Pill so user always knows which phone is Emitter vs Reader
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(
-                        if (isHosting) luma.incomeGreen.copy(alpha = 0.13f)
-                        else luma.champagne.copy(alpha = 0.12f)
-                    )
-                    .border(
-                        width = 0.8.dp,
-                        color = if (isHosting) luma.incomeGreen.copy(alpha = 0.38f)
-                        else luma.champagne.copy(alpha = 0.34f),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (isHosting) luma.incomeGreen else luma.champagne)
-                )
-                Text(
-                    text = if (isHosting) {
-                        "当前角色：发射主机（120B分片 HCE 广播中）· 请用另一台未点主机的手机背部轻贴"
-                    } else {
-                        "当前角色：感应接收端（Reader 已就绪）· 请另一台先点下方「作为主机」，再背靠背轻贴 1 秒"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (isHosting) luma.incomeGreen else luma.champagne,
-                    fontWeight = FontWeight.SemiBold
-                )
+    LumaGlassCard {
+        NfcMagneticTapStage(
+            isHosting = isHosting,
+            isConnecting = false,
+            isProximityLocked = closePeer != null,
+            handshakeEventId = syncState.handshakeEventId,
+            nfcAvailable = nfcStatus.hasNfcHardware,
+            nfcEnabled = nfcStatus.isNfcEnabled,
+            badgeText = when {
+                closePeer != null -> "已磁吸感应到「${closePeer.displayName}」"
+                isHosting -> "主机广播中 · 轻贴另一台背部即可握手"
+                nfcStatus.isNfcEnabled -> "双引擎待命 · NFC + 蓝牙磁吸感应"
+                else -> "蓝牙磁吸感应已就绪（可开启系统 NFC）"
+            },
+            subtitle = when {
+                closePeer != null -> "两机极近贴靠已锁定！输入对方 6 位码立即加密直传"
+                isHosting -> "底层通道：${syncState.activeHostingChannels.joinToString(" → ") { it.shortLabel }}"
+                else -> "一台点下方「作为主机」，另一台停在此页背靠背轻贴 0.5 秒"
             }
+        )
 
-            if (!syncState.nfcProximityHint.isNullOrBlank() && !isHosting) {
-                Box(
+        // BLE Ultra-Close Magnetic Proximity Card (works even when HyperOS 智闪卡 intercepts NFC!)
+        AnimatedVisibility(visible = closePeer != null) {
+            if (closePeer != null) {
+                Column(
                     modifier = Modifier
+                        .padding(top = 12.dp)
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(luma.expenseCoral.copy(alpha = 0.12f))
-                        .border(0.8.dp, luma.expenseCoral.copy(alpha = 0.38f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 11.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(luma.incomeGreen.copy(alpha = 0.11f))
+                        .border(0.8.dp, luma.incomeGreen.copy(alpha = 0.42f), RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = syncState.nfcProximityHint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.expenseCoral,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-
-            Text(
-                text = syncState.statusMessage,
-                style = MaterialTheme.typography.bodySmall,
-                color = luma.textSecondary
-            )
-
-            if (nfcStatus.hasNfcHardware && !nfcStatus.isNfcEnabled) {
-                LumaFrostedButton(
-                    text = "前往系统设置开启 NFC",
-                    icon = LumaIcons.Nfc,
-                    onClick = onOpenSystemNfcSettings,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sync_open_nfc_settings_btn")
-                )
-            }
-
-            if (isHosting && syncState.activeTicket != null) {
-                SixDigitPinDisplayStrip(pin = syncState.activeTicket.pin)
-                PairingTicketSheenBanner(
-                    ticketText = syncState.activeTicket.toUriString(),
-                    onCopy = onCopyTicket
-                )
-                LumaFrostedButton(
-                    text = "停止等待碰一碰",
-                    icon = LumaIcons.Close,
-                    onClick = onStopHosting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sync_stop_hosting_btn")
-                )
-            } else {
-                LumaPrimaryButton(
-                    text = "开启等待碰一碰（作为主机）",
-                    onClick = onStartHosting,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sync_start_nfc_host_btn")
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun QrTriggerHeroCard(
-    syncState: DualPhoneSyncUiState,
-    onStartHosting: () -> Unit,
-    onStopHosting: () -> Unit,
-    onScanQr: () -> Unit,
-    onCopyTicket: () -> Unit
-) {
-    val luma = LocalLumaColors.current
-    val isHosting = syncState.phase == DualPhoneSyncPhase.HOSTING && syncState.activeTicket != null
-    LumaGlassCard(contentPadding = 16.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (isHosting && syncState.activeTicket != null) {
-                AnimatedQrPairingCard(
-                    ticket = syncState.activeTicket,
-                    onCopyTicket = onCopyTicket
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LumaFrostedButton(
-                        text = "停止展示",
-                        icon = LumaIcons.Close,
-                        onClick = onStopHosting,
-                        modifier = Modifier.weight(1f)
-                    )
-                    LumaFrostedButton(
-                        text = "改用相机扫码",
-                        icon = LumaIcons.QrCodeScanner,
-                        onClick = onScanQr,
-                        modifier = Modifier
-                            .weight(1.2f)
-                            .testTag("sync_qr_open_scanner_btn")
-                    )
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(luma.champagne.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = LumaIcons.QrCode,
-                            contentDescription = "二维码直连",
-                            tint = luma.champagne,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "二维码极速扫码直连",
+                            text = "磁吸锁定：${closePeer.displayName}",
                             style = MaterialTheme.typography.titleSmall,
-                            color = luma.textPrimary,
+                            color = luma.incomeGreen,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "一台展示同步码，另一台点相机扫描；自动携带全部可用底层通道与自动兜底配置。",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = luma.textSecondary
+                            text = "忽略",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary,
+                            modifier = Modifier.clickable(onClick = onDismissProximity)
                         )
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LumaPrimaryButton(
-                        text = "展示本机二维码",
-                        onClick = onStartHosting,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("sync_qr_show_host_btn")
+                    LumaTextField(
+                        value = proximityPinInput,
+                        onValueChange = onProximityPinChange,
+                        label = "输入对方主机显示的 6 位安全码",
+                        placeholder = "例如 482910",
+                        modifier = Modifier.testTag("sync_proximity_pin_input")
                     )
-                    LumaFrostedButton(
-                        text = "相机扫码直连",
-                        icon = LumaIcons.QrCodeScanner,
-                        onClick = onScanQr,
+                    LumaPrimaryButton(
+                        text = "立即建立加密同步",
+                        icon = LumaIcons.Sync,
+                        enabled = proximityPinInput.length == 6,
+                        onClick = { onConnectProximityPeer(closePeer) },
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("sync_qr_scan_btn")
+                            .fillMaxWidth()
+                            .testTag("sync_proximity_connect_btn")
                     )
                 }
             }
         }
+
+        // Single non-duplicated NFC proximity guidance hint
+        syncState.nfcProximityHint?.let { hint ->
+            Spacer(Modifier.height(10.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(luma.champagne.copy(alpha = 0.12f))
+                    .border(0.6.dp, luma.champagne.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(10.dp)
+            ) {
+                Text(hint, style = MaterialTheme.typography.labelSmall, color = luma.textPrimary)
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        if (isHosting && syncState.activeTicket != null) {
+            val ticket = syncState.activeTicket
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(luma.subtleFill)
+                    .border(0.6.dp, luma.champagne.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("本机 6 位安全口令（另一台可直接输入或贴近）", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                    Text(
+                        text = ticket.pin.chunked(3).joinToString(" "),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum", letterSpacing = 4.sp),
+                        color = luma.champagne,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "等待接入…",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.incomeGreen,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            LumaFrostedButton(
+                text = "停止主机等待",
+                icon = LumaIcons.Close,
+                onClick = onStopHosting,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sync_stop_hosting_btn")
+            )
+        } else {
+            LumaPrimaryButton(
+                text = "发起同步（作为主机等待碰一碰）",
+                icon = LumaIcons.Sync,
+                onClick = onStartHosting,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sync_start_hosting_btn")
+            )
+            if (nfcStatus.hasNfcHardware && !nfcStatus.isNfcEnabled) {
+                Spacer(Modifier.height(8.dp))
+                LumaFrostedButton(
+                    text = "去系统开启 NFC（也支持蓝牙磁吸直连）",
+                    icon = LumaIcons.Tune,
+                    onClick = onOpenNfcSettings,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "提示：若部分小米/华为手机因系统「智闪卡/交通卡」抢占 NFC 弹窗，保持两机贴靠 1 秒即可由蓝牙磁吸自动接管，或切至「扫二维码 / 输6位口令」。",
+            style = MaterialTheme.typography.labelSmall,
+            color = luma.textTertiary
+        )
     }
 }
 
 @Composable
-private fun CodeAndDiscoveryHeroCard(
+private fun QrCodeTriggerSection(
     syncState: DualPhoneSyncUiState,
+    onStartHosting: () -> Unit,
+    onStopHosting: () -> Unit,
+    onOpenScanner: () -> Unit,
+    onCopyTicket: (String) -> Unit
+) {
+    val luma = LocalLumaColors.current
+    val isHosting = syncState.phase == DualPhoneSyncPhase.HOSTING && syncState.activeTicket != null
+
+    LumaGlassCard {
+        if (isHosting) {
+            val ticket = syncState.activeTicket!!
+            SyncQrCodeCard(
+                payloadUri = ticket.toUriString(),
+                pin = ticket.pin,
+                opticalTag = ticket.toCompactOpticalTag(),
+                channelSummary = syncState.activeHostingChannels.joinToString(" → ") { it.shortLabel }
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LumaFrostedButton(
+                    text = "复制完整口令",
+                    icon = LumaIcons.ContentCopy,
+                    onClick = { onCopyTicket(ticket.toUriString()) },
+                    modifier = Modifier.weight(1f)
+                )
+                LumaFrostedButton(
+                    text = "关闭二维码",
+                    icon = LumaIcons.Close,
+                    onClick = onStopHosting,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
+            Text("全通道加密二维码直连", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "内置离线真二维码解码引擎，一扫同时解析局域网、Wi-Fi 直连与蓝牙离线通道并自动兜底。",
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.textSecondary
+            )
+            Spacer(Modifier.height(14.dp))
+            LumaPrimaryButton(
+                text = "打开相机 · 扫对方二维码秒连",
+                icon = LumaIcons.QrCodeScanner,
+                onClick = onOpenScanner,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sync_open_qr_scanner_btn")
+            )
+            Spacer(Modifier.height(8.dp))
+            LumaFrostedButton(
+                text = "展示本机二维码（作为主机）",
+                icon = LumaIcons.QrCode,
+                onClick = onStartHosting,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("sync_show_qr_host_btn")
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CodeAndRadarTriggerSection(
+    syncState: DualPhoneSyncUiState,
+    directInput: String,
+    onDirectInputChange: (String) -> Unit,
+    onConnectDirect: () -> Unit,
+    onPasteClipboard: () -> Unit,
+    onStartHosting: () -> Unit,
+    onStopHosting: () -> Unit,
+    onRefreshRadar: () -> Unit,
+    selectedPeer: DiscoveredSyncPeer?,
+    selectedPeerPin: String,
+    onSelectPeer: (DiscoveredSyncPeer) -> Unit,
+    onSelectedPeerPinChange: (String) -> Unit,
+    onConnectSelectedPeer: (DiscoveredSyncPeer) -> Unit,
+    showAdvancedManual: Boolean,
+    onToggleAdvancedManual: () -> Unit,
     manualIp: String,
     onManualIpChange: (String) -> Unit,
     manualPin: String,
     onManualPinChange: (String) -> Unit,
-    onStartHosting: () -> Unit,
-    onStopHosting: () -> Unit,
-    onCopyTicket: () -> Unit,
-    onPasteClipboard: () -> Unit,
-    onStartDiscovery: () -> Unit,
-    onPeerSelected: (DiscoveredSyncPeer) -> Unit,
-    onManualConnect: () -> Unit
+    onConnectManualIp: () -> Unit,
+    onCopyHostPinOrUri: (String) -> Unit
 ) {
     val luma = LocalLumaColors.current
     val isHosting = syncState.phase == DualPhoneSyncPhase.HOSTING && syncState.activeTicket != null
-    val isDiscovering = syncState.phase == DualPhoneSyncPhase.DISCOVERING
 
-    LumaGlassCard(contentPadding = 16.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (isHosting && syncState.activeTicket != null) {
-                SixDigitPinDisplayStrip(pin = syncState.activeTicket.pin)
-                PairingTicketSheenBanner(
-                    ticketText = syncState.activeTicket.toUriString(),
-                    onCopy = onCopyTicket
-                )
-                LumaFrostedButton(
-                    text = "停止监听",
-                    icon = LumaIcons.Close,
-                    onClick = onStopHosting,
-                    modifier = Modifier.fillMaxWidth()
-                )
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Card A: Direct 6-Digit PIN Auto-Connect (NO IP, NO List Click Needed!)
+        LumaGlassCard {
+            if (isHosting) {
+                val ticket = syncState.activeTicket!!
+                Text("本机主机口令已广播（仅光羽设备可见）", style = MaterialTheme.typography.titleSmall, color = luma.textPrimary)
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(luma.subtleFill)
+                        .border(0.7.dp, luma.champagne.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("另一台手机直接输入这 6 位数字即可自动定位并连上", style = MaterialTheme.typography.labelSmall, color = luma.textSecondary)
+                        Text(
+                            text = ticket.pin.chunked(3).joinToString(" "),
+                            style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum", letterSpacing = 5.sp),
+                            color = luma.champagne,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LumaFrostedButton(
+                        text = "复制口令链接",
+                        icon = LumaIcons.ContentCopy,
+                        onClick = { onCopyHostPinOrUri(ticket.toUriString()) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    LumaFrostedButton(
+                        text = "停止广播",
+                        icon = LumaIcons.Close,
+                        onClick = onStopHosting,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             } else {
+                Text("输入 6 位口令 · 直接秒连", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = "无需手输 IP、无需先选设备：直接填对方 6 位安全码（或粘贴 luma:// 链接），自动跨局域网/蓝牙/Wi-Fi直连定位并连接。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary
+                )
+                Spacer(Modifier.height(10.dp))
+                LumaTextField(
+                    value = directInput,
+                    onValueChange = onDirectInputChange,
+                    label = "6 位安全口令 或 完整配对链接",
+                    placeholder = "例如 482910 或 luma://sync?...",
+                    modifier = Modifier.testTag("sync_direct_pin_input")
+                )
+                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     LumaPrimaryButton(
-                        text = "生成口令等待连入",
-                        onClick = onStartHosting,
+                        text = "立即直连",
+                        icon = LumaIcons.Sync,
+                        enabled = directInput.trim().length >= 6,
+                        onClick = onConnectDirect,
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("sync_code_host_btn")
+                            .weight(1.3f)
+                            .testTag("sync_direct_pin_connect_btn")
                     )
                     LumaFrostedButton(
-                        text = "粘贴口令直连",
+                        text = "粘贴连接",
                         icon = LumaIcons.ContentCopy,
                         onClick = onPasteClipboard,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("sync_paste_ticket_btn")
+                        modifier = Modifier.weight(1f)
                     )
                 }
+                Spacer(Modifier.height(8.dp))
+                LumaFrostedButton(
+                    text = "改为本机发起同步（生成 6 位口令）",
+                    icon = LumaIcons.Sensors,
+                    onClick = onStartHosting,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
+        }
 
-            LumaFrostedButton(
-                text = if (isDiscovering) {
-                    "正在按「${syncState.preferredTransport.shortLabel}」搜索附近光羽手机…"
-                } else {
-                    "直接搜索附近设备（当前通道：${syncState.preferredTransport.shortLabel}）"
-                },
-                icon = LumaIcons.Search,
-                onClick = onStartDiscovery,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("sync_discover_nearby_btn")
-            )
-
-            if (isDiscovering) {
-                if (syncState.discoveredPeers.isEmpty()) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(vertical = 4.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = luma.champagne
+        // Card B: Exclusive Luma-Only Nearby Radar (Zero Junk, Zero Duplicates!)
+        if (!isHosting) {
+            LumaGlassCard {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "附近正在同步的光羽手机（${syncState.verifiedLumaPeers.size}）",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = luma.textPrimary
                         )
                         Text(
-                            text = syncState.statusMessage,
-                            style = MaterialTheme.typography.bodySmall,
+                            text = "仅扫描打开本软件的手机，已过滤耳机/手表/非光羽设备并去重",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
+                    }
+                    Text(
+                        text = "刷新",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = luma.champagne,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier
+                            .padding(start = 8.dp)
+                            .clickable(onClick = onRefreshRadar)
+                            .testTag("sync_refresh_radar_btn")
+                    )
+                }
+
+                Spacer(Modifier.height(10.dp))
+                if (syncState.verifiedLumaPeers.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(luma.subtleFill)
+                            .padding(horizontal = 14.dp, vertical = 14.dp)
+                    ) {
+                        Text(
+                            text = "暂未发现附近正在等待同步的光羽手机。请先在另一台手机打开本页并点击「发起同步（作为主机）」，雷达将自动显示。",
+                            style = MaterialTheme.typography.labelSmall,
                             color = luma.textSecondary
                         )
                     }
                 } else {
-                    syncState.discoveredPeers.forEach { peer ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .lumaTactilePress(onClick = { onPeerSelected(peer) })
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(luma.glassSurface.copy(alpha = 0.72f))
-                                .border(0.8.dp, luma.champagne.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = peer.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = luma.textPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = peer.detailHint,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = luma.textSecondary
-                                )
-                            }
-                            Text(
-                                text = "输入6位码",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = luma.champagne,
-                                fontWeight = FontWeight.Bold
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        syncState.verifiedLumaPeers.forEach { peer ->
+                            val isSelected = selectedPeer?.id == peer.id
+                            val isTrusted = syncState.isPeerTrusted(peer)
+                            DiscoveredLumaPeerRow(
+                                peer = peer,
+                                isTrusted = isTrusted,
+                                isExpanded = isSelected,
+                                pinInput = selectedPeerPin,
+                                onToggleExpand = { onSelectPeer(peer) },
+                                onPinChange = onSelectedPeerPinChange,
+                                onConnect = { onConnectSelectedPeer(peer) }
                             )
                         }
                     }
                 }
-            }
 
-            HorizontalDivider(color = luma.hairline)
-            Text(
-                text = "手动输入局域网 IP 与 6 位安全码",
-                style = MaterialTheme.typography.labelLarge,
-                color = luma.textPrimary,
-                fontWeight = FontWeight.SemiBold
-            )
-            LumaTextField(
-                value = manualIp,
-                onValueChange = onManualIpChange,
-                label = "对方局域网 IP（例如 192.168.1.8）",
-                modifier = Modifier.testTag("sync_manual_ip_input")
-            )
-            SegmentedSixDigitPinField(
-                value = manualPin,
-                onValueChange = onManualPinChange,
-                testTagName = "sync_manual_pin_input"
-            )
-            LumaFrostedButton(
-                text = "立即校验并连接",
-                icon = LumaIcons.Sync,
-                onClick = onManualConnect,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("sync_manual_connect_btn")
-            )
-        }
-    }
-}
-
-@Composable
-private fun UnderlyingTransportCard(
-    syncState: DualPhoneSyncUiState,
-    onSelectChannel: (SyncTransportChannel) -> Unit,
-    onToggleAutoFallback: (Boolean) -> Unit,
-    onRequestBluetoothDiscoverable: () -> Unit
-) {
-    val luma = LocalLumaColors.current
-    val p2pFastJoinReady = syncState.activeTicket?.p2pSsid?.isNotBlank() == true
-    val showBtDiscoverableHelper = syncState.preferredTransport == SyncTransportChannel.BLUETOOTH ||
-        SyncTransportChannel.BLUETOOTH in syncState.activeHostingChannels
-
-    LumaGlassCard(contentPadding = 16.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "底层传输通道与自动兜底",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = luma.textPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "碰一碰 / 扫码 / 口令触发后，由以下选定通道承载加密数据",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.textSecondary
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SyncTransportChannel.entries.forEach { channel ->
-                    val selected = syncState.preferredTransport == channel
-                    val (icon, readyHint, readyOk) = when (channel) {
-                        SyncTransportChannel.LAN_WIFI -> Triple(
-                            LumaIcons.Wifi,
-                            syncState.localLanIp.ifBlank { "未连Wi-Fi" },
-                            syncState.localLanIp.isNotBlank()
-                        )
-                        SyncTransportChannel.WIFI_DIRECT -> Triple(
-                            LumaIcons.Sensors,
-                            if (p2pFastJoinReady) "免弹窗就绪"
-                            else if (syncState.wifiDirectReady) "已就绪" else "点此授权",
-                            syncState.wifiDirectReady
-                        )
-                        SyncTransportChannel.BLUETOOTH -> Triple(
-                            LumaIcons.Bluetooth,
-                            if (syncState.bluetoothReady) "已就绪" else "待开启",
-                            syncState.bluetoothReady
-                        )
-                    }
-                    TransportChannelChip(
-                        icon = icon,
-                        title = channel.shortLabel,
-                        subtitle = readyHint,
-                        readyOk = readyOk,
-                        selected = selected,
-                        onClick = { onSelectChannel(channel) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("sync_channel_${channel.name.lowercase()}")
-                    )
-                }
-            }
-
-            if (p2pFastJoinReady) {
+                // Secondary collapsible fallback: Bonded Classic Phones + Manual LAN IP
+                Spacer(Modifier.height(10.dp))
+                HorizontalDivider(thickness = 0.6.dp, color = luma.hairline)
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(luma.incomeGreen.copy(alpha = 0.12f))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        .clickable(onClick = onToggleAdvancedManual),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(luma.incomeGreen)
-                    )
                     Text(
-                        text = "Wi-Fi 直连群组热点已创建，对端扫码/碰一碰可免系统确认弹窗极速接入",
+                        text = "备用连接：已配对蓝牙手机（${syncState.fallbackBondedPhonePeers.size}）与手动 IP",
                         style = MaterialTheme.typography.labelSmall,
-                        color = luma.incomeGreen
-                    )
-                }
-            }
-
-            if (showBtDiscoverableHelper) {
-                LumaFrostedButton(
-                    text = "开启蓝牙可被发现（300秒 · 未配对手机必点）",
-                    icon = LumaIcons.Bluetooth,
-                    onClick = onRequestBluetoothDiscoverable,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sync_bt_discoverable_btn")
-                )
-            }
-
-            HorizontalDivider(color = luma.hairline)
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "主通道不通自动兜底切换",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = luma.textPrimary,
-                        fontWeight = FontWeight.Medium
+                        color = luma.textSecondary
                     )
                     Text(
-                        text = "当前顺序：" + syncState.failoverChain.joinToString(" → ") { it.shortLabel },
+                        text = if (showAdvancedManual) "收起" else "展开",
                         style = MaterialTheme.typography.labelSmall,
                         color = luma.champagne
                     )
                 }
-                Switch(
-                    checked = syncState.autoFallbackEnabled,
-                    onCheckedChange = onToggleAutoFallback,
-                    modifier = Modifier.testTag("sync_auto_fallback_switch")
-                )
-            }
-        }
-    }
-}
 
-@Composable
-private fun TransportChannelChip(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    readyOk: Boolean,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val luma = LocalLumaColors.current
-    Column(
-        modifier = modifier
-            .lumaTactilePress(onClick = onClick)
-            .clip(RoundedCornerShape(15.dp))
-            .background(
-                if (selected) luma.champagne.copy(alpha = 0.16f)
-                else luma.glassSurface.copy(alpha = 0.64f)
-            )
-            .border(
-                width = if (selected) 1.2.dp else 0.7.dp,
-                color = if (selected) luma.champagne else luma.glassBorderSubtle,
-                shape = RoundedCornerShape(15.dp)
-            )
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = title,
-            tint = if (selected) luma.champagne else luma.textSecondary,
-            modifier = Modifier.size(19.dp)
-        )
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) luma.textPrimary else luma.textSecondary,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(if (readyOk) luma.incomeGreen else luma.textTertiary.copy(alpha = 0.55f))
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = luma.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun TrustedDevicesCard(
-    trustedDevices: List<TrustedSyncDevice>,
-    strictTrustedOnlyMode: Boolean,
-    onToggleStrictMode: (Boolean) -> Unit,
-    onRemoveDevice: (String) -> Unit
-) {
-    val luma = LocalLumaColors.current
-    val dateFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.CHINA) }
-
-    LumaGlassCard(contentPadding = 16.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "已信任设备与防陌生人触发",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = luma.textPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "不同通道连接同一台手机会自动合并保存为同一设备",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.textSecondary
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(luma.incomeGreen.copy(alpha = 0.14f))
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "${trustedDevices.size} 台已保存",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.incomeGreen,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "仅限已信任设备（自动拦截陌生手机）",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = luma.textPrimary,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Text(
-                        text = if (strictTrustedOnlyMode) {
-                            "严格模式：未保存的陌生设备碰一碰/扫码将直接拦截，绝不泄露数据"
-                        } else {
-                            "默认模式：已保存设备秒连，陌生设备首次连接必须弹窗手动信任确认"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.textSecondary
-                    )
-                }
-                Switch(
-                    checked = strictTrustedOnlyMode,
-                    onCheckedChange = onToggleStrictMode,
-                    modifier = Modifier.testTag("sync_strict_trusted_switch")
-                )
-            }
-
-            HorizontalDivider(color = luma.hairline)
-
-            if (trustedDevices.isEmpty()) {
-                Text(
-                    text = "暂无已保存设备。两台手机完成首次双向同步后，将自动记住对方稳定指纹；后续无论通过局域网、Wi-Fi 直连还是蓝牙互传，都会合并归档到同一台设备记录下。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = luma.textSecondary
-                )
-            } else {
-                trustedDevices.forEach { dev ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(luma.glassSurface.copy(alpha = 0.68f))
-                            .border(0.7.dp, luma.glassBorderSubtle, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                AnimatedVisibility(visible = showAdvancedManual) {
+                    Column(
+                        modifier = Modifier.padding(top = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = LumaIcons.Smartphone,
-                                    contentDescription = dev.displayName,
-                                    tint = luma.champagne,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = dev.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = luma.textPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "#${dev.shortFingerprint}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                                    color = luma.champagne
-                                )
-                            }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                dev.usedChannels.forEach { code ->
-                                    val ch = SyncTransportChannel.fromCode(code)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(luma.incomeGreen.copy(alpha = 0.14f))
-                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                    ) {
-                                        Text(
-                                            text = ch.shortLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = luma.incomeGreen
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = "同步 ${dev.syncCount} 次 · ${dateFmt.format(Date(dev.lastSyncAt))}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = luma.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .clickable { onRemoveDevice(dev.deviceId) }
-                                .testTag("sync_remove_trusted_${dev.shortFingerprint}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = LumaIcons.DeleteOutline,
-                                contentDescription = "移除已信任设备",
-                                tint = luma.textSecondary,
-                                modifier = Modifier.size(18.dp)
+                        syncState.fallbackBondedPhonePeers.forEach { peer ->
+                            val isSelected = selectedPeer?.id == peer.id
+                            DiscoveredLumaPeerRow(
+                                peer = peer,
+                                isTrusted = syncState.isPeerTrusted(peer),
+                                isExpanded = isSelected,
+                                pinInput = selectedPeerPin,
+                                onToggleExpand = { onSelectPeer(peer) },
+                                onPinChange = onSelectedPeerPinChange,
+                                onConnect = { onConnectSelectedPeer(peer) }
                             )
                         }
+                        LumaTextField(
+                            value = manualIp,
+                            onValueChange = onManualIpChange,
+                            label = "手动输入局域网 IP（可选）",
+                            placeholder = "如 192.168.1.8"
+                        )
+                        LumaTextField(
+                            value = manualPin,
+                            onValueChange = onManualPinChange,
+                            label = "6 位安全码",
+                            placeholder = "6 位数字"
+                        )
+                        LumaFrostedButton(
+                            text = "按 IP 直连",
+                            icon = LumaIcons.SwapHoriz,
+                            onClick = onConnectManualIp,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }
@@ -1320,40 +1080,268 @@ private fun TrustedDevicesCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun LiveSyncProgressCard(
-    syncState: DualPhoneSyncUiState,
-    onCancel: () -> Unit
+private fun DiscoveredLumaPeerRow(
+    peer: DiscoveredSyncPeer,
+    isTrusted: Boolean,
+    isExpanded: Boolean,
+    pinInput: String,
+    onToggleExpand: () -> Unit,
+    onPinChange: (String) -> Unit,
+    onConnect: () -> Unit
 ) {
-    val effectiveProgress = syncState.transferProgress ?: SyncTransferProgress(
-        direction = when (syncState.phase) {
-            DualPhoneSyncPhase.CONNECTING -> SyncTransferDirection.CONNECTING
-            DualPhoneSyncPhase.EXCHANGING -> SyncTransferDirection.HANDSHAKING
-            DualPhoneSyncPhase.COMMITTING -> SyncTransferDirection.DIFFING
-            else -> SyncTransferDirection.COMPLETED
-        },
-        channel = syncState.activeConnectedChannel ?: syncState.preferredTransport,
-        peerName = syncState.diffReport?.peerDeviceName.orEmpty()
-    )
-
-    LumaGlassCard(contentPadding = 16.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SyncTransferBeamStage(
-                progress = effectiveProgress,
-                localDeviceName = syncState.localDeviceName,
-                statusMessage = syncState.statusMessage,
-                activeFailoverNote = syncState.activeFailoverNote
+    val luma = LocalLumaColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (isExpanded) luma.champagne.copy(alpha = 0.08f) else luma.subtleFill)
+            .border(
+                width = if (isExpanded) 1.dp else 0.6.dp,
+                color = if (isExpanded) luma.champagne.copy(alpha = 0.55f) else luma.hairline,
+                shape = RoundedCornerShape(16.dp)
             )
+            .clickable(onClick = onToggleExpand)
+            .padding(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(if (peer.isLumaVerified) luma.incomeGreen else luma.champagne)
+                    )
+                    Text(
+                        text = peer.displayName,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = luma.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (isTrusted) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(luma.incomeGreen.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text("已信任", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen)
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    peer.availableChannels.forEach { ch ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(luma.champagne.copy(alpha = 0.14f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(ch.shortLabel, style = MaterialTheme.typography.labelSmall, color = luma.champagne)
+                        }
+                    }
+                    if (peer.hostAddress.isNotBlank()) {
+                        Text(peer.hostAddress, style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
+                    }
+                }
+            }
+            Text(
+                text = if (isExpanded) "收起" else "连接",
+                style = MaterialTheme.typography.labelMedium,
+                color = luma.champagne,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
 
-            if (syncState.phase != DualPhoneSyncPhase.COMMITTING) {
-                LumaFrostedButton(
-                    text = "取消当前传输",
-                    icon = LumaIcons.Close,
-                    onClick = onCancel,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sync_cancel_transfer_btn")
+        AnimatedVisibility(visible = isExpanded) {
+            Column(
+                modifier = Modifier.padding(top = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LumaTextField(
+                    value = pinInput,
+                    onValueChange = onPinChange,
+                    label = "输入「${peer.displayName}」上的 6 位安全码",
+                    placeholder = "6 位数字"
                 )
+                LumaPrimaryButton(
+                    text = "建立加密同步连接",
+                    icon = LumaIcons.Sync,
+                    enabled = pinInput.length == 6,
+                    onClick = onConnect,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransportAndScopeSettingsCard(
+    syncState: DualPhoneSyncUiState,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
+    onSelectChannel: (SyncTransportChannel) -> Unit,
+    onToggleAutoFallback: (Boolean) -> Unit,
+    onUpdateScope: (SyncScopeOptions) -> Unit
+) {
+    val luma = LocalLumaColors.current
+    LumaGlassCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpand),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("底层传输通道与细节开关", style = MaterialTheme.typography.titleSmall, color = luma.textPrimary)
+                Text(
+                    text = "首选：${syncState.preferredTransport.shortLabel}" +
+                        (if (syncState.autoFallbackEnabled) " · 自动兜底" else " · 仅主通道") +
+                        (if (syncState.localLanIp.isNotBlank()) " · Wi-Fi ${syncState.localLanIp}" else " · 未连 Wi-Fi"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = if (expanded) "收起" else "调整",
+                style = MaterialTheme.typography.labelMedium,
+                color = luma.champagne,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        AnimatedVisibility(visible = expanded) {
+            Column(modifier = Modifier.padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SyncTransportChannel.entries.forEach { ch ->
+                        val selected = syncState.preferredTransport == ch
+                        val readyText = when (ch) {
+                            SyncTransportChannel.LAN_WIFI -> syncState.localLanIp.ifBlank { "未连 Wi-Fi" }
+                            SyncTransportChannel.WIFI_DIRECT -> if (syncState.wifiDirectReady) "已就绪" else "需权限"
+                            SyncTransportChannel.BLUETOOTH -> if (syncState.bluetoothReady) "已就绪" else "未开启"
+                        }
+                        val ready = when (ch) {
+                            SyncTransportChannel.LAN_WIFI -> syncState.localLanIp.isNotBlank()
+                            SyncTransportChannel.WIFI_DIRECT -> syncState.wifiDirectReady
+                            SyncTransportChannel.BLUETOOTH -> syncState.bluetoothReady
+                        }
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (selected) luma.champagne.copy(alpha = 0.16f) else luma.subtleFill)
+                                .border(
+                                    width = if (selected) 1.dp else 0.6.dp,
+                                    color = if (selected) luma.champagne else luma.hairline,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .clickable { onSelectChannel(ch) }
+                                .padding(horizontal = 8.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = ch.shortLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.textPrimary,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = readyText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (ready) luma.incomeGreen else luma.textTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("主通道不通自动兜底切换", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                        Text(
+                            text = "顺序：${syncState.failoverChain.joinToString(" → ") { it.shortLabel }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
+                    }
+                    Switch(checked = syncState.autoFallbackEnabled, onCheckedChange = onToggleAutoFallback)
+                }
+
+                HorizontalDivider(thickness = 0.6.dp, color = luma.hairline)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("同步账单、账户与账本", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                    Switch(
+                        checked = syncState.scopeOptions.includeLedgerData,
+                        onCheckedChange = { onUpdateScope(syncState.scopeOptions.copy(includeLedgerData = it)) }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("同步 AI API 节点与加密密钥（${syncState.localCustomApiCount} 个）", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                        Text("仅经 AES-256-GCM 端到端加密，不含云端中转", style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
+                    }
+                    Switch(
+                        checked = syncState.scopeOptions.includeApiProfiles,
+                        onCheckedChange = { onUpdateScope(syncState.scopeOptions.copy(includeApiProfiles = it)) },
+                        modifier = Modifier.testTag("sync_scope_api_switch")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("同步自定义分类与常用 #标签", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                    Switch(
+                        checked = syncState.scopeOptions.includeCategoriesAndTags,
+                        onCheckedChange = { onUpdateScope(syncState.scopeOptions.copy(includeCategoriesAndTags = it)) }
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("同步本地规则与自学习纠错记忆", style = MaterialTheme.typography.bodySmall, color = luma.textPrimary)
+                    Switch(
+                        checked = syncState.scopeOptions.includeRulesAndMemory,
+                        onCheckedChange = { onUpdateScope(syncState.scopeOptions.copy(includeRulesAndMemory = it)) }
+                    )
+                }
             }
         }
     }

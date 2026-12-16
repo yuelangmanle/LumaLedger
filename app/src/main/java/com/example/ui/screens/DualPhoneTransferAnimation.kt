@@ -1,16 +1,13 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -25,10 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,136 +40,159 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.sync.SyncTransferDirection
 import com.example.sync.SyncTransferProgress
-import com.example.sync.SyncTransportChannel
-import com.example.ui.components.LumaIcons
-import com.example.ui.theme.LocalLumaColors
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * High-frame-rate directional Transfer & Receive energy stage for Dual-Phone Sync:
- *  - CONNECTING / HANDSHAKING: Dual magnetic arcs reaching from both phones into a central HMAC lock ring
- *  - SENDING: Luminous Champagne-Gold kinetic particle stream flowing Left -> Right with emitter ripples
- *  - RECEIVING: Vibrant Emerald-Green kinetic particle stream flowing Right -> Left with absorption glow
- *  - DIFFING: Champagne + Emerald twin-helix converging into a central deduplication crystal
- *  - COMPLETED: Spring shockwave burst + emerald seal
+ * Hyper-Kinetic Liquid Glass Quantum Conduit Transfer Animation (v5.0.0).
+ *
+ * Replaces muted static lines with an unmistakable, vivid dark-glass energy conduit:
+ *  - CONNECTING / HANDSHAKING: Sweeping dual radar filaments + spinning quantum AES-256 lock core.
+ *  - SENDING (Local -> Peer): 3 braided champagne-amber plasma ribbons + 18 comet-tailed orbs racing L->R
+ *    + live impact shockwave ripples bursting off the peer phone!
+ *  - RECEIVING (Peer -> Local): 3 braided emerald-cyan plasma ribbons + 18 luminous orbs racing R->L
+ *    + live emerald shockwaves blooming on the local phone!
+ *  - DIFFING: Interlocking double-helix DNA energy vortex converging into a glowing prism deduplicator!
+ *  - COMPLETED: Explosive radial supernova starburst + emerald lock seal!
  */
 @Composable
 fun SyncTransferBeamStage(
     progress: SyncTransferProgress,
     localDeviceName: String,
-    statusMessage: String,
-    activeFailoverNote: String?,
     modifier: Modifier = Modifier
 ) {
-    val luma = LocalLumaColors.current
-    val haptic = LocalHapticFeedback.current
-    val dir = progress.direction
+    val infinite = rememberInfiniteTransition(label = "quantum_transfer_conduit")
 
-    val infinite = rememberInfiniteTransition(label = "sync_transfer_beam")
     val streamPhase by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            animation = tween(
+                durationMillis = when (progress.direction) {
+                    SyncTransferDirection.SENDING, SyncTransferDirection.RECEIVING -> 880
+                    SyncTransferDirection.DIFFING -> 1150
+                    else -> 1450
+                },
+                easing = LinearEasing
+            ),
             repeatMode = RepeatMode.Restart
         ),
         label = "stream_phase"
     )
-    val pulsePhase by infinite.animateFloat(
+    val spinDeg by infinite.animateFloat(
         initialValue = 0f,
-        targetValue = 1f,
+        targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "spin_deg"
+    )
+    val pulse by infinite.animateFloat(
+        initialValue = 0.72f,
+        targetValue = 1.15f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 760, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "pulse_phase"
+        label = "pulse"
     )
-
-    val phaseShockwave = remember { Animatable(0f) }
-    LaunchedEffect(dir) {
-        haptic.performHapticFeedback(
-            if (dir == SyncTransferDirection.COMPLETED) HapticFeedbackType.LongPress
-            else HapticFeedbackType.TextHandleMove
-        )
-        phaseShockwave.snapTo(0f)
-        phaseShockwave.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
-        )
-    }
 
     val animatedFraction by animateFloatAsState(
-        targetValue = when (dir) {
-            SyncTransferDirection.SENDING, SyncTransferDirection.RECEIVING ->
-                if (progress.totalBytes > 0L) progress.fraction.coerceIn(0.06f, 1f) else 0.35f + 0.35f * pulsePhase
-            SyncTransferDirection.DIFFING -> 0.88f
+        targetValue = when (progress.direction) {
+            SyncTransferDirection.CONNECTING -> 0.16f
+            SyncTransferDirection.HANDSHAKING -> 0.34f
+            SyncTransferDirection.SENDING, SyncTransferDirection.RECEIVING -> 0.35f + progress.fraction * 0.50f
+            SyncTransferDirection.DIFFING -> 0.92f
             SyncTransferDirection.COMPLETED -> 1f
-            SyncTransferDirection.HANDSHAKING -> 0.25f
-            SyncTransferDirection.CONNECTING -> 0.12f
         },
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
-        label = "transfer_fraction"
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        label = "progress_frac"
     )
 
-    val primaryAccent by animateColorAsState(
-        targetValue = when (dir) {
-            SyncTransferDirection.SENDING -> luma.champagne
-            SyncTransferDirection.RECEIVING -> luma.incomeGreen
-            SyncTransferDirection.DIFFING -> luma.sapphire
-            SyncTransferDirection.COMPLETED -> luma.incomeGreen
-            SyncTransferDirection.CONNECTING, SyncTransferDirection.HANDSHAKING -> luma.champagne
-        },
-        animationSpec = tween(260),
-        label = "transfer_accent"
-    )
-
-    val directionBadge = when (dir) {
-        SyncTransferDirection.CONNECTING -> "建立直连通道"
-        SyncTransferDirection.HANDSHAKING -> "HMAC 加密握手"
-        SyncTransferDirection.SENDING -> "正在发送本机数据 →"
-        SyncTransferDirection.RECEIVING -> "← 正在接收对端数据"
-        SyncTransferDirection.DIFFING -> "智能比对与去重中"
-        SyncTransferDirection.COMPLETED -> "双向传输已完成"
+    val completionBurst = remember { Animatable(0f) }
+    LaunchedEffect(progress.direction) {
+        if (progress.direction == SyncTransferDirection.COMPLETED) {
+            completionBurst.snapTo(0.01f)
+            completionBurst.animateTo(1f, animationSpec = tween(durationMillis = 900, easing = FastOutSlowInEasing))
+        } else {
+            completionBurst.snapTo(0f)
+        }
     }
 
-    val channelIcon = when (progress.channel) {
-        SyncTransportChannel.LAN_WIFI -> LumaIcons.Wifi
-        SyncTransportChannel.WIFI_DIRECT -> LumaIcons.Sensors
-        SyncTransportChannel.BLUETOOTH -> LumaIcons.Bluetooth
+    val goldPrimary = Color(0xFFF6C667)
+    val goldHot = Color(0xFFFFE7B3)
+    val emeraldPrimary = Color(0xFF34D399)
+    val cyanPrimary = Color(0xFF38BDF8)
+    val violetPrimary = Color(0xFFA78BFA)
+
+    val activeColor = when (progress.direction) {
+        SyncTransferDirection.SENDING -> goldPrimary
+        SyncTransferDirection.RECEIVING -> emeraldPrimary
+        SyncTransferDirection.DIFFING -> cyanPrimary
+        SyncTransferDirection.COMPLETED -> emeraldPrimary
+        else -> goldPrimary
+    }
+    val secondaryColor = when (progress.direction) {
+        SyncTransferDirection.SENDING -> Color(0xFFF59E0B)
+        SyncTransferDirection.RECEIVING -> cyanPrimary
+        SyncTransferDirection.DIFFING -> violetPrimary
+        SyncTransferDirection.COMPLETED -> goldPrimary
+        else -> cyanPrimary
     }
 
-    val peerLabel = progress.peerName.ifBlank { "对端光羽手机" }
-    val localLabel = localDeviceName.ifBlank { "本机" }
-    val champagne = luma.champagne
-    val emerald = luma.incomeGreen
-    val sapphire = luma.sapphire
-    val phoneSurface = luma.glassSurface
-    val phoneBorder = luma.glassBorderSubtle
+    val directionBadge = when (progress.direction) {
+        SyncTransferDirection.CONNECTING -> "建立极速通道"
+        SyncTransferDirection.HANDSHAKING -> "AES-256-GCM 密钥握手"
+        SyncTransferDirection.SENDING -> "高速发送中 →"
+        SyncTransferDirection.RECEIVING -> "← 高速接收中"
+        SyncTransferDirection.DIFFING -> "双端智能去重引擎"
+        SyncTransferDirection.COMPLETED -> "加密传输完成"
+    }
+
+    val telemetryLabel = remember(progress.bytesTransferred, progress.totalBytes, progress.speedBytesPerSec, progress.direction) {
+        val sizePart = if (progress.totalBytes > 0L) {
+            "${formatCompactBytes(progress.bytesTransferred)} / ${formatCompactBytes(progress.totalBytes)}"
+        } else ""
+        val speedPart = if (progress.speedBytesPerSec > 0L &&
+            (progress.direction == SyncTransferDirection.SENDING || progress.direction == SyncTransferDirection.RECEIVING)
+        ) {
+            "${formatCompactBytes(progress.speedBytesPerSec)}/s"
+        } else ""
+        listOf(sizePart, speedPart).filter { it.isNotBlank() }.joinToString(" · ")
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("sync_transfer_beam_stage"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .clip(RoundedCornerShape(26.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(Color(0xFF0C1220), Color(0xFF141D30), Color(0xFF0B131E))
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        activeColor.copy(alpha = 0.56f),
+                        Color.White.copy(alpha = 0.14f),
+                        secondaryColor.copy(alpha = 0.48f)
+                    )
+                ),
+                shape = RoundedCornerShape(26.dp)
+            )
+            .padding(14.dp)
     ) {
-        // Top status pill row: Direction badge + Active Channel chip
+        // Top HUD: Direction Pill + AES-256 Badge + Live Channel
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -183,9 +201,9 @@ fun SyncTransferBeamStage(
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
-                    .background(primaryAccent.copy(alpha = 0.16f))
-                    .border(0.8.dp, primaryAccent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                    .background(activeColor.copy(alpha = 0.16f))
+                    .border(0.8.dp, activeColor.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -193,593 +211,490 @@ fun SyncTransferBeamStage(
                     modifier = Modifier
                         .size(7.dp)
                         .clip(CircleShape)
-                        .background(primaryAccent)
+                        .background(activeColor)
                 )
                 Text(
                     text = directionBadge,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = primaryAccent,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFFF8FAFC),
                     fontWeight = FontWeight.Bold
                 )
             }
 
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(luma.glassSurface.copy(alpha = 0.72f))
-                    .border(0.7.dp, luma.glassBorderSubtle, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 9.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Icon(
-                    imageVector = channelIcon,
-                    contentDescription = progress.channel.shortLabel,
-                    tint = luma.textSecondary,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = progress.channel.shortLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.textSecondary,
-                    fontWeight = FontWeight.SemiBold
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (progress.isEndToEndEncrypted) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(emeraldPrimary.copy(alpha = 0.15f))
+                            .border(0.6.dp, emeraldPrimary.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "E2EE 加密",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFA7F3D0),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(0.6.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(999.dp))
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = progress.channel.shortLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.90f),
+                        fontWeight = FontWeight.Medium
+                    )
+                }
             }
         }
 
-        // Main 120Hz Sculpted Dual-Device Kinetic Beam Stage
+        Spacer(Modifier.height(10.dp))
+
+        // Main Hyper-Kinetic Quantum Conduit Canvas
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(176.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(
-                    Brush.radialGradient(
-                        colors = listOf(
-                            primaryAccent.copy(alpha = 0.14f + 0.06f * pulsePhase),
-                            luma.glassSurface.copy(alpha = 0.65f),
-                            luma.glassSurface.copy(alpha = 0.35f)
-                        )
-                    )
-                )
-                .border(
-                    width = 0.9.dp,
-                    color = primaryAccent.copy(alpha = 0.32f),
-                    shape = RoundedCornerShape(22.dp)
-                )
+                .height(166.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color.Black.copy(alpha = 0.26f))
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                val leftCenter = Offset(w * 0.19f, h * 0.45f)
-                val rightCenter = Offset(w * 0.81f, h * 0.45f)
-                val midCenter = Offset(w * 0.50f, h * 0.45f)
-                val phoneW = (w * 0.145f).coerceIn(44f, 62f)
-                val phoneH = phoneW * 1.62f
+                val cy = size.height * 0.45f
+                val leftX = size.width * 0.16f
+                val rightX = size.width * 0.84f
+                val midX = size.width * 0.5f
+                val span = rightX - leftX
 
-                // Subtle ambient bridge rail
-                drawLine(
-                    color = phoneBorder.copy(alpha = 0.35f),
-                    start = Offset(leftCenter.x + phoneW * 0.6f, leftCenter.y),
-                    end = Offset(rightCenter.x - phoneW * 0.6f, rightCenter.y),
-                    strokeWidth = 3f,
-                    cap = StrokeCap.Round
+                // Background ambient aurora clouds behind endpoints & center
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(activeColor.copy(alpha = 0.30f * pulse), Color.Transparent),
+                        center = Offset(midX, cy),
+                        radius = size.height * 0.68f
+                    ),
+                    radius = size.height * 0.68f,
+                    center = Offset(midX, cy)
                 )
 
-                when (dir) {
-                    SyncTransferDirection.CONNECTING, SyncTransferDirection.HANDSHAKING -> {
-                        drawHandshakeConduit(
-                            left = leftCenter,
-                            right = rightCenter,
-                            mid = midCenter,
-                            phoneHalfW = phoneW * 0.56f,
-                            phase = streamPhase,
-                            pulse = pulsePhase,
-                            accent = champagne,
-                            secondary = emerald,
-                            isHandshaking = dir == SyncTransferDirection.HANDSHAKING
-                        )
-                    }
-                    SyncTransferDirection.SENDING -> {
-                        drawDirectionalEnergyStream(
-                            from = Offset(leftCenter.x + phoneW * 0.55f, leftCenter.y),
-                            to = Offset(rightCenter.x - phoneW * 0.55f, rightCenter.y),
-                            phase = streamPhase,
-                            pulse = pulsePhase,
-                            color = champagne,
-                            glowColor = Color(0xFFFFE5A8),
-                            leftToRight = true
-                        )
-                        // Emitter outward pulse on left phone
-                        drawRippleHalo(leftCenter, phoneH * 0.55f, streamPhase, champagne)
-                        drawRippleHalo(rightCenter, phoneH * 0.48f, (streamPhase + 0.5f) % 1f, champagne.copy(alpha = 0.7f))
-                    }
-                    SyncTransferDirection.RECEIVING -> {
-                        drawDirectionalEnergyStream(
-                            from = Offset(rightCenter.x - phoneW * 0.55f, rightCenter.y),
-                            to = Offset(leftCenter.x + phoneW * 0.55f, leftCenter.y),
-                            phase = streamPhase,
-                            pulse = pulsePhase,
-                            color = emerald,
-                            glowColor = Color(0xFFA7F3D0),
-                            leftToRight = false
-                        )
-                        // Absorption ripple around left phone (receiving!)
-                        drawRippleHalo(leftCenter, phoneH * 0.60f, (1f - streamPhase), emerald)
-                        drawRippleHalo(rightCenter, phoneH * 0.45f, streamPhase, emerald.copy(alpha = 0.65f))
-                    }
-                    SyncTransferDirection.DIFFING -> {
-                        drawDiffHelix(
-                            left = Offset(leftCenter.x + phoneW * 0.55f, leftCenter.y),
-                            right = Offset(rightCenter.x - phoneW * 0.55f, rightCenter.y),
-                            mid = midCenter,
-                            phase = streamPhase,
-                            champagne = champagne,
-                            emerald = emerald,
-                            sapphire = sapphire
-                        )
-                    }
-                    SyncTransferDirection.COMPLETED -> {
-                        val burst = phaseShockwave.value
+                val beamStart = leftX + 26.dp.toPx()
+                val beamEnd = rightX - 26.dp.toPx()
+                val beamSpan = (beamEnd - beamStart).coerceAtLeast(10f)
+
+                when (progress.direction) {
+                    SyncTransferDirection.SENDING, SyncTransferDirection.RECEIVING -> {
+                        val isSending = progress.direction == SyncTransferDirection.SENDING
+                        val dirSign = if (isSending) 1f else -1f
+                        val impactX = if (isSending) rightX else leftX
+                        val sourceX = if (isSending) leftX else rightX
+
+                        // 3 Braided Sinusoidal Plasma Energy Ribbons!
+                        for (ribbon in 0..2) {
+                            val amp = (6f + ribbon * 5.5f).dp.toPx()
+                            val freq = 2.0f + ribbon * 0.65f
+                            val phaseShift = ribbon * 2.1f
+                            val path = Path()
+                            val steps = 36
+                            for (s in 0..steps) {
+                                val t = s / steps.toFloat()
+                                val x = beamStart + beamSpan * t
+                                val envelope = sin(t * PI.toFloat()) // Taper smoothly into both phones
+                                val wave = sin((t * freq * 2f * PI.toFloat()) - dirSign * streamPhase * 2f * PI.toFloat() + phaseShift)
+                                val y = cy + wave * amp * envelope
+                                if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            val ribbonColor = if (ribbon == 0) Color.White else if (ribbon == 1) activeColor else secondaryColor
+                            drawPath(
+                                path = path,
+                                color = ribbonColor.copy(alpha = if (ribbon == 0) 0.55f else 0.32f),
+                                style = Stroke(width = if (ribbon == 0) 3.dp.toPx() else 5.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+
+                        // 18 High-Velocity Comet-Tailed Data Orbs!
+                        val cometCount = 18
+                        for (i in 0 until cometCount) {
+                            val rawT = (streamPhase * 1.4f + i / cometCount.toFloat()) % 1f
+                            val t = if (isSending) rawT else (1f - rawT)
+                            val laneOffset = ((i % 5) - 2) * 5.dp.toPx() * sin(t * PI.toFloat())
+                            val x = beamStart + beamSpan * t
+                            val y = cy + laneOffset + sin(t * 4f * PI.toFloat() + i) * 3.dp.toPx() * sin(t * PI.toFloat())
+                            val tailLen = (18f + (i % 3) * 8f).dp.toPx() * dirSign
+                            val tailStartX = (x - tailLen).coerceIn(beamStart, beamEnd)
+                            val edgeFade = sin(rawT * PI.toFloat()).coerceIn(0.15f, 1f)
+                            val orbColor = if (i % 3 == 0) goldHot else if (i % 2 == 0) activeColor else secondaryColor
+
+                            // Glowing comet tail
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    colors = if (isSending) {
+                                        listOf(Color.Transparent, orbColor.copy(alpha = 0.85f * edgeFade))
+                                    } else {
+                                        listOf(orbColor.copy(alpha = 0.85f * edgeFade), Color.Transparent)
+                                    },
+                                    startX = minOf(tailStartX, x),
+                                    endX = maxOf(tailStartX, x)
+                                ),
+                                start = Offset(tailStartX, y),
+                                end = Offset(x, y),
+                                strokeWidth = (3.4f - (i % 2) * 0.8f).dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            // Comet head glow + white hot core
+                            drawCircle(
+                                color = orbColor.copy(alpha = 0.45f * edgeFade),
+                                radius = 7.dp.toPx(),
+                                center = Offset(x, y)
+                            )
+                            drawCircle(
+                                color = Color.White.copy(alpha = 0.95f * edgeFade),
+                                radius = 2.6.dp.toPx(),
+                                center = Offset(x, y)
+                            )
+                        }
+
+                        // Energy Recoil & Impact Ripples on Target & Source Phones!
+                        for (r in 0..1) {
+                            val rp = (streamPhase + r * 0.5f) % 1f
+                            val radius = (22f + rp * 34f).dp.toPx()
+                            drawCircle(
+                                color = activeColor.copy(alpha = (1f - rp) * 0.65f),
+                                radius = radius,
+                                center = Offset(impactX, cy),
+                                style = Stroke(width = (3f - rp * 2f).dp.toPx())
+                            )
+                        }
                         drawCircle(
-                            color = emerald.copy(alpha = ((1f - burst) * 0.48f).coerceAtLeast(0f)),
-                            radius = (w * 0.42f) * burst,
-                            center = midCenter,
-                            style = Stroke(width = 4.5f)
+                            brush = Brush.radialGradient(
+                                colors = listOf(activeColor.copy(alpha = 0.45f), Color.Transparent),
+                                center = Offset(sourceX, cy),
+                                radius = 38.dp.toPx() * pulse
+                            ),
+                            radius = 38.dp.toPx() * pulse,
+                            center = Offset(sourceX, cy)
+                        )
+                    }
+
+                    SyncTransferDirection.DIFFING -> {
+                        // Interlocking Double-Helix DNA Energy Vortex converging into center prism!
+                        for (strand in 0..1) {
+                            val path = Path()
+                            val steps = 40
+                            for (s in 0..steps) {
+                                val t = s / steps.toFloat()
+                                val x = beamStart + beamSpan * t
+                                val phase = t * 4f * PI.toFloat() + streamPhase * 2f * PI.toFloat() + strand * PI.toFloat()
+                                val amp = 16.dp.toPx() * sin(t * PI.toFloat())
+                                val y = cy + sin(phase) * amp
+                                if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                            }
+                            val c = if (strand == 0) cyanPrimary else violetPrimary
+                            drawPath(
+                                path = path,
+                                color = c.copy(alpha = 0.85f),
+                                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+                            )
+                        }
+                        // 16 Swirling Dedup Particles orbiting the central prism
+                        for (p in 0 until 16) {
+                            val ang = (spinDeg * PI.toFloat() / 180f) + p * (2f * PI.toFloat() / 16f)
+                            val rad = (14f + (p % 4) * 7f).dp.toPx() * (0.85f + 0.15f * sin(streamPhase * 2f * PI.toFloat() + p))
+                            val px = midX + cos(ang) * rad
+                            val py = cy + sin(ang) * rad
+                            drawCircle(
+                                color = (if (p % 2 == 0) cyanPrimary else goldPrimary).copy(alpha = 0.85f),
+                                radius = 2.6.dp.toPx(),
+                                center = Offset(px, py)
+                            )
+                        }
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(Color.White, cyanPrimary, Color.Transparent),
+                                center = Offset(midX, cy),
+                                radius = 22.dp.toPx() * pulse
+                            ),
+                            radius = 22.dp.toPx() * pulse,
+                            center = Offset(midX, cy)
+                        )
+                    }
+
+                    SyncTransferDirection.COMPLETED -> {
+                        // Solid Luminous Emerald-Gold Bridge
+                        drawLine(
+                            brush = Brush.horizontalGradient(listOf(goldPrimary, emeraldPrimary, cyanPrimary)),
+                            start = Offset(beamStart, cy),
+                            end = Offset(beamEnd, cy),
+                            strokeWidth = 6.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            alpha = 0.32f
                         )
                         drawLine(
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(champagne.copy(alpha = 0.7f), emerald, champagne.copy(alpha = 0.7f)),
-                                startX = leftCenter.x,
-                                endX = rightCenter.x
-                            ),
-                            start = Offset(leftCenter.x + phoneW * 0.56f, leftCenter.y),
-                            end = Offset(rightCenter.x - phoneW * 0.56f, rightCenter.y),
-                            strokeWidth = 5f,
+                            brush = Brush.horizontalGradient(listOf(goldHot, Color.White, emeraldPrimary)),
+                            start = Offset(beamStart, cy),
+                            end = Offset(beamEnd, cy),
+                            strokeWidth = 2.6.dp.toPx(),
                             cap = StrokeCap.Round
+                        )
+                        // Celebratory Supernova Starburst + Expanding Shockwave!
+                        val b = completionBurst.value
+                        val ringR = (18f + b * 54f).dp.toPx()
+                        val fade = (1f - b).coerceIn(0f, 1f)
+                        if (fade > 0.01f) {
+                            drawCircle(
+                                color = emeraldPrimary.copy(alpha = fade * 0.85f),
+                                radius = ringR,
+                                center = Offset(midX, cy),
+                                style = Stroke(width = 4.dp.toPx() * fade)
+                            )
+                            for (k in 0 until 20) {
+                                val a = k * (2f * PI.toFloat() / 20f)
+                                drawLine(
+                                    color = (if (k % 2 == 0) goldHot else emeraldPrimary).copy(alpha = fade),
+                                    start = Offset(midX + cos(a) * ringR * 0.55f, cy + sin(a) * ringR * 0.55f),
+                                    end = Offset(midX + cos(a) * ringR * 1.15f, cy + sin(a) * ringR * 1.15f),
+                                    strokeWidth = 2.4.dp.toPx(),
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                        }
+                        // Glowing Emerald Seal Badge
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(emeraldPrimary, emeraldPrimary.copy(alpha = 0.25f), Color.Transparent),
+                                center = Offset(midX, cy),
+                                radius = 26.dp.toPx()
+                            ),
+                            radius = 26.dp.toPx(),
+                            center = Offset(midX, cy)
+                        )
+                        drawCircle(color = emeraldPrimary, radius = 15.dp.toPx(), center = Offset(midX, cy))
+                        val checkPath = Path().apply {
+                            moveTo(midX - 6.dp.toPx(), cy)
+                            lineTo(midX - 1.5.dp.toPx(), cy + 5.dp.toPx())
+                            lineTo(midX + 7.dp.toPx(), cy - 5.dp.toPx())
+                        }
+                        drawPath(checkPath, Color.White, style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round))
+                    }
+
+                    else -> {
+                        // CONNECTING / HANDSHAKING: Converging Quantum Lock-On Arcs!
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.18f),
+                            start = Offset(beamStart, cy),
+                            end = Offset(beamEnd, cy),
+                            strokeWidth = 1.6.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        // Left & Right seeking laser pulses racing toward center
+                        val seek = streamPhase
+                        val leftOrbX = beamStart + (beamSpan * 0.5f) * seek
+                        val rightOrbX = beamEnd - (beamSpan * 0.5f) * seek
+                        drawLine(
+                            brush = Brush.horizontalGradient(listOf(Color.Transparent, goldPrimary), beamStart, leftOrbX.coerceAtLeast(beamStart + 2f)),
+                            start = Offset(beamStart, cy),
+                            end = Offset(leftOrbX, cy),
+                            strokeWidth = 3.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            brush = Brush.horizontalGradient(listOf(cyanPrimary, Color.Transparent), rightOrbX, beamEnd.coerceAtLeast(rightOrbX + 2f)),
+                            start = Offset(rightOrbX, cy),
+                            end = Offset(beamEnd, cy),
+                            strokeWidth = 3.2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                        drawCircle(Color.White, 3.8.dp.toPx(), Offset(leftOrbX, cy))
+                        drawCircle(Color.White, 3.8.dp.toPx(), Offset(rightOrbX, cy))
+
+                        // Dual Counter-Rotating Gyroscope Rings at center
+                        val gyroR = 18.dp.toPx()
+                        drawArc(
+                            color = goldPrimary,
+                            startAngle = spinDeg,
+                            sweepAngle = 120f,
+                            useCenter = false,
+                            topLeft = Offset(midX - gyroR, cy - gyroR),
+                            size = Size(gyroR * 2, gyroR * 2),
+                            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = cyanPrimary,
+                            startAngle = -spinDeg * 1.4f,
+                            sweepAngle = 110f,
+                            useCenter = false,
+                            topLeft = Offset(midX - gyroR * 0.68f, cy - gyroR * 0.68f),
+                            size = Size(gyroR * 1.36f, gyroR * 1.36f),
+                            style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round)
                         )
                     }
                 }
 
-                // Draw Left Phone (Local) & Right Phone (Peer)
-                val leftActive = dir == SyncTransferDirection.SENDING ||
-                    dir == SyncTransferDirection.RECEIVING ||
-                    dir == SyncTransferDirection.COMPLETED
-                val rightActive = dir == SyncTransferDirection.SENDING ||
-                    dir == SyncTransferDirection.RECEIVING ||
-                    dir == SyncTransferDirection.HANDSHAKING ||
-                    dir == SyncTransferDirection.COMPLETED
-
-                drawSculptedPhoneNode(
-                    center = leftCenter,
-                    phoneW = phoneW,
-                    phoneH = phoneH,
-                    accent = when (dir) {
-                        SyncTransferDirection.RECEIVING -> emerald
-                        SyncTransferDirection.COMPLETED -> emerald
-                        else -> champagne
-                    },
-                    surfaceColor = phoneSurface,
-                    borderColor = phoneBorder,
-                    active = leftActive,
-                    progressRing = if (dir == SyncTransferDirection.SENDING || dir == SyncTransferDirection.RECEIVING) animatedFraction else 0f,
-                    pulse = pulsePhase
+                // Draw Sculpted Glowing Endpoint Phones (Local on Left, Peer on Right)
+                drawTransferNodePhone(
+                    center = Offset(leftX, cy),
+                    accent = goldPrimary,
+                    fillLevel = animatedFraction,
+                    isActive = progress.direction == SyncTransferDirection.SENDING || progress.direction == SyncTransferDirection.RECEIVING
                 )
-                drawSculptedPhoneNode(
-                    center = rightCenter,
-                    phoneW = phoneW,
-                    phoneH = phoneH,
-                    accent = when (dir) {
-                        SyncTransferDirection.SENDING -> champagne
-                        SyncTransferDirection.RECEIVING -> emerald
-                        SyncTransferDirection.COMPLETED -> emerald
-                        else -> sapphire
-                    },
-                    surfaceColor = phoneSurface,
-                    borderColor = phoneBorder,
-                    active = rightActive,
-                    progressRing = if (dir == SyncTransferDirection.SENDING) animatedFraction else 0f,
-                    pulse = 1f - pulsePhase
+                drawTransferNodePhone(
+                    center = Offset(rightX, cy),
+                    accent = emeraldPrimary,
+                    fillLevel = animatedFraction,
+                    isActive = progress.direction == SyncTransferDirection.SENDING || progress.direction == SyncTransferDirection.RECEIVING
                 )
             }
 
-            // Bottom labels anchored cleanly under the two phones
+            // Bottom Device Labels & Telemetry
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "本机 · $localLabel",
+                    text = "本机 · $localDeviceName",
                     style = MaterialTheme.typography.labelSmall,
-                    color = luma.textPrimary,
-                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFFDE68A),
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f)
                 )
-                Spacer(modifier = Modifier.width(12.dp))
+                if (telemetryLabel.isNotBlank()) {
+                    Text(
+                        text = telemetryLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                }
                 Text(
-                    text = peerLabel,
+                    text = progress.peerName.ifBlank { "对端手机" },
                     style = MaterialTheme.typography.labelSmall,
-                    color = luma.textSecondary,
-                    fontWeight = FontWeight.SemiBold,
+                    color = Color(0xFFA7F3D0),
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End
                 )
             }
         }
 
-        // Byte-level progress bar + live transfer telemetry
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Spacer(Modifier.height(10.dp))
+
+        // Luminous Glowing Progress Bar + Percentage
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .weight(1f)
                     .height(7.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(luma.glassSurface.copy(alpha = 0.85f))
+                    .background(Color.White.copy(alpha = 0.12f))
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(animatedFraction.coerceIn(0.05f, 1f))
+                        .fillMaxWidth(animatedFraction.coerceIn(0.06f, 1f))
                         .height(7.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    primaryAccent.copy(alpha = 0.72f),
-                                    primaryAccent
-                                )
-                            )
-                        )
+                        .background(Brush.horizontalGradient(listOf(activeColor, Color.White.copy(alpha = 0.9f), secondaryColor)))
                 )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = statusMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = luma.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (progress.totalBytes > 0L &&
-                    (dir == SyncTransferDirection.SENDING || dir == SyncTransferDirection.RECEIVING)
-                ) {
-                    Spacer(modifier = Modifier.width(10.dp))
-                    val pct = (progress.fraction * 100f).toInt().coerceIn(0, 100)
-                    Text(
-                        text = "${formatSyncBytes(progress.bytesTransferred)} / ${formatSyncBytes(progress.totalBytes)} · $pct%",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                        color = primaryAccent,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        if (!activeFailoverNote.isNullOrBlank()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(luma.champagne.copy(alpha = 0.14f))
-                    .border(0.8.dp, luma.champagne.copy(alpha = 0.42f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = "自动兜底切换：$activeFailoverNote",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.champagne,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+            Text(
+                text = "${(animatedFraction * 100).toInt()}%",
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = activeColor,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 }
 
-private fun DrawScope.drawDirectionalEnergyStream(
-    from: Offset,
-    to: Offset,
-    phase: Float,
-    pulse: Float,
-    color: Color,
-    glowColor: Color,
-    leftToRight: Boolean
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawTransferNodePhone(
+    center: Offset,
+    accent: Color,
+    fillLevel: Float,
+    isActive: Boolean
 ) {
-    val spanX = to.x - from.x
-    val arcLift = if (leftToRight) -size.height * 0.16f else size.height * 0.16f
+    val w = 36.dp.toPx()
+    val h = 62.dp.toPx()
+    val tl = Offset(center.x - w / 2f, center.y - h / 2f)
+    val cr = CornerRadius(10.dp.toPx())
 
-    // Soft outer plasma ribbon
-    val ribbonPath = Path().apply {
-        moveTo(from.x, from.y)
-        quadraticTo(
-            (from.x + to.x) * 0.5f,
-            from.y + arcLift,
-            to.x,
-            to.y
+    if (isActive) {
+        drawRoundRect(
+            color = accent.copy(alpha = 0.28f),
+            topLeft = Offset(tl.x - 4.dp.toPx(), tl.y - 4.dp.toPx()),
+            size = Size(w + 8.dp.toPx(), h + 8.dp.toPx()),
+            cornerRadius = CornerRadius(13.dp.toPx())
         )
     }
-    drawPath(
-        path = ribbonPath,
-        brush = Brush.linearGradient(
-            colors = listOf(color.copy(alpha = 0.15f), color.copy(alpha = 0.62f), color.copy(alpha = 0.15f)),
-            start = from,
-            end = to
-        ),
-        style = Stroke(width = 14f + 4f * pulse, cap = StrokeCap.Round)
-    )
-    drawPath(
-        path = ribbonPath,
-        brush = Brush.linearGradient(
-            colors = listOf(color.copy(alpha = 0.35f), glowColor.copy(alpha = 0.95f), color.copy(alpha = 0.35f)),
-            start = from,
-            end = to
-        ),
-        style = Stroke(width = 3.5f, cap = StrokeCap.Round)
+
+    drawRoundRect(
+        brush = Brush.verticalGradient(listOf(Color(0xFF28344B), Color(0xFF141B2B))),
+        topLeft = tl,
+        size = Size(w, h),
+        cornerRadius = cr
     )
 
-    // 14 directional kinetic light droplets moving smoothly from -> to
-    val dropletCount = 14
-    val control = Offset((from.x + to.x) * 0.5f, from.y + arcLift)
-    for (i in 0 until dropletCount) {
-        val t = (phase + i.toFloat() / dropletCount) % 1f
-        val pt = quadBezier(from, control, to, t)
-        val tailT = (t - 0.085f).coerceAtLeast(0f)
-        val tailPt = quadBezier(from, control, to, tailT)
+    // Animated energy liquid fill rising inside the phone glass!
+    val innerPad = 4.dp.toPx()
+    val innerH = (h - innerPad * 2) * fillLevel.coerceIn(0.08f, 1f)
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            listOf(accent.copy(alpha = 0.55f), accent.copy(alpha = 0.18f))
+        ),
+        topLeft = Offset(tl.x + innerPad, tl.y + h - innerPad - innerH),
+        size = Size(w - innerPad * 2, innerH),
+        cornerRadius = CornerRadius(6.dp.toPx())
+    )
 
-        val edgeFade = sin(t * PI).toFloat().coerceIn(0f, 1f)
-        val radius = (3.4f + 4.0f * edgeFade) * (if (i % 3 == 0) 1.25f else 0.9f)
+    // Specular border
+    drawRoundRect(
+        color = accent.copy(alpha = 0.90f),
+        topLeft = tl,
+        size = Size(w, h),
+        cornerRadius = cr,
+        style = Stroke(width = 1.6.dp.toPx())
+    )
 
-        // Feathered comet trail
+    // Top notch + glowing LED dot
+    drawLine(
+        color = Color.White.copy(alpha = 0.65f),
+        start = Offset(center.x - 6.dp.toPx(), tl.y + 6.dp.toPx()),
+        end = Offset(center.x + 6.dp.toPx(), tl.y + 6.dp.toPx()),
+        strokeWidth = 2.dp.toPx(),
+        cap = StrokeCap.Round
+    )
+    // Tiny data lines inside screen
+    for (row in 0..2) {
+        val y = tl.y + 18.dp.toPx() + row * 10.dp.toPx()
+        val halfW = if (row == 1) 7.dp.toPx() else 10.dp.toPx()
         drawLine(
-            brush = Brush.linearGradient(
-                colors = listOf(color.copy(alpha = 0f), color.copy(alpha = 0.78f * edgeFade)),
-                start = tailPt,
-                end = pt
-            ),
-            start = tailPt,
-            end = pt,
-            strokeWidth = radius * 1.15f,
+            color = Color.White.copy(alpha = 0.55f),
+            start = Offset(center.x - halfW, y),
+            end = Offset(center.x + halfW, y),
+            strokeWidth = 2.dp.toPx(),
             cap = StrokeCap.Round
         )
-        // Bright core droplet
-        drawCircle(
-            color = color.copy(alpha = 0.42f * edgeFade),
-            radius = radius * 1.9f,
-            center = pt
-        )
-        drawCircle(
-            color = glowColor.copy(alpha = 0.96f * edgeFade),
-            radius = radius,
-            center = pt
-        )
-    }
-
-    // 3 gliding directional chevron arrowheads along the center chord for instant directional legibility
-    val dirSign = if (leftToRight) 1f else -1f
-    for (c in 0 until 3) {
-        val ct = (phase + c * 0.333f) % 1f
-        val cx = from.x + spanX * ct
-        val cy = from.y + (arcLift * 0.5f) * sin(ct * PI).toFloat()
-        val alpha = sin(ct * PI).toFloat().coerceIn(0f, 1f) * 0.85f
-        val chevron = Path().apply {
-            moveTo(cx - dirSign * 7f, cy - 7f)
-            lineTo(cx + dirSign * 4f, cy)
-            lineTo(cx - dirSign * 7f, cy + 7f)
-        }
-        drawPath(
-            path = chevron,
-            color = glowColor.copy(alpha = alpha),
-            style = Stroke(width = 2.6f, cap = StrokeCap.Round)
-        )
     }
 }
 
-private fun DrawScope.drawHandshakeConduit(
-    left: Offset,
-    right: Offset,
-    mid: Offset,
-    phoneHalfW: Float,
-    phase: Float,
-    pulse: Float,
-    accent: Color,
-    secondary: Color,
-    isHandshaking: Boolean
-) {
-    val startL = Offset(left.x + phoneHalfW, left.y)
-    val startR = Offset(right.x - phoneHalfW, right.y)
-
-    // Twin magnetic probes converging toward center
-    val t = phase
-    val probeL = Offset(startL.x + (mid.x - startL.x) * t, left.y)
-    val probeR = Offset(startR.x + (mid.x - startR.x) * t, right.y)
-
-    drawLine(
-        brush = Brush.linearGradient(listOf(accent.copy(alpha = 0.1f), accent.copy(alpha = 0.85f)), startL, probeL),
-        start = startL,
-        end = probeL,
-        strokeWidth = 4.5f,
-        cap = StrokeCap.Round
-    )
-    drawLine(
-        brush = Brush.linearGradient(listOf(secondary.copy(alpha = 0.1f), secondary.copy(alpha = 0.85f)), startR, probeR),
-        start = startR,
-        end = probeR,
-        strokeWidth = 4.5f,
-        cap = StrokeCap.Round
-    )
-    drawCircle(color = accent, radius = 5.5f, center = probeL)
-    drawCircle(color = secondary, radius = 5.5f, center = probeR)
-
-    // Central HMAC shield resonance ring
-    val ringR = 16f + 6f * pulse
-    drawCircle(
-        color = (if (isHandshaking) secondary else accent).copy(alpha = 0.22f),
-        radius = ringR * 1.45f,
-        center = mid
-    )
-    drawCircle(
-        color = if (isHandshaking) secondary else accent,
-        radius = ringR,
-        center = mid,
-        style = Stroke(width = 2.6f)
-    )
-    // Spinning verification arc
-    drawArc(
-        color = Color.White.copy(alpha = 0.85f),
-        startAngle = phase * 360f,
-        sweepAngle = 110f,
-        useCenter = false,
-        topLeft = Offset(mid.x - ringR, mid.y - ringR),
-        size = Size(ringR * 2f, ringR * 2f),
-        style = Stroke(width = 3.2f, cap = StrokeCap.Round)
-    )
-}
-
-private fun DrawScope.drawDiffHelix(
-    left: Offset,
-    right: Offset,
-    mid: Offset,
-    phase: Float,
-    champagne: Color,
-    emerald: Color,
-    sapphire: Color
-) {
-    // Orbiting twin particles merging into central prism
-    val count = 10
-    for (i in 0 until count) {
-        val angle = (phase * 2f * PI + i * (2f * PI / count)).toFloat()
-        val rx = (right.x - left.x) * 0.28f
-        val ry = size.height * 0.17f
-        val pt = Offset(mid.x + cos(angle) * rx, mid.y + sin(angle) * ry)
-        val dotColor = if (i % 2 == 0) champagne else emerald
-        drawCircle(color = dotColor.copy(alpha = 0.3f), radius = 8.5f, center = pt)
-        drawCircle(color = dotColor, radius = 4.2f, center = pt)
-    }
-    // Central deduplication crystal
-    val d = 15f
-    val diamond = Path().apply {
-        moveTo(mid.x, mid.y - d)
-        lineTo(mid.x + d, mid.y)
-        lineTo(mid.x, mid.y + d)
-        lineTo(mid.x - d, mid.y)
-        close()
-    }
-    drawPath(path = diamond, color = sapphire.copy(alpha = 0.26f))
-    drawPath(path = diamond, color = sapphire, style = Stroke(width = 2.6f))
-}
-
-private fun DrawScope.drawRippleHalo(
-    center: Offset,
-    maxRadius: Float,
-    progress: Float,
-    color: Color
-) {
-    val r = maxRadius * (0.55f + 0.65f * progress)
-    val alpha = ((1f - progress) * 0.48f).coerceIn(0f, 0.48f)
-    drawCircle(
-        color = color.copy(alpha = alpha),
-        radius = r,
-        center = center,
-        style = Stroke(width = 2.4f)
-    )
-}
-
-private fun DrawScope.drawSculptedPhoneNode(
-    center: Offset,
-    phoneW: Float,
-    phoneH: Float,
-    accent: Color,
-    surfaceColor: Color,
-    borderColor: Color,
-    active: Boolean,
-    progressRing: Float,
-    pulse: Float
-) {
-    val topLeft = Offset(center.x - phoneW * 0.5f, center.y - phoneH * 0.5f)
-    val corner = CornerRadius(phoneW * 0.24f, phoneW * 0.24f)
-
-    // Soft glowing aura behind active phone
-    if (active) {
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(accent.copy(alpha = 0.28f + 0.10f * pulse), Color.Transparent),
-                center = center,
-                radius = phoneH * 0.78f
-            ),
-            radius = phoneH * 0.78f,
-            center = center
-        )
-    }
-
-    // Phone glass body
-    drawRoundRect(
-        color = surfaceColor.copy(alpha = 0.92f),
-        topLeft = topLeft,
-        size = Size(phoneW, phoneH),
-        cornerRadius = corner
-    )
-    drawRoundRect(
-        color = if (active) accent.copy(alpha = 0.85f) else borderColor,
-        topLeft = topLeft,
-        size = Size(phoneW, phoneH),
-        cornerRadius = corner,
-        style = Stroke(width = if (active) 2.5f else 1.5f)
-    )
-
-    // Dynamic island pill & ledger mini-bars inside the sculpted phone
-    val pillW = phoneW * 0.34f
-    drawRoundRect(
-        color = accent.copy(alpha = 0.55f),
-        topLeft = Offset(center.x - pillW * 0.5f, topLeft.y + phoneH * 0.11f),
-        size = Size(pillW, 4f),
-        cornerRadius = CornerRadius(4f, 4f)
-    )
-    for (row in 0 until 3) {
-        val barW = phoneW * (0.58f - row * 0.11f)
-        val barY = topLeft.y + phoneH * (0.34f + row * 0.16f)
-        drawRoundRect(
-            color = accent.copy(alpha = if (active) 0.52f - row * 0.1f else 0.22f),
-            topLeft = Offset(center.x - phoneW * 0.29f, barY),
-            size = Size(barW, 5f),
-            cornerRadius = CornerRadius(3f, 3f)
-        )
-    }
-
-    // Optional circular progress arc wrapping active phone
-    if (progressRing > 0.01f) {
-        val ringR = phoneH * 0.62f
-        drawArc(
-            color = accent.copy(alpha = 0.92f),
-            startAngle = -90f,
-            sweepAngle = 360f * progressRing.coerceIn(0.05f, 1f),
-            useCenter = false,
-            topLeft = Offset(center.x - ringR, center.y - ringR),
-            size = Size(ringR * 2f, ringR * 2f),
-            style = Stroke(width = 3.0f, cap = StrokeCap.Round)
-        )
-    }
-}
-
-private fun quadBezier(p0: Offset, p1: Offset, p2: Offset, t: Float): Offset {
-    val u = 1f - t
-    val x = u * u * p0.x + 2f * u * t * p1.x + t * t * p2.x
-    val y = u * u * p0.y + 2f * u * t * p1.y + t * t * p2.y
-    return Offset(x, y)
-}
-
-internal fun formatSyncBytes(bytes: Long): String {
-    if (bytes < 1024L) return "${bytes}B"
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) return String.format(Locale.US, "%.1fKB", kb)
-    return String.format(Locale.US, "%.2fMB", kb / 1024.0)
+private fun formatCompactBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+    bytes >= 1024L -> String.format(Locale.US, "%.1f KB", bytes / 1024f)
+    else -> "${bytes} B"
 }

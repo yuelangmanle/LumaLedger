@@ -2,6 +2,21 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [5.0.0] - Build 27 (2026-12)
+
+### Dual-Phone Sync Engine v5 Overhaul: P2P AI API Encrypted Sync, True Offline QR Decoding, Exclusive Luma Radar, Dual-Engine Tap & Hyper-Kinetic Liquid Glass Animations
+- **Phone-to-Phone Encrypted AI API Configuration Sync (`SyncModelsAndDiffEngine.kt` / `LocalSecureStore.kt` / `FinanceRepository.kt` / `DualPhoneSyncCoordinator.kt` / `DualPhoneSyncScreen.kt` / `DualPhoneSyncCards.kt`)**:
+  - Added first-class P2P dual-phone sync for custom AI API profiles (provider name, BaseURL, API key, model list, vision flags, plus optional scenario routing & cloud multi-model pool) with 1-tap content presets (**账单与账户** | **账单 + API** | **仅同步 API**).
+  - Enforced strict Protocol v2 **AES-256-GCM + HMAC-SHA256** transport whenever API profiles are transmitted (refusing plaintext downgrade), added smart deduplication & update diffing with masked API key preview (`sk-a1••••f9`) before commit, and re-encrypts every imported API key immediately under the receiving device's own Android Keystore key.
+- **Pure-Kotlin Offline QR Code Decoder (`LumaQrCodeDecoder.kt` / `DualPhoneOpticalScannerDialog.kt`)**:
+  - Built a zero-dependency ISO/IEC 18004 QR decoder (Versions 1–10, HybridBinarizer + Otsu fallback, 1:1:3:1:1 finder detection, alignment refinement, 3×3 perspective homography, BCH format decode, and full GF(256) Reed-Solomon error correction) decoding full multi-channel `luma://sync?v=2&...` tickets directly from CameraX YUV frames and gallery screenshots.
+- **Exclusive Luma-Only Deduplicated Radar & Direct 6-Digit PIN Connect (`LumaBleDiscoveryEngine.kt` / `NearFieldSyncTransports.kt` / `DualPhoneSyncCoordinator.kt`)**:
+  - Added exclusive 128-bit BLE Service UUID (`9a7b4f00-4c55-4d41-5359-4e4300000001`) + GATT endpoint metadata (never broadcasting plaintext PINs), exclusive Wi-Fi Direct DNS-SD (`_lumaledger._tcp`) with Android 10+ deterministic custom Group Owner & strict `192.168.49.x` P2P socket routing, and strict `wlan*`/`ap*` Wi-Fi allowlist filtering (rejecting cellular `rmnet*`/`ccmni*` & VPN `tun*` IPs).
+  - Deduplicates multi-channel discoveries by `deviceId` into unified peer cards and supports direct 6-digit PIN auto-matching via non-reversible `pinHash` across LAN/BLE/Wi-Fi Direct with zero IP typing.
+- **Dual-Engine "碰一碰" & Hyper-Kinetic Liquid Glass Animations (`LumaNfcHceService.kt` / `DualPhoneSyncAnimations.kt` / `DualPhoneTransferAnimation.kt`)**:
+  - Added lock-free in-place HCE ticket URI updates + Android 15 `setDiscoveryTechnology(FLAG_READER_DISABLE, FLAG_LISTEN_NFC_PASSIVE_A)` alongside a BLE Ultra-Close Magnetic Proximity (`RSSI >= -48 dBm`) second engine to eliminate HyperOS transit-card hijacking.
+  - Reimagined both `NfcMagneticTapStage` and `SyncTransferBeamStage` with dark luminous Liquid Glass canvases, swirling dual-aurora nebulae, braided plasma ribbons, 18 comet-tailed energy orbs, double-helix DNA dedup vortex, supernova burst, and live `MB/s` throughput telemetry.
+
 ## [4.4.0] - Build 26 (2026-12)
 
 ### Bank-Grade Custom REST / WebDAV API Sync & One-Sentence AI Parse Responsiveness Overhaul

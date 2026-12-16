@@ -192,23 +192,37 @@ object LumaNfcController {
     }
 
     /**
+     * Updates the active HCE payload in place WITHOUT tearing down or re-binding preferred service.
+     */
+    fun updateHostTicketUri(ticketUri: String) {
+        LumaNfcHceService.activeTicketUri = ticketUri
+    }
+
+    /**
      * Host phone enables private-AID HCE broadcast:
-     *  - Explicitly disables ReaderMode FIRST (critical so NFC chip switches into card emulation mode!)
-     *  - Registers AID dynamically AND binds foreground preferred service (required on HyperOS/MIUI/ColorOS)
+     *  - Explicitly disables ReaderMode FIRST so the NFC controller enters pure Card Emulation mode.
+     *  - On Android 15+ (API 35+, including Xiaomi HyperOS 2/3), invokes `setDiscoveryTechnology`
+     *    with `FLAG_READER_DISABLE` + `FLAG_LISTEN_NFC_PASSIVE_A` so the chip stops polling and
+     *    routes Type-A SELECT straight to our foreground HCE service instead of eSE transit cards.
+     *  - Uses static XML AID registration + `setPreferredService` without redundant `registerAidsForService`
+     *    (which can reset the AID routing table on HyperOS/MIUI).
      */
     fun enableHostTapBroadcast(activity: Activity, ticketUri: String) {
         LumaNfcHceService.activeTicketUri = ticketUri
         val adapter = runCatching { NfcAdapter.getDefaultAdapter(activity) }.getOrNull() ?: return
         runCatching { adapter.disableReaderMode(activity) }
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            runCatching {
+                adapter.setDiscoveryTechnology(
+                    activity,
+                    NfcAdapter.FLAG_READER_DISABLE,
+                    NfcAdapter.FLAG_LISTEN_NFC_PASSIVE_A
+                )
+            }.onFailure { Log.d(TAG, "setDiscoveryTechnology(listen) skipped: ${it.message}") }
+        }
         val component = ComponentName(activity, LumaNfcHceService::class.java)
         runCatching {
-            val ce = CardEmulation.getInstance(adapter)
-            ce?.registerAidsForService(
-                component,
-                CardEmulation.CATEGORY_OTHER,
-                listOf(LumaNfcHceService.AID_HEX)
-            )
-            ce?.setPreferredService(activity, component)
+            CardEmulation.getInstance(adapter)?.setPreferredService(activity, component)
         }.onFailure { Log.w(TAG, "setPreferredService failed: ${it.message}") }
     }
 
@@ -218,14 +232,16 @@ object LumaNfcController {
         runCatching {
             CardEmulation.getInstance(adapter)?.unsetPreferredService(activity)
         }
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            runCatching { adapter.resetDiscoveryTechnology(activity) }
+        }
     }
 
     /**
      * Reader/Receiver phone enables in-app ReaderMode ONLY while inside Sync Hub:
-     *  - Uses `EXTRA_READER_PRESENCE_CHECK_DELAY = 2000ms` so multi-chunk IsoDep APDU transfers never drop mid-flight.
+     *  - Uses `EXTRA_READER_PRESENCE_CHECK_DELAY = 2500ms` so multi-chunk IsoDep APDU transfers never drop mid-flight.
      *  - Uses `FLAG_READER_SKIP_NDEF_CHECK | FLAG_READER_NO_PLATFORM_SOUNDS` so stray transit/door cards stay silent.
-     *  - Emits [onProximityNotice] when another Android phone is felt but isn't yet broadcasting as Host,
-     *    so the user gets immediate tactile feedback instead of wondering why nothing happened!
+     *  - Emits [onProximityNotice] when another Android phone is felt but isn't yet broadcasting as Host.
      */
     fun enableReaderMode(
         activity: Activity,
@@ -234,12 +250,15 @@ object LumaNfcController {
     ) {
         val adapter = runCatching { NfcAdapter.getDefaultAdapter(activity) }.getOrNull() ?: return
         if (!adapter.isEnabled) return
+        if (android.os.Build.VERSION.SDK_INT >= 35) {
+            runCatching { adapter.resetDiscoveryTechnology(activity) }
+        }
         val flags = NfcAdapter.FLAG_READER_NFC_A or
             NfcAdapter.FLAG_READER_NFC_B or
             NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK or
             NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS
         val extras = Bundle().apply {
-            putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 2000)
+            putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY, 2500)
         }
         runCatching {
             adapter.enableReaderMode(activity, { tag ->

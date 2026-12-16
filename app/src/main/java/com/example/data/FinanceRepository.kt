@@ -1676,16 +1676,22 @@ class FinanceRepository(
         deviceName: String,
         scope: com.example.sync.SyncScopeOptions
     ): com.example.sync.SyncSnapshotPayload {
-        val ledgers = dao.getLedgersOnce()
-        val accounts = dao.getAccountsOnce()
-        val txs = dao.getAllTransactionsOnce()
         val prefs = secureStore.getPreferencesOnce()
+        val ledgers = if (scope.includeLedgerData) dao.getLedgersOnce() else emptyList()
+        val accounts = if (scope.includeLedgerData) dao.getAccountsOnce() else emptyList()
+        val txs = if (scope.includeLedgerData) dao.getAllTransactionsOnce() else emptyList()
+        val txDtos = if (scope.includeLedgerData) {
+            com.example.sync.SyncFingerprint.toSyncTxDtos(ledgers, accounts, txs)
+        } else emptyList()
+        val apiProfiles = if (scope.includeApiProfiles) {
+            secureStore.exportCustomApiProfilesForEncryptedSync()
+        } else emptyList()
 
-        val txDtos = com.example.sync.SyncFingerprint.toSyncTxDtos(ledgers, accounts, txs)
         return com.example.sync.SyncSnapshotPayload(
-            protocolVersion = 1,
+            protocolVersion = 2,
             deviceName = deviceName,
             exportedAt = System.currentTimeMillis(),
+            includeLedgerData = scope.includeLedgerData,
             ledgers = ledgers.map {
                 com.example.sync.SyncLedgerDto(
                     name = it.name,
@@ -1711,15 +1717,23 @@ class FinanceRepository(
             customTags = if (scope.includeCategoriesAndTags) prefs.customTags else emptyList(),
             includeRulesAndMemory = scope.includeRulesAndMemory,
             customRules = if (scope.includeRulesAndMemory) prefs.customRules else emptyList(),
-            learnedRules = if (scope.includeRulesAndMemory) prefs.learnedRules else emptyList()
+            learnedRules = if (scope.includeRulesAndMemory) prefs.learnedRules else emptyList(),
+            includeApiProfiles = scope.includeApiProfiles,
+            apiProfiles = apiProfiles,
+            apiRouting = if (scope.includeApiProfiles) prefs.routing else null,
+            cloudModelPool = if (scope.includeApiProfiles) prefs.cloudModelPool else null
         )
     }
 
     suspend fun applySyncMerge(
         diff: com.example.sync.SyncDiffReport,
-        balancePolicy: com.example.sync.AccountBalanceMergePolicy
+        balancePolicy: com.example.sync.AccountBalanceMergePolicy,
+        importApiProfiles: Boolean = true,
+        importApiRoutingAndPool: Boolean = false
     ): com.example.sync.SyncCommitSummary {
-        val dbSummary = db.withTransaction {
+        val dbSummary = if (diff.newLedgers.isEmpty() && diff.newAccounts.isEmpty() && diff.newTransactions.isEmpty()) {
+            Triple(0, 0, 0)
+        } else db.withTransaction {
             val existingLedgers = dao.getLedgersOnce().toMutableList()
             val ledgerIdByKey = existingLedgers
                 .associate { com.example.sync.SyncFingerprint.normalizeKey(it.name) to it.id }
@@ -1919,6 +1933,16 @@ class FinanceRepository(
             newLearnedRules = diff.newLearnedRules
         )
 
+        // Merge user-confirmed P2P synced AI API profiles (immediately re-encrypted by this phone's Keystore)
+        val (addedApi, updatedApi) = if (importApiProfiles && diff.hasApiChanges) {
+            secureStore.mergeSyncedApiProfiles(
+                diffs = diff.apiProfileDiffs,
+                incomingRouting = diff.incomingApiRouting,
+                incomingPool = diff.incomingCloudModelPool,
+                applyRoutingAndPool = importApiRoutingAndPool
+            )
+        } else 0 to 0
+
         return com.example.sync.SyncCommitSummary(
             importedTxCount = dbSummary.first,
             skippedDuplicateCount = diff.totalDuplicateTxCount,
@@ -1929,6 +1953,9 @@ class FinanceRepository(
             importedTagCount = diff.newCustomTags.size,
             importedRuleCount = diff.newCustomRules.size,
             importedLearnedCount = diff.newLearnedRules.size,
+            importedApiProfileCount = addedApi,
+            updatedApiProfileCount = updatedApi,
+            skippedDuplicateApiCount = diff.duplicateApiProfileCount,
             peerDeviceName = diff.peerDeviceName
         )
     }

@@ -72,13 +72,39 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ApiSyncScreen(
     syncState: ApiSyncUiState,
     coordinator: ApiSyncCoordinator,
     onShowToast: (String, Boolean) -> Unit,
     onDismiss: () -> Unit
+) {
+    BackHandler(onBack = onDismiss)
+    LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
+        ApiSyncEmbeddedPane(
+            syncState = syncState,
+            coordinator = coordinator,
+            onShowToast = onShowToast,
+            showHeader = true,
+            onDismiss = onDismiss,
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ApiSyncEmbeddedPane(
+    syncState: ApiSyncUiState,
+    coordinator: ApiSyncCoordinator,
+    onShowToast: (String, Boolean) -> Unit,
+    showHeader: Boolean = false,
+    onDismiss: () -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
@@ -149,17 +175,12 @@ fun ApiSyncScreen(
         }
     }
 
-    BackHandler(onBack = onDismiss)
-    LumaAmbientBackdrop(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding(),
-            contentPadding = PaddingValues(start = 16.dp, top = 14.dp, end = 16.dp, bottom = 56.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
+    LazyColumn(
+        modifier = modifier,
+        contentPadding = PaddingValues(start = 16.dp, top = if (showHeader) 14.dp else 6.dp, end = 16.dp, bottom = 56.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (showHeader) {
             item {
                 LumaModalHeader(
                     eyebrow = "ENCRYPTED API SYNC",
@@ -168,6 +189,7 @@ fun ApiSyncScreen(
                     onDismiss = onDismiss
                 )
             }
+        }
 
             // 1. Security Posture Hero Card
             item {
@@ -718,7 +740,6 @@ fun ApiSyncScreen(
             }
         }
     }
-}
 
 @Composable
 private fun SecurityPostureBadge(label: String, active: Boolean) {

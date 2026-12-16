@@ -555,9 +555,13 @@ class DualPhoneSyncEngineTest {
     @Test
     fun udpLanBeaconAndMaskedMacFilteringWorkReliably() {
         val packet = NearFieldSyncEngine.encodeUdpBeaconPayload(
-            deviceName = "Pixel 9 Pro",
-            lanIp = "192.168.31.66",
-            tcpPort = 39482
+            SyncPairingTicket(
+                deviceId = "pixel9pro_dev_01",
+                deviceName = "Pixel 9 Pro",
+                hostIp = "192.168.31.66",
+                port = 39482,
+                pin = "123456"
+            )
         )
         val raw = String(packet, Charsets.UTF_8)
 
@@ -666,8 +670,10 @@ class DualPhoneSyncEngineTest {
         assertTrue("Host must emit multiple 4KB RECEIVING ticks (got ${hostRecvUpdates.size})", hostRecvUpdates.size >= 5)
         assertTrue("Client must emit multiple 4KB SENDING ticks (got ${clientSendUpdates.size})", clientSendUpdates.size >= 5)
         assertTrue("Client must emit multiple 4KB RECEIVING ticks (got ${clientRecvUpdates.size})", clientRecvUpdates.size >= 5)
-        assertEquals(bigPayload.size.toLong(), clientSendUpdates.last())
-        assertEquals(bigPayload.size.toLong(), clientRecvUpdates.last())
+        // Protocol v2 wraps snapshot bytes in AES-256-GCM: 4B "LGC2" + 12B IV + 16B GCM auth tag = +32 bytes on the wire
+        val expectedWireBytes = bigPayload.size.toLong() + 32L
+        assertEquals(expectedWireBytes, clientSendUpdates.last())
+        assertEquals(expectedWireBytes, clientRecvUpdates.last())
         assertEquals(clientSendUpdates.sorted(), clientSendUpdates)
         assertEquals(clientRecvUpdates.sorted(), clientRecvUpdates)
     }

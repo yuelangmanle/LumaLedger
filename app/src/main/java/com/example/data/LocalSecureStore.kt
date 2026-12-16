@@ -1149,6 +1149,187 @@ class LocalSecureStore(private val context: Context) {
         }
     }
 
+    /**
+     * Exports custom (non-built-in) AI API profiles in memory for Protocol v2 AES-256-GCM
+     * dual-phone encrypted sync. Plaintext keys are NEVER logged or written to disk.
+     */
+    suspend fun exportCustomApiProfilesForEncryptedSync(): List<com.example.sync.SyncApiProfileDto> {
+        val prefs = getPreferencesOnce()
+        return prefs.apiProfiles
+            .filter { !it.isBuiltIn && it.baseUrl.isNotBlank() }
+            .map { p ->
+                com.example.sync.SyncApiProfileDto(
+                    id = p.id,
+                    name = p.name,
+                    baseUrl = p.baseUrl,
+                    modelName = p.modelName,
+                    models = p.effectiveModels,
+                    visionModels = p.visionModels,
+                    providerType = p.providerType,
+                    sourceTag = p.sourceTag,
+                    rawApiKey = decryptSecret(p.encryptedApiKey),
+                    enableThinking = p.enableThinking,
+                    supportsVision = p.supportsVision
+                )
+            }
+    }
+
+    /**
+     * Merges user-confirmed P2P synced AI API profiles onto this device, immediately re-encrypting
+     * every incoming API key using THIS device's own Android Keystore AES-256-GCM key.
+     * Returns `(addedCount, updatedCount)`.
+     */
+    suspend fun mergeSyncedApiProfiles(
+        diffs: List<com.example.sync.SyncApiProfileDiffItem>,
+        incomingRouting: ScenarioRouting? = null,
+        incomingPool: CloudModelPoolConfig? = null,
+        applyRoutingAndPool: Boolean = false
+    ): Pair<Int, Int> {
+        if (diffs.isEmpty() && !applyRoutingAndPool) return 0 to 0
+
+        val current = getPreferencesOnce().apiProfiles.filter { !it.isBuiltIn }.toMutableList()
+        val idRemap = mutableMapOf<String, String>()
+        var added = 0
+        var updated = 0
+
+        diffs.forEach { item ->
+            val incoming = item.profile
+            val matchIdx = when {
+                !item.existingLocalProfileId.isNullOrBlank() ->
+                    current.indexOfFirst { it.id == item.existingLocalProfileId }
+                else -> current.indexOfFirst {
+                    it.id == incoming.id ||
+                        (it.baseUrl.trim().trimEnd('/').equals(incoming.normalizedBaseUrl, ignoreCase = true) &&
+                            com.example.sync.SyncFingerprint.normalizeKey(it.name) ==
+                            com.example.sync.SyncFingerprint.normalizeKey(incoming.name))
+                }
+            }
+
+            if (matchIdx >= 0) {
+                val prev = current[matchIdx]
+                val mergedModels = LinkedHashSet<String>().apply {
+                    addAll(prev.effectiveModels)
+                    addAll(incoming.effectiveModels)
+                }.toList()
+                val mergedVision = (prev.visionModels + incoming.visionModels).toMutableSet().apply {
+                    mergedModels.forEach { m -> if (ApiProfile.inferModelSupportsVision(m)) add(m) }
+                }
+                val nextKey = if (incoming.rawApiKey.isNotBlank()) {
+                    encryptSecret(incoming.rawApiKey.trim())
+                } else {
+                    prev.encryptedApiKey
+                }
+                val primaryModel = incoming.modelName.ifBlank { prev.modelName }.ifBlank { mergedModels.firstOrNull().orEmpty() }
+                current[matchIdx] = prev.copy(
+                    name = incoming.name.ifBlank { prev.name },
+                    baseUrl = incoming.baseUrl.trim(),
+                    modelName = primaryModel,
+                    models = mergedModels,
+                    visionModels = mergedVision,
+                    providerType = incoming.providerType.ifBlank { prev.providerType },
+                    sourceTag = incoming.sourceTag.ifBlank { prev.sourceTag },
+                    encryptedApiKey = nextKey,
+                    enableThinking = incoming.enableThinking,
+                    supportsVision = incoming.supportsVision || mergedVision.isNotEmpty()
+                )
+                idRemap[incoming.id] = prev.id
+                updated++
+            } else {
+                val models = incoming.effectiveModels
+                val vision = incoming.visionModels.toMutableSet().apply {
+                    models.forEach { m -> if (ApiProfile.inferModelSupportsVision(m)) add(m) }
+                }
+                val newId = if (incoming.id.isNotBlank() && current.none { it.id == incoming.id }) {
+                    incoming.id
+                } else {
+                    "sync_api_${java.util.UUID.randomUUID().toString().take(8)}"
+                }
+                current.add(
+                    ApiProfile(
+                        id = newId,
+                        name = incoming.name.trim().ifBlank { "双机同步 API" },
+                        engineType = AiEngineType.CUSTOM_CLOUD_API,
+                        baseUrl = incoming.baseUrl.trim(),
+                        modelName = incoming.modelName.trim().ifBlank { models.firstOrNull().orEmpty() },
+                        models = models,
+                        visionModels = vision,
+                        providerType = incoming.providerType,
+                        sourceTag = incoming.sourceTag,
+                        encryptedApiKey = if (incoming.rawApiKey.isNotBlank()) encryptSecret(incoming.rawApiKey.trim()) else "",
+                        enableThinking = incoming.enableThinking,
+                        supportsVision = incoming.supportsVision || vision.isNotEmpty(),
+                        isBuiltIn = false
+                    )
+                )
+                idRemap[incoming.id] = newId
+                added++
+            }
+        }
+
+        if (diffs.isNotEmpty()) {
+            persistCustomProfiles(current)
+        }
+
+        if (applyRoutingAndPool) {
+            val validProfileIds = (defaultApiProfiles() + current).mapTo(HashSet()) { it.id }
+
+            fun remapRoute(rawRoute: String): String {
+                val pair = ApiProfile.extractCloudModelRoute(rawRoute)
+                if (pair != null) {
+                    val mappedId = idRemap[pair.first] ?: pair.first
+                    return if (mappedId in validProfileIds) ApiProfile.cloudModelRouteId(mappedId, pair.second) else rawRoute
+                }
+                val mappedId = idRemap[rawRoute] ?: rawRoute
+                return mappedId
+            }
+
+            fun isResolvableRoute(route: String): Boolean {
+                if (route == ApiProfile.BUILTIN_GEMINI_ID ||
+                    route == ApiProfile.LOCAL_LLM_ID ||
+                    route == ApiProfile.MLKIT_OFFLINE_OCR_ID ||
+                    route == ApiProfile.CLOUD_POOL_ROUTE_ID ||
+                    route.startsWith(ApiProfile.LOCAL_MODEL_PREFIX)
+                ) return true
+                val pair = ApiProfile.extractCloudModelRoute(route)
+                return if (pair != null) pair.first in validProfileIds else route in validProfileIds
+            }
+
+            incomingRouting?.let { r ->
+                context.lumaDataStore.edit { prefs ->
+                    remapRoute(r.advisorProfileId).takeIf(::isResolvableRoute)?.let { prefs[Keys.ROUTING_ADVISOR] = it }
+                    remapRoute(r.batchParseProfileId).takeIf(::isResolvableRoute)?.let { prefs[Keys.ROUTING_BATCH] = it }
+                    remapRoute(r.receiptOcrProfileId).takeIf(::isResolvableRoute)?.let { prefs[Keys.ROUTING_RECEIPT] = it }
+                    remapRoute(r.autoNotifyProfileId).takeIf(::isResolvableRoute)?.let { prefs[Keys.ROUTING_NOTIFY] = it }
+                }
+            }
+
+            incomingPool?.let { pool ->
+                val remappedRoutes = pool.routeIds.map(::remapRoute).filter(::isResolvableRoute).distinct()
+                val remappedUses = buildMap {
+                    pool.usesPerRoute.forEach { (k, v) ->
+                        val rk = remapRoute(k)
+                        if (rk in remappedRoutes) put(rk, v)
+                    }
+                }
+                val remappedVis = buildMap {
+                    pool.visionOverrides.forEach { (k, v) ->
+                        val rk = remapRoute(k)
+                        if (rk in remappedRoutes) put(rk, v)
+                    }
+                }
+                saveCloudModelPool(
+                    pool.copy(
+                        routeIds = remappedRoutes,
+                        usesPerRoute = remappedUses,
+                        visionOverrides = remappedVis
+                    )
+                )
+            }
+        }
+
+        return added to updated
+    }
+
     // ---- Dual-Phone Sync Persistent Device Identity & Trusted Devices ----
 
     val trustedSyncDevicesFlow: Flow<List<com.example.sync.TrustedSyncDevice>> = context.lumaDataStore.data

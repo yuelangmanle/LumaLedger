@@ -14,7 +14,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,12 +24,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,710 +40,563 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sync.LumaQrCodeGenerator
-import com.example.sync.SyncPairingTicket
-import com.example.sync.SyncTransportChannel
-import com.example.ui.components.LumaIcons
-import com.example.ui.components.lumaLiquidGlass
-import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Physical & tactile NFC Tap-to-Pair stage:
- *  - Two frosted-glass phone silhouettes gliding back-to-back toward the top-rear NFC coil zone
- *  - Staggered concentric magnetic induction waves (calm breathing in standby, energetic while hosting)
- *  - Explosive magnetic lock-in shockwave burst + haptic pulse whenever [handshakeEventId] fires
+ * Hyper-kinetic Apple NameDrop / Liquid Glass Magnetic Proximity & NFC Tap Stage (v5.0.0).
+ * Renders a deep luminous obsidian-glass canvas with multi-layer aurora nebula blooms,
+ * 4 prismatic sonar shockwaves, sculpted 3D-tilted translucent glass phones with specular sweeps,
+ * elastic magnetic snap-together physics, and a 16-spark radial chromatic burst on handshake.
  */
 @Composable
 fun NfcMagneticTapStage(
     isHosting: Boolean,
     isConnecting: Boolean,
+    isProximityLocked: Boolean = false,
+    handshakeEventId: Long,
     nfcAvailable: Boolean,
     nfcEnabled: Boolean,
-    handshakeEventId: Long,
-    activeChannels: List<SyncTransportChannel>,
+    badgeText: String,
+    subtitle: String,
     modifier: Modifier = Modifier
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
-    val infinite = rememberInfiniteTransition(label = "nfc_magnetic_stage")
+    val infinite = rememberInfiniteTransition(label = "magnetic_nfc_stage")
 
     val wavePhase by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isHosting || isConnecting) 1900 else 2800, easing = LinearEasing),
+            animation = tween(
+                durationMillis = when {
+                    isConnecting || isProximityLocked -> 950
+                    isHosting -> 1500
+                    else -> 2400
+                },
+                easing = LinearEasing
+            ),
             repeatMode = RepeatMode.Restart
         ),
-        label = "nfc_wave_phase"
+        label = "wave_phase"
     )
-
-    val approachCycle by infinite.animateFloat(
+    val orbitAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = if (isHosting || isConnecting) 4200 else 8000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "orbit_angle"
+    )
+    val floatCycle by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = if (isHosting) 2400 else 3200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse
         ),
-        label = "nfc_approach"
+        label = "float_cycle"
     )
 
-    val shockwave = remember { Animatable(1f) }
-    LaunchedEffect(handshakeEventId) {
-        if (handshakeEventId > 0L) {
+    val shockwave = remember { Animatable(0f) }
+    val snapImpulse = remember { Animatable(0f) }
+
+    LaunchedEffect(handshakeEventId, isProximityLocked) {
+        if (handshakeEventId > 0L || isProximityLocked) {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-            shockwave.snapTo(0f)
-            shockwave.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(durationMillis = 780, easing = FastOutSlowInEasing)
+            snapImpulse.snapTo(1f)
+            shockwave.snapTo(0.01f)
+            shockwave.animateTo(1f, animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing))
+            snapImpulse.animateTo(
+                0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessLow
+                )
             )
+            shockwave.snapTo(0f)
         }
     }
 
-    val accent = when {
-        !nfcAvailable || !nfcEnabled -> luma.textTertiary
-        isConnecting -> luma.incomeGreen
-        isHosting -> luma.champagne
-        else -> luma.champagne.copy(alpha = 0.88f)
+    val pullTogether by animateFloatAsState(
+        targetValue = when {
+            isConnecting -> 1f
+            isProximityLocked -> 0.88f
+            isHosting -> 0.42f
+            else -> 0.08f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "magnetic_pull"
+    )
+
+    val primaryGlow = when {
+        isProximityLocked || isConnecting -> Color(0xFF34D399) // Vivid Emerald
+        isHosting -> Color(0xFFE8C07D) // Luminous Champagne Gold
+        else -> Color(0xFF60A5FA) // Sapphire Aura
     }
-    val secondaryGlow = if (isConnecting) luma.champagne else luma.incomeGreen
-    val glassFill = luma.glassSurface
-    val glassStroke = luma.glassBorderSubtle
+    val secondaryGlow = when {
+        isProximityLocked || isConnecting -> Color(0xFF38BDF8) // Cyan
+        isHosting -> Color(0xFFF59E0B) // Warm Amber
+        else -> Color(0xFFA78BFA) // Violet Nebula
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(206.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .height(236.dp)
+            .clip(RoundedCornerShape(26.dp))
             .background(
-                Brush.radialGradient(
+                Brush.linearGradient(
                     colors = listOf(
-                        accent.copy(alpha = if (isHosting || isConnecting) 0.16f else 0.09f),
-                        Color.Transparent
+                        Color(0xFF0E1320),
+                        Color(0xFF151C2F),
+                        Color(0xFF0D141D)
                     )
                 )
             )
             .border(
-                width = 0.9.dp,
+                width = 1.dp,
                 brush = Brush.linearGradient(
-                    colors = listOf(
-                        accent.copy(alpha = 0.42f),
-                        glassStroke.copy(alpha = 0.35f),
-                        secondaryGlow.copy(alpha = 0.25f)
+                    listOf(
+                        primaryGlow.copy(alpha = 0.52f),
+                        Color.White.copy(alpha = 0.14f),
+                        secondaryGlow.copy(alpha = 0.42f)
                     )
                 ),
-                shape = RoundedCornerShape(24.dp)
+                shape = RoundedCornerShape(26.dp)
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width * 0.5f
             val cy = size.height * 0.52f
-            val minDim = size.minDimension
+            val minDim = minOf(size.width, size.height)
+            val effectivePull = (pullTogether + snapImpulse.value * 0.35f).coerceIn(0f, 1.15f)
 
-            // 1. Ambient magnetic core glow
+            // 1. Swirling Dual-Aurora Nebula Bloom
+            val orbitRad = orbitAngle * (PI.toFloat() / 180f)
+            val nebulaShiftX = cos(orbitRad) * 26.dp.toPx()
+            val nebulaShiftY = sin(orbitRad) * 14.dp.toPx()
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        accent.copy(alpha = if (isHosting || isConnecting) 0.28f else 0.14f),
-                        secondaryGlow.copy(alpha = 0.08f),
+                        primaryGlow.copy(alpha = if (isHosting || isProximityLocked) 0.42f else 0.24f),
+                        secondaryGlow.copy(alpha = 0.14f),
                         Color.Transparent
                     ),
-                    center = Offset(cx, cy - minDim * 0.08f),
-                    radius = minDim * 0.54f
+                    center = Offset(cx + nebulaShiftX, cy - 8.dp.toPx() + nebulaShiftY),
+                    radius = minDim * 0.72f
                 ),
-                radius = minDim * 0.54f,
-                center = Offset(cx, cy - minDim * 0.08f)
+                radius = minDim * 0.72f,
+                center = Offset(cx + nebulaShiftX, cy - 8.dp.toPx() + nebulaShiftY)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        secondaryGlow.copy(alpha = 0.26f),
+                        Color.Transparent
+                    ),
+                    center = Offset(cx - nebulaShiftX, cy + 12.dp.toPx() - nebulaShiftY),
+                    radius = minDim * 0.55f
+                ),
+                radius = minDim * 0.55f,
+                center = Offset(cx - nebulaShiftX, cy + 12.dp.toPx() - nebulaShiftY)
             )
 
-            // 2. Three staggered concentric magnetic induction ripples
-            val rippleOrigin = Offset(cx, cy - minDim * 0.11f)
-            val maxRippleRadius = minDim * 0.64f
-            for (i in 0..2) {
-                val p = (wavePhase + i * 0.333f) % 1f
-                val radius = minDim * 0.08f + p * maxRippleRadius
-                val alpha = ((1f - p) * (1f - p)) * if (isHosting || isConnecting) 0.58f else 0.34f
+            // 2. 4 Prismatic Expanding Sonar Rings
+            val ringCount = 4
+            for (i in 0 until ringCount) {
+                val p = (wavePhase + i / ringCount.toFloat()) % 1f
+                val radius = minDim * (0.12f + p * 0.56f)
+                val alpha = (1f - p) * (1f - p) * (if (isHosting || isProximityLocked || isConnecting) 0.65f else 0.34f)
+                val ringColor = if (i % 2 == 0) primaryGlow else secondaryGlow
                 drawCircle(
-                    color = accent.copy(alpha = alpha),
+                    color = ringColor.copy(alpha = alpha),
                     radius = radius,
-                    center = rippleOrigin,
-                    style = Stroke(width = (2.4f - p * 1.4f).dp.toPx())
+                    center = Offset(cx, cy),
+                    style = Stroke(width = (3.2f - p * 2.2f).dp.toPx())
                 )
             }
 
-            // 3. Magnetic lock-in shockwave burst on real NFC handshake
-            val burst = shockwave.value
-            if (burst < 0.99f) {
-                val burstRadius = minDim * (0.10f + burst * 0.78f)
-                val burstAlpha = (1f - burst) * 0.92f
+            // 3. Orbiting Energy Satellites around Magnetic Core
+            val satOrbitR = minDim * (0.28f - effectivePull * 0.06f)
+            for (k in 0 until 6) {
+                val a = orbitRad + k * (PI.toFloat() / 3f)
+                val sx = cx + cos(a) * satOrbitR * 1.25f
+                val sy = cy + sin(a) * satOrbitR * 0.68f
+                val sColor = if (k % 2 == 0) primaryGlow else secondaryGlow
                 drawCircle(
-                    color = secondaryGlow.copy(alpha = burstAlpha),
-                    radius = burstRadius,
-                    center = rippleOrigin,
-                    style = Stroke(width = (5.5f * (1f - burst * 0.65f)).dp.toPx())
+                    color = sColor.copy(alpha = 0.30f),
+                    radius = 6.dp.toPx(),
+                    center = Offset(sx, sy)
                 )
                 drawCircle(
-                    color = accent.copy(alpha = burstAlpha * 0.7f),
-                    radius = burstRadius * 0.72f,
-                    center = rippleOrigin,
-                    style = Stroke(width = (3.2f * (1f - burst * 0.5f)).dp.toPx())
+                    color = Color.White.copy(alpha = 0.88f),
+                    radius = 2.dp.toPx(),
+                    center = Offset(sx, sy)
                 )
             }
 
-            // 4. Dual translucent glass phone silhouettes gliding back-to-back
-            val lockSnap = if (burst < 0.99f) (1f - burst) else 0f
-            val glide = if (isConnecting) 1f else (approachCycle * 0.78f + lockSnap * 0.22f).coerceIn(0f, 1f)
-            val separation = (36.dp.toPx() * (1f - glide)) + 16.dp.toPx()
-            val tiltDeg = 14f - glide * 7.5f
-            val phoneW = 46.dp.toPx()
-            val phoneH = 88.dp.toPx()
-
-            // Left phone (this device)
-            drawGlassPhoneSilhouette(
-                center = Offset(cx - separation, cy + 4.dp.toPx()),
-                width = phoneW,
-                height = phoneH,
-                rotationDeg = -tiltDeg,
-                fillColor = glassFill.copy(alpha = 0.88f),
-                borderColor = accent.copy(alpha = 0.72f),
-                coilColor = accent,
-                cameraOnLeft = true
-            )
-
-            // Right phone (peer device)
-            drawGlassPhoneSilhouette(
-                center = Offset(cx + separation, cy + 4.dp.toPx()),
-                width = phoneW,
-                height = phoneH,
-                rotationDeg = tiltDeg,
-                fillColor = glassFill.copy(alpha = 0.74f),
-                borderColor = secondaryGlow.copy(alpha = 0.68f),
-                coilColor = secondaryGlow,
-                cameraOnLeft = false
-            )
-
-            // 5. Magnetic induction energy arcs bridging the NFC coils when phones approach
-            if (glide > 0.35f) {
-                val bridgeAlpha = ((glide - 0.35f) / 0.65f).coerceIn(0f, 1f) * 0.85f
-                val coilY = cy - phoneH * 0.22f
-                val arcCount = 3
-                for (k in 0 until arcCount) {
-                    val phaseOffset = sin((wavePhase * 2f * PI + k * 1.1).toFloat()) * 4.dp.toPx()
-                    val r = (9 + k * 7).dp.toPx()
-                    drawArc(
-                        color = accent.copy(alpha = bridgeAlpha * (1f - k * 0.24f)),
-                        startAngle = -55f,
-                        sweepAngle = 110f,
-                        useCenter = false,
-                        topLeft = Offset(cx - r, coilY - r + phaseOffset * 0.25f),
-                        size = Size(r * 2f, r * 2f),
-                        style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                    drawArc(
-                        color = secondaryGlow.copy(alpha = bridgeAlpha * (1f - k * 0.24f)),
-                        startAngle = 125f,
-                        sweepAngle = 110f,
-                        useCenter = false,
-                        topLeft = Offset(cx - r, coilY - r - phaseOffset * 0.25f),
-                        size = Size(r * 2f, r * 2f),
-                        style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+            // 4. Explosive Chromatic Shockwave + 16 Spark Comets on Magnetic Contact!
+            val sw = shockwave.value
+            if (sw > 0.01f) {
+                val burstR = minDim * (0.10f + sw * 0.68f)
+                val fade = (1f - sw).coerceIn(0f, 1f)
+                drawCircle(
+                    color = Color.White.copy(alpha = fade * 0.82f),
+                    radius = burstR,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = (6.dp.toPx() * fade).coerceAtLeast(1f))
+                )
+                drawCircle(
+                    color = primaryGlow.copy(alpha = fade * 0.70f),
+                    radius = burstR * 0.78f,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = (3.5.dp.toPx() * fade).coerceAtLeast(1f))
+                )
+                for (s in 0 until 16) {
+                    val ang = s * (2f * PI.toFloat() / 16f) + sw * 0.45f
+                    val innerR = burstR * 0.66f
+                    val outerR = burstR * (1.0f + (s % 3) * 0.12f)
+                    drawLine(
+                        color = (if (s % 2 == 0) Color.White else primaryGlow).copy(alpha = fade * 0.90f),
+                        start = Offset(cx + cos(ang) * innerR, cy + sin(ang) * innerR),
+                        end = Offset(cx + cos(ang) * outerR, cy + sin(ang) * outerR),
+                        strokeWidth = 2.2.dp.toPx(),
+                        cap = StrokeCap.Round
                     )
                 }
             }
+
+            // 5. Sculpted 3D Glass Phones with Magnetic Pull & Luminous Plasma Arc
+            val phoneW = 54.dp.toPx()
+            val phoneH = 98.dp.toPx()
+            val maxSep = 54.dp.toPx()
+            val minSep = 20.dp.toPx()
+            val sep = maxSep - (maxSep - minSep) * effectivePull
+            val bob = sin(floatCycle * PI.toFloat()) * 4.5.dp.toPx()
+            val tilt = 16f - effectivePull * 11f
+
+            val leftCenter = Offset(cx - sep, cy + bob * 0.6f)
+            val rightCenter = Offset(cx + sep, cy - bob * 0.6f)
+
+            // Luminous Plasma Arc bridging the two NFC antenna coils!
+            val leftCoil = Offset(leftCenter.x + phoneW * 0.16f, leftCenter.y - phoneH * 0.22f)
+            val rightCoil = Offset(rightCenter.x - phoneW * 0.16f, rightCenter.y - phoneH * 0.22f)
+            val arcAlpha = (0.35f + effectivePull * 0.55f).coerceIn(0f, 1f)
+            val arcPath = Path().apply {
+                moveTo(leftCoil.x, leftCoil.y)
+                val ctrlY = minOf(leftCoil.y, rightCoil.y) - (16.dp.toPx() + sin(wavePhase * 2f * PI.toFloat()) * 6.dp.toPx())
+                quadraticTo(cx, ctrlY, rightCoil.x, rightCoil.y)
+            }
+            drawPath(
+                path = arcPath,
+                brush = Brush.horizontalGradient(listOf(primaryGlow.copy(alpha = arcAlpha), Color.White, secondaryGlow.copy(alpha = arcAlpha))),
+                style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round),
+                alpha = 0.28f
+            )
+            drawPath(
+                path = arcPath,
+                brush = Brush.horizontalGradient(listOf(primaryGlow, Color.White, secondaryGlow)),
+                style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round),
+                alpha = arcAlpha
+            )
+
+            // Left Phone (Host / This Phone)
+            drawSculptedGlassPhone(
+                center = leftCenter,
+                phoneW = phoneW,
+                phoneH = phoneH,
+                tiltDeg = -tilt,
+                accentColor = primaryGlow,
+                shimmerPhase = wavePhase,
+                isActive = isHosting || isConnecting || isProximityLocked
+            )
+
+            // Right Phone (Peer Phone)
+            drawSculptedGlassPhone(
+                center = rightCenter,
+                phoneW = phoneW,
+                phoneH = phoneH,
+                tiltDeg = tilt,
+                accentColor = secondaryGlow,
+                shimmerPhase = (wavePhase + 0.5f) % 1f,
+                isActive = isConnecting || isProximityLocked
+            )
+
+            // Central Magnetic Energy Core
+            val corePulse = 1f + sin(wavePhase * 2f * PI.toFloat()) * 0.16f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White, primaryGlow.copy(alpha = 0.7f), Color.Transparent),
+                    center = Offset(cx, cy - phoneH * 0.20f),
+                    radius = 16.dp.toPx() * corePulse
+                ),
+                radius = 16.dp.toPx() * corePulse,
+                center = Offset(cx, cy - phoneH * 0.20f)
+            )
         }
 
-        // Top security badge pill
+        // Top Floating Glass Status Pill
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = 12.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(luma.glassSurface.copy(alpha = 0.84f))
-                .border(0.7.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .background(Color.White.copy(alpha = 0.12f))
+                .border(0.7.dp, primaryGlow.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                .padding(horizontal = 12.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            val dotColor = when {
+                isProximityLocked || isConnecting -> Color(0xFF34D399)
+                isHosting -> Color(0xFFFBBF24)
+                nfcAvailable && nfcEnabled -> Color(0xFF60A5FA)
+                else -> Color(0xFFF87171)
+            }
             Box(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (nfcEnabled) luma.incomeGreen else luma.expenseCoral)
+                    .background(dotColor)
             )
             Text(
-                text = when {
-                    !nfcAvailable -> "此设备无 NFC 芯片 · 可用下方扫码或口令"
-                    !nfcEnabled -> "系统 NFC 未开启 · 仅应用内触发防误触"
-                    isHosting -> "专属加密广播中 · 仅限应用内碰一碰"
-                    else -> "应用内 NFC 感应待命 · 不误触地铁/门禁卡"
-                },
+                text = badgeText,
                 style = MaterialTheme.typography.labelSmall,
-                color = luma.textPrimary,
-                fontWeight = FontWeight.Medium
+                color = Color(0xFFF8FAFC),
+                fontWeight = FontWeight.SemiBold
             )
         }
 
-        // Bottom live channel caption
-        Row(
+        // Bottom Guidance Strip
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.78f),
+            textAlign = TextAlign.Center,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 11.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (activeChannels.isNotEmpty()) {
-                Text(
-                    text = "已就绪通道：" + activeChannels.joinToString(" → ") { it.shortLabel },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = accent,
-                    fontWeight = FontWeight.SemiBold
-                )
-            } else {
-                Text(
-                    text = "两台手机打开此页面，将背部上方轻贴即可握手",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.textSecondary
-                )
-            }
-        }
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        )
     }
 }
 
-private fun DrawScope.drawGlassPhoneSilhouette(
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSculptedGlassPhone(
     center: Offset,
-    width: Float,
-    height: Float,
-    rotationDeg: Float,
-    fillColor: Color,
-    borderColor: Color,
-    coilColor: Color,
-    cameraOnLeft: Boolean
+    phoneW: Float,
+    phoneH: Float,
+    tiltDeg: Float,
+    accentColor: Color,
+    shimmerPhase: Float,
+    isActive: Boolean
 ) {
-    rotate(degrees = rotationDeg, pivot = center) {
-        val topLeft = Offset(center.x - width / 2f, center.y - height / 2f)
-        val corner = CornerRadius(11.dp.toPx(), 11.dp.toPx())
+    rotate(degrees = tiltDeg, pivot = center) {
+        val topLeft = Offset(center.x - phoneW / 2f, center.y - phoneH / 2f)
+        val corner = CornerRadius(14.dp.toPx())
+
+        // Ambient glow behind phone
+        if (isActive) {
+            drawRoundRect(
+                color = accentColor.copy(alpha = 0.24f),
+                topLeft = Offset(topLeft.x - 4.dp.toPx(), topLeft.y - 4.dp.toPx()),
+                size = Size(phoneW + 8.dp.toPx(), phoneH + 8.dp.toPx()),
+                cornerRadius = CornerRadius(17.dp.toPx())
+            )
+        }
+
+        // Frosted glass body
         drawRoundRect(
-            color = fillColor,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color(0xFF283248),
+                    Color(0xFF171E2E),
+                    Color(0xFF101624)
+                ),
+                start = topLeft,
+                end = Offset(topLeft.x + phoneW, topLeft.y + phoneH)
+            ),
             topLeft = topLeft,
-            size = Size(width, height),
+            size = Size(phoneW, phoneH),
             cornerRadius = corner
         )
+
+        // Luminous glass rim border
         drawRoundRect(
-            color = borderColor,
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.65f),
+                    accentColor.copy(alpha = 0.72f),
+                    Color.White.copy(alpha = 0.20f)
+                ),
+                start = topLeft,
+                end = Offset(topLeft.x + phoneW, topLeft.y + phoneH)
+            ),
             topLeft = topLeft,
-            size = Size(width, height),
+            size = Size(phoneW, phoneH),
             cornerRadius = corner,
             style = Stroke(width = 1.6.dp.toPx())
         )
-        // Camera island hint
-        val camSize = 11.dp.toPx()
-        val camX = if (cameraOnLeft) topLeft.x + 6.dp.toPx() else topLeft.x + width - camSize - 6.dp.toPx()
-        val camY = topLeft.y + 7.dp.toPx()
+
+        // Camera island module (back of phone)
         drawRoundRect(
-            color = borderColor.copy(alpha = 0.45f),
-            topLeft = Offset(camX, camY),
-            size = Size(camSize, camSize * 1.35f),
-            cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+            color = Color.White.copy(alpha = 0.14f),
+            topLeft = Offset(topLeft.x + 8.dp.toPx(), topLeft.y + 8.dp.toPx()),
+            size = Size(17.dp.toPx(), 21.dp.toPx()),
+            cornerRadius = CornerRadius(6.dp.toPx())
         )
-        // NFC coil glow dot on upper back
         drawCircle(
-            color = coilColor.copy(alpha = 0.85f),
-            radius = 3.2.dp.toPx(),
-            center = Offset(center.x, topLeft.y + height * 0.34f)
+            color = accentColor.copy(alpha = 0.85f),
+            radius = 2.6.dp.toPx(),
+            center = Offset(topLeft.x + 14.dp.toPx(), topLeft.y + 14.dp.toPx())
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.55f),
+            radius = 2.2.dp.toPx(),
+            center = Offset(topLeft.x + 14.dp.toPx(), topLeft.y + 23.dp.toPx())
+        )
+
+        // Glowing NFC Antenna Coil Pulse in upper center
+        val coilCenter = Offset(center.x, center.y - 4.dp.toPx())
+        val pulseR = 9.dp.toPx() + sin(shimmerPhase * 2f * PI.toFloat()) * 2.5.dp.toPx()
+        drawCircle(
+            color = accentColor.copy(alpha = if (isActive) 0.42f else 0.18f),
+            radius = pulseR,
+            center = coilCenter,
+            style = Stroke(width = 1.5.dp.toPx())
+        )
+        drawCircle(
+            color = if (isActive) Color.White else accentColor.copy(alpha = 0.8f),
+            radius = 3.5.dp.toPx(),
+            center = coilCenter
+        )
+
+        // Specular diagonal glass sheen
+        val sweepY = topLeft.y + phoneH * shimmerPhase
+        drawLine(
+            color = Color.White.copy(alpha = 0.18f),
+            start = Offset(topLeft.x + 6.dp.toPx(), sweepY),
+            end = Offset(topLeft.x + phoneW - 6.dp.toPx(), (sweepY - 14.dp.toPx()).coerceAtLeast(topLeft.y + 4.dp.toPx())),
+            strokeWidth = 3.dp.toPx(),
+            cap = StrokeCap.Round
         )
     }
 }
 
 /**
- * Elevated Liquid Glass QR Code card with diagonal optical light-sheen sweep,
- * high-contrast white quiet-zone QR matrix, optical OCR line, and 6 sculpted PIN tiles.
+ * High-contrast, strictly ISO/IEC 18004 compliant QR Code Card (4-module pure white quiet zone,
+ * zero center obstructions so our offline camera QR decoder locks on in <15ms!).
  */
 @Composable
-fun AnimatedQrPairingCard(
-    ticket: SyncPairingTicket,
-    onCopyTicket: () -> Unit,
+fun SyncQrCodeCard(
+    payloadUri: String,
+    pin: String,
+    opticalTag: String,
+    channelSummary: String,
+    qrSize: Dp = 204.dp,
     modifier: Modifier = Modifier
 ) {
     val luma = LocalLumaColors.current
-    val qrMatrix = remember(ticket.toUriString()) {
-        runCatching { LumaQrCodeGenerator.encode(ticket.toUriString()) }.getOrNull()
-    }
-    val infinite = rememberInfiniteTransition(label = "qr_sheen")
-    val sweep by infinite.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1.35f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "qr_sweep_pos"
-    )
+    val matrix = remember(payloadUri) { LumaQrCodeGenerator.encode(payloadUri) }
 
     Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(luma.subtleFill)
+            .border(0.8.dp, luma.champagne.copy(alpha = 0.34f), RoundedCornerShape(22.dp))
+            .padding(16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        if (qrMatrix != null) {
+        if (matrix != null) {
             Box(
                 modifier = Modifier
-                    .size(216.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .size(qrSize)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Color.White)
-                    .border(
-                        width = 1.6.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                luma.champagne.copy(alpha = 0.72f),
-                                luma.incomeGreen.copy(alpha = 0.45f),
-                                luma.champagne.copy(alpha = 0.72f)
-                            )
-                        ),
-                        shape = RoundedCornerShape(22.dp)
-                    )
-                    .padding(14.dp)
+                    .border(1.dp, Color(0xFFE5E7EB), RoundedCornerShape(16.dp))
+                    .padding(10.dp),
+                contentAlignment = Alignment.Center
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val count = qrMatrix.size
-                    if (count > 0) {
-                        val cell = size.minDimension / count
-                        val ox = (size.width - cell * count) / 2f
-                        val oy = (size.height - cell * count) / 2f
-                        for (y in 0 until count) {
-                            for (x in 0 until count) {
-                                if (qrMatrix.get(x, y)) {
-                                    drawRect(
-                                        color = Color(0xFF14161A),
-                                        topLeft = Offset(ox + x * cell, oy + y * cell),
-                                        size = Size(cell + 0.5f, cell + 0.5f)
-                                    )
-                                }
+                    val quiet = 4
+                    val totalModules = matrix.size + quiet * 2
+                    val cell = size.width / totalModules.toFloat()
+                    for (y in 0 until matrix.size) {
+                        for (x in 0 until matrix.size) {
+                            if (matrix.get(x, y)) {
+                                drawRect(
+                                    color = Color(0xFF0A0D14),
+                                    topLeft = Offset((x + quiet) * cell, (y + quiet) * cell),
+                                    size = Size(cell + 0.45f, cell + 0.45f)
+                                )
                             }
                         }
-                    }
-                    // Subtle optical beam shimmer across the matrix frame (low alpha so QR stays crisp)
-                    val beamY = size.height * sweep
-                    if (beamY in -24f..(size.height + 24f)) {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    Color.Transparent,
-                                    luma.champagne.copy(alpha = 0.14f),
-                                    Color.Transparent
-                                ),
-                                startY = beamY - 22.dp.toPx(),
-                                endY = beamY + 22.dp.toPx()
-                            ),
-                            topLeft = Offset(0f, (beamY - 22.dp.toPx()).coerceAtLeast(0f)),
-                            size = Size(size.width, 44.dp.toPx())
-                        )
                     }
                 }
             }
         }
 
-        // Crisp monospace optical OCR line for CameraX + ML Kit scanner
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xFF121418))
-                .border(0.9.dp, luma.champagne.copy(alpha = 0.40f), RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = ticket.toCompactOpticalTag(),
-                style = MaterialTheme.typography.titleSmall.copy(
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.6.sp
-                ),
-                color = Color(0xFFF6E6C5),
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        // 6 sculpted PIN digits + instant copy button
-        SixDigitPinDisplayStrip(pin = ticket.pin)
-
-        PairingTicketSheenBanner(
-            ticketText = ticket.toUriString(),
-            onCopy = onCopyTicket
-        )
-    }
-}
-
-@Composable
-fun SixDigitPinDisplayStrip(
-    pin: String,
-    modifier: Modifier = Modifier
-) {
-    val luma = LocalLumaColors.current
-    val digits = pin.padEnd(6, '•').take(6)
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
+        Spacer(Modifier.height(12.dp))
         Text(
-            text = "本次会话 6 位安全配对码（HMAC-SHA256 校验）",
+            text = "6 位安全配对码（另一台可直接输入）",
             style = MaterialTheme.typography.labelSmall,
             color = luma.textSecondary
         )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            digits.forEachIndexed { idx, ch ->
-                val popScale by animateFloatAsState(
-                    targetValue = if (ch.isDigit()) 1f else 0.92f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioMediumBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "pin_tile_$idx"
-                )
-                Box(
-                    modifier = Modifier
-                        .size(width = 40.dp, height = 46.dp)
-                        .graphicsLayer {
-                            scaleX = popScale
-                            scaleY = popScale
-                        }
-                        .lumaLiquidGlass(shape = RoundedCornerShape(13.dp))
-                        .background(luma.champagne.copy(alpha = 0.10f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = ch.toString(),
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = luma.champagne
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Interactive 6-digit segmented frosted-glass PIN input with spring pop-in on every digit
- * and glowing active cursor border.
- */
-@Composable
-fun SegmentedSixDigitPinField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    testTagName: String = "sync_pin_segmented_input"
-) {
-    val luma = LocalLumaColors.current
-    val haptic = LocalHapticFeedback.current
-    val infinite = rememberInfiniteTransition(label = "pin_cursor")
-    val cursorAlpha by infinite.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 680, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pin_cursor_alpha"
-    )
-
-    BasicTextField(
-        value = value,
-        onValueChange = { raw ->
-            val filtered = raw.filter { it.isDigit() }.take(6)
-            if (filtered != value) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onValueChange(filtered)
-            }
-        },
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag(testTagName),
-        decorationBox = { innerTextField ->
-            Box(contentAlignment = Alignment.Center) {
-                // Keep innerTextField mounted for IME & accessibility focus
-                Box(modifier = Modifier.size(1.dp)) { innerTextField() }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    for (i in 0 until 6) {
-                        val digit = value.getOrNull(i)
-                        val isActive = i == value.length || (value.length == 6 && i == 5)
-                        val popScale by animateFloatAsState(
-                            targetValue = if (digit != null) 1.03f else 1f,
-                            animationSpec = spring(
-                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                stiffness = Spring.StiffnessMediumLow
-                            ),
-                            label = "seg_pin_$i"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .graphicsLayer {
-                                    scaleX = popScale
-                                    scaleY = popScale
-                                }
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (digit != null) luma.champagne.copy(alpha = 0.12f)
-                                    else luma.glassSurface.copy(alpha = 0.72f)
-                                )
-                                .border(
-                                    width = if (isActive) 1.5.dp else 0.9.dp,
-                                    color = when {
-                                        isActive -> luma.champagne.copy(alpha = cursorAlpha)
-                                        digit != null -> luma.champagne.copy(alpha = 0.55f)
-                                        else -> luma.glassBorderSubtle
-                                    },
-                                    shape = RoundedCornerShape(14.dp)
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (digit != null) {
-                                Text(
-                                    text = digit.toString(),
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = luma.textPrimary,
-                                    textAlign = TextAlign.Center
-                                )
-                            } else if (isActive) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(2.dp)
-                                        .height(20.dp)
-                                        .clip(RoundedCornerShape(2.dp))
-                                        .background(luma.champagne.copy(alpha = cursorAlpha))
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(luma.textTertiary.copy(alpha = 0.35f))
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    )
-}
-
-/**
- * Copyable encrypted pairing ticket pill with subtle shimmering glass sweep.
- */
-@Composable
-fun PairingTicketSheenBanner(
-    ticketText: String,
-    onCopy: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val luma = LocalLumaColors.current
-    val infinite = rememberInfiniteTransition(label = "ticket_sheen")
-    val sheenProgress by infinite.animateFloat(
-        initialValue = -0.5f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "ticket_sheen_x"
-    )
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .lumaTactilePress(onClick = onCopy)
-            .clip(RoundedCornerShape(14.dp))
-            .background(luma.glassSurface.copy(alpha = 0.78f))
-            .border(0.9.dp, luma.champagne.copy(alpha = 0.36f), RoundedCornerShape(14.dp))
-            .testTag("sync_copy_ticket_banner")
-    ) {
-        Canvas(modifier = Modifier.matchParentSize()) {
-            val x = size.width * sheenProgress
-            val w = size.width * 0.32f
-            drawRect(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        luma.champagne.copy(alpha = 0.14f),
-                        Color.Transparent
-                    ),
-                    startX = x - w,
-                    endX = x + w
-                )
-            )
-        }
-        Row(
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = pin.chunked(3).joinToString(" "),
+            style = MaterialTheme.typography.headlineMedium.copy(
+                fontFeatureSettings = "tnum",
+                letterSpacing = 5.sp
+            ),
+            color = luma.champagne,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(8.dp))
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(luma.subtleFill)
+                .border(0.6.dp, luma.hairline, RoundedCornerShape(10.dp))
+                .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
-            Icon(
-                imageVector = LumaIcons.ContentCopy,
-                contentDescription = "复制配对口令",
-                tint = luma.champagne,
-                modifier = Modifier.size(18.dp)
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "点此一键复制加密配对口令",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = luma.textPrimary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = ticketText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = luma.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
             Text(
-                text = "复制",
-                style = MaterialTheme.typography.labelMedium,
-                color = luma.champagne,
-                fontWeight = FontWeight.Bold
+                text = opticalTag,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = luma.textPrimary,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center
             )
         }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "已内置全通道票据：$channelSummary",
+            style = MaterialTheme.typography.labelSmall,
+            color = luma.textTertiary,
+            textAlign = TextAlign.Center
+        )
     }
 }

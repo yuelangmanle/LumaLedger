@@ -51,6 +51,17 @@ fun ChangelogDialog(
     val luma = LocalLumaColors.current
     val releases = listOf(
         ReleaseNoteEntry(
+            version = "v5.0.0",
+            buildLabel = "Build 27 · 双机同步引擎重构、真二维码解码、双机 AI API 加密互传与超流体动效版",
+            date = "2026-12",
+            headline = "针对真实双机联调痛点进行全链路内核与 UX 重构：新增两台手机间 AI API 配置与密钥加密同步、离线真二维码矩阵解码、仅扫描光羽手机的去重雷达、6 位口令直接秒连、双引擎磁吸碰一碰与 AES-256-GCM 端到端加密传输",
+            highlights = listOf(
+                "双机 AI API 加密互传（就像同步账单一样简单）：在双机同步页顶部一键选择「账单与账户 / 账单+API / 仅同步 API」，支持将本机自定义 AI API 节点、API Key、模型列表、视觉标记及场景路由/模型池直接传给另一台手机；同步前可视化预览新增/合并更新节点与掩码密钥，全程经 AES-256-GCM 端到端加密，落盘后立即使用对端本机硬件 Keystore 重新加密。",
+                "纯 Kotlin 离线真二维码矩阵解码 + 6 位口令直连：自研零依赖 ISO/IEC 18004 二维码解码器（支持 3×3 透视校正与 GF(256) 里德-所罗门纠错），相册/相机一扫完整解析局域网、Wi-Fi 直连与蓝牙全通道；「口令 / 附近」支持直接输入 6 位安全码跨通道自动匹配并秒连，彻底告别手输 IP 与二次点选。",
+                "仅扫描光羽手机的专属去重雷达 + 双引擎碰一碰：蓝牙采用专属 128-bit BLE Service UUID 与 GATT 广播、Wi-Fi 直连采用专属 DNS-SD 服务发现、局域网过滤蜂窝/VPN 假 IP，彻底屏蔽耳机/手表/非光羽设备并按设备指纹去重合并；碰一碰升级 Android 15 被动 HCE 抑制刷卡误触 + 蓝牙极近距离磁吸感应双引擎；传输与待机界面升级暗夜液态玻璃等离子光束动效并实时显示 MB/s 速率。"
+            )
+        ),
+        ReleaseNoteEntry(
             version = "v4.4.0",
             buildLabel = "Build 26 · 银行级 API 加密同步中心与一句话 AI 识别响应全面优化版",
             date = "2026-12",
