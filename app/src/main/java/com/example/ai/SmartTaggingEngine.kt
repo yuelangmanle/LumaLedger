@@ -14,7 +14,7 @@ import java.util.Calendar
  */
 object SmartTaggingEngine {
 
-    private const val MAX_AUTO_TAGS = 5
+    private const val MAX_AUTO_TAGS = 6
 
     /** Meal-period tags that are mutually exclusive with automatic time-based meal tagging. */
     val MEAL_TIME_TAGS: Set<String> = setOf("早餐", "午餐", "晚餐", "夜宵")
@@ -35,9 +35,41 @@ object SmartTaggingEngine {
         }
     }
 
+    private data class PlatformTagRule(
+        val tag: String,
+        val keywords: List<String>,
+        val isOnlineShopping: Boolean = false,
+        val isShoppingCategory: Boolean = false,
+        val extraTag: String? = null
+    )
+
+    private val PLATFORM_TAG_RULES = listOf(
+        PlatformTagRule("拼多多", listOf("拼多多", "多多支付", "上海寻梦", "pinduoduo"), isOnlineShopping = true, isShoppingCategory = true),
+        PlatformTagRule("淘宝", listOf("淘宝", "淘天", "taobao"), isOnlineShopping = true, isShoppingCategory = true),
+        PlatformTagRule("天猫", listOf("天猫", "tmall"), isOnlineShopping = true, isShoppingCategory = true),
+        PlatformTagRule("京东", listOf("京东", "京东商城", "jd.com"), isOnlineShopping = true, isShoppingCategory = true),
+        PlatformTagRule("抖音", listOf("抖音", "抖音商城", "抖音支付", "抖音月付", "douyin"), isOnlineShopping = true, isShoppingCategory = true),
+        PlatformTagRule("小红书", listOf("小红书", "xhs"), isOnlineShopping = true, isShoppingCategory = true),
+        PlatformTagRule("得物", listOf("得物", "毒app"), isOnlineShopping = true, isShoppingCategory = true),
+        PlatformTagRule("闲鱼", listOf("闲鱼"), isOnlineShopping = true, isShoppingCategory = false),
+        PlatformTagRule("唯品会", listOf("唯品会"), isOnlineShopping = true, isShoppingCategory = true),
+        PlatformTagRule("美团", listOf("美团", "美团外卖", "美团月付", "meituan"), isOnlineShopping = false, isShoppingCategory = false),
+        PlatformTagRule("饿了么", listOf("饿了么", "ele.me"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "外卖"),
+        PlatformTagRule("盒马", listOf("盒马"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "买菜"),
+        PlatformTagRule("叮咚买菜", listOf("叮咚买菜", "叮咚"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "买菜"),
+        PlatformTagRule("朴朴超市", listOf("朴朴超市", "朴朴"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "买菜"),
+        PlatformTagRule("山姆", listOf("山姆"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "超市"),
+        PlatformTagRule("滴滴", listOf("滴滴", "滴滴出行"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "打车"),
+        PlatformTagRule("高德", listOf("高德打车", "高德出行"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "打车"),
+        PlatformTagRule("12306", listOf("12306", "铁路12306"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "旅行"),
+        PlatformTagRule("携程", listOf("携程"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "旅行"),
+        PlatformTagRule("飞猪", listOf("飞猪"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "旅行"),
+        PlatformTagRule("去哪儿", listOf("去哪儿"), isOnlineShopping = false, isShoppingCategory = false, extraTag = "旅行")
+    )
+
     private val MEAL_TRIGGERS = listOf(
         "吃饭", "干饭", "黄焖鸡", "米饭", "盖饭", "盖浇饭", "炒菜", "快餐", "盒饭", "便当",
-        "拉面", "面条", "米粉", "米线", "螺蛳粉", "酸辣粉", "麻辣烫", "冒菜", "火锅", "烤肉",
+        "拉面", "面条", "米粉", "米线", "螺蛳粉", "酸辣粉", "麻辣烫", "麻辣香锅", "香锅", "冒菜", "火锅", "烤肉",
         "烧烤", "炸鸡", "汉堡", "披萨", "寿司", "日料", "韩餐", "湘菜", "川菜", "粤菜", "西餐",
         "沙县", "兰州拉面", "麦当劳", "肯德基", "汉堡王", "必胜客", "塔斯汀", "华莱士",
         "包子", "豆浆", "油条", "煎饼", "粥", "饺子", "馄饨", "云吞", "轻食", "沙拉", "食堂",
@@ -45,7 +77,7 @@ object SmartTaggingEngine {
     )
 
     private val GROCERY_ONLY_TRIGGERS = listOf(
-        "买菜", "菜市场", "生鲜", "农鲜", "叮咚买菜", "朴朴"
+        "买菜", "菜市场", "生鲜", "农鲜", "叮咚买菜", "朴朴", "蔬菜", "青菜", "猪肉", "牛肉", "排骨", "鸡蛋", "海鲜"
     )
 
     private val BREAKFAST_TRIGGERS = listOf(
@@ -100,7 +132,33 @@ object SmartTaggingEngine {
     )
 
     private val ONLINE_SHOPPING_TRIGGERS = listOf(
-        "淘宝", "天猫", "京东", "拼多多", "网购", "抖音商城", "得物", "小红书", "快递", "运费"
+        "淘宝", "天猫", "京东", "拼多多", "网购", "抖音商城", "得物", "小红书", "唯品会", "快递", "运费"
+    )
+
+    private val CLOTHES_TRIGGERS = listOf(
+        "衣服", "裤子", "外套", "棉鞋", "拖鞋", "运动鞋", "球鞋", "皮鞋", "靴子", "凉鞋", "鞋",
+        "袜子", "内衣", "t恤", "卫衣", "毛衣", "羽绒服", "冲锋衣", "衬衫", "连衣裙", "裙子",
+        "牛仔裤", "帽子", "围巾", "包包", "穿搭", "优衣库", "zara", "耐克", "阿迪"
+    )
+
+    private val FRUIT_TRIGGERS = listOf(
+        "水果", "百果园", "鲜丰水果", "草莓", "车厘子", "西瓜", "葡萄", "芒果", "榴莲", "橘子", "香蕉", "橙子"
+    )
+
+    private val SNACK_TRIGGERS = listOf(
+        "零食", "薯片", "坚果", "巧克力", "辣条", "饼干", "卤味", "鸭脖", "周黑鸭", "绝味", "良品铺子", "三只松鼠"
+    )
+
+    private val BEAUTY_TRIGGERS = listOf(
+        "护肤", "化妆品", "口红", "面膜", "防晒", "洗面奶", "精华", "乳液", "粉底", "眉笔", "眼影"
+    )
+
+    private val DIGITAL_TRIGGERS = listOf(
+        "耳机", "充电器", "数据线", "键盘", "鼠标", "平板", "显示器", "充电宝", "手机壳", "钢化膜", "数码"
+    )
+
+    private val DAILY_TRIGGERS = listOf(
+        "纸巾", "抽纸", "卫生纸", "洗衣液", "洗洁精", "牙膏", "牙刷", "垃圾袋", "湿巾", "日用品", "洗发水", "沐浴露"
     )
 
     private val SUPERMARKET_TRIGGERS = listOf(
@@ -178,7 +236,8 @@ object SmartTaggingEngine {
      * 2. Learned user preference tags
      * 3. Existing / AI-returned tags
      * 4. Matched user custom tags (`knownUserTags`) mentioned in the sentence
-     * 5. Deterministic domain-tuned semantic tags (meal, time-of-day, platform, lifestyle)
+     * 5. Origin platform tags (拼多多/淘宝/京东/抖音/美团/饿了么/小红书/盒马/叮咚买菜/etc.)
+     * 6. Guaranteed time-based meal tag (早餐/午餐/晚餐) for dining expenses + rich item sub-tags (购物/服饰/买菜/etc.)
      */
     fun inferTags(
         rawText: String,
@@ -187,12 +246,19 @@ object SmartTaggingEngine {
         existingTags: List<String> = emptyList(),
         learnedTags: List<String> = emptyList(),
         knownUserTags: List<String> = emptyList(),
-        timestampMillis: Long? = null
+        timestampMillis: Long? = null,
+        originPlatform: String = ""
     ): List<String> {
         val result = LinkedHashSet<String>()
-        fun addTag(tag: String) {
+        fun addTag(tag: String, forceSlot: Boolean = false) {
             val clean = tag.trim().removePrefix("#").take(14)
-            if (clean.isNotBlank() && result.size < MAX_AUTO_TAGS) {
+            if (clean.isBlank()) return
+            if (clean in result) return
+            if (result.size < MAX_AUTO_TAGS) {
+                result.add(clean)
+            } else if (forceSlot && result.isNotEmpty()) {
+                val last = result.last()
+                result.remove(last)
                 result.add(clean)
             }
         }
@@ -204,16 +270,24 @@ object SmartTaggingEngine {
         // 2. Preserve existing/AI-supplied valid tags
         existingTags.forEach { addTag(it) }
 
-        val text = rawText.trim()
-        if (text.isBlank()) {
+        val combinedText = buildString {
+            append(rawText.trim())
+            if (originPlatform.isNotBlank() && !rawText.contains(originPlatform, ignoreCase = true)) {
+                if (isNotEmpty()) append(' ')
+                append(originPlatform.trim())
+            }
+        }.trim()
+
+        if (combinedText.isBlank()) {
             if (type == "EXPENSE" && categoryId == "food") {
                 addTag("吃饭")
                 if (timestampMillis != null && result.none { it in MEAL_TIME_TAGS }) {
-                    addTag(inferMealTagForTimestamp(timestampMillis))
+                    addTag(inferMealTagForTimestamp(timestampMillis), forceSlot = true)
                 }
             }
             return result.toList()
         }
+        val text = combinedText
         val lower = text.lowercase()
 
         // 3. Auto-attach any existing known user tag explicitly mentioned in the sentence (length >= 2)
@@ -228,6 +302,13 @@ object SmartTaggingEngine {
 
         if (type == "REFUND") {
             addTag("退款")
+            for (rule in PLATFORM_TAG_RULES) {
+                if (rule.keywords.any { lower.contains(it) }) {
+                    addTag(rule.tag)
+                    if (rule.isOnlineShopping) addTag("网购")
+                    break
+                }
+            }
             if (ONLINE_SHOPPING_TRIGGERS.any { text.contains(it) }) addTag("网购")
             return result.toList()
         }
@@ -259,7 +340,7 @@ object SmartTaggingEngine {
 
         // --- EXPENSE AUTO-TAGGING ---
         val isGroceryOnly = GROCERY_ONLY_TRIGGERS.any { text.contains(it) } &&
-            !text.contains("吃") && !text.contains("饭") && !text.contains("餐")
+            !text.contains("吃") && !text.contains("饭") && !text.contains("餐") && !text.contains("外卖")
 
         val isMealContext = !isGroceryOnly && (
             categoryId == "food" ||
@@ -267,23 +348,58 @@ object SmartTaggingEngine {
                 (text.contains("吃") && !text.contains("药") && !text.contains("醋"))
             )
 
+        // 4. Meal & guaranteed time-based meal tag (highest priority for food expenses so it is NEVER crowded out!)
         if (isGroceryOnly) {
             addTag("买菜")
         } else if (isMealContext) {
             addTag("吃饭")
-            // Precision meal-time tagging (explicit text wins; otherwise auto-tag 早餐/午餐/晚餐 by transaction time)
-            when {
-                BREAKFAST_TRIGGERS.any { text.contains(it) } -> addTag("早餐")
-                LUNCH_TRIGGERS.any { text.contains(it) } -> addTag("午餐")
-                LATE_NIGHT_TRIGGERS.any { text.contains(it) } -> addTag("夜宵")
-                DINNER_TRIGGERS.any { text.contains(it) } ||
-                    EVENING_TIME_TRIGGERS.any { text.contains(it) } -> addTag("晚餐")
-                categoryId == "food" && timestampMillis != null && result.none { it in MEAL_TIME_TAGS } -> {
-                    addTag(inferMealTagForTimestamp(timestampMillis))
-                }
+            val explicitMealTag = when {
+                BREAKFAST_TRIGGERS.any { text.contains(it) } -> "早餐"
+                LUNCH_TRIGGERS.any { text.contains(it) } -> "午餐"
+                LATE_NIGHT_TRIGGERS.any { text.contains(it) } -> "夜宵"
+                DINNER_TRIGGERS.any { text.contains(it) } || EVENING_TIME_TRIGGERS.any { text.contains(it) } -> "晚餐"
+                else -> null
+            }
+            if (explicitMealTag != null) {
+                addTag(explicitMealTag, forceSlot = true)
+            } else if (timestampMillis != null && result.none { it in MEAL_TIME_TAGS }) {
+                addTag(inferMealTagForTimestamp(timestampMillis), forceSlot = true)
             }
             if (text.contains("食堂")) addTag("食堂")
         }
+
+        // 5. Origin Platform Tags (e.g. 拼多多 / 淘宝 / 天猫 / 京东 / 抖音 / 美团 / 饿了么 / 小红书 / 盒马 / 叮咚买菜)
+        var matchedShoppingPlatform = false
+        for (rule in PLATFORM_TAG_RULES) {
+            if (rule.keywords.any { lower.contains(it) }) {
+                addTag(rule.tag)
+                if (rule.isOnlineShopping && !isMealContext) {
+                    addTag("网购")
+                }
+                if (rule.isShoppingCategory && !isMealContext && !isGroceryOnly) {
+                    matchedShoppingPlatform = true
+                }
+                if (rule.extraTag != null) {
+                    addTag(rule.extraTag)
+                }
+            }
+        }
+
+        // 6. Rich Item & Category Sub-Tags (购物 / 服饰 / 买菜 / 水果 / 零食 / 美妆 / 数码 / 日用)
+        val isClothes = categoryId == "clothes" || CLOTHES_TRIGGERS.any { lower.contains(it) }
+        val isFruit = categoryId == "fruit" || FRUIT_TRIGGERS.any { text.contains(it) }
+        val isSnack = categoryId == "snack" || SNACK_TRIGGERS.any { text.contains(it) }
+        val isBeauty = categoryId == "beauty" || BEAUTY_TRIGGERS.any { text.contains(it) }
+        val isDigital = categoryId == "digital" || DIGITAL_TRIGGERS.any { lower.contains(it) }
+        val isDaily = categoryId == "daily" || DAILY_TRIGGERS.any { text.contains(it) }
+
+        if (matchedShoppingPlatform || categoryId == "shopping") addTag("购物")
+        if (isClothes) addTag("服饰")
+        if (isFruit) addTag("水果")
+        if (isSnack) addTag("零食")
+        if (isBeauty) addTag("美妆")
+        if (isDigital) addTag("数码")
+        if (isDaily) addTag("日用")
 
         // Beverage / Dessert
         if (MILK_TEA_TRIGGERS.any { lower.contains(it) }) addTag("奶茶")
@@ -302,7 +418,7 @@ object SmartTaggingEngine {
         if (TRAVEL_TRIGGERS.any { text.contains(it) } || categoryId == "travel") addTag("旅行")
 
         // Shopping & Daily
-        if (ONLINE_SHOPPING_TRIGGERS.any { text.contains(it) }) addTag("网购")
+        if (ONLINE_SHOPPING_TRIGGERS.any { text.contains(it) } && !isMealContext) addTag("网购")
         if (SUPERMARKET_TRIGGERS.any { text.contains(it) }) addTag("超市")
         if (FIXED_BILL_TRIGGERS.any { text.contains(it) } || categoryId == "utilities") addTag("固定开支")
         if (MEMBERSHIP_TRIGGERS.any { lower.contains(it) }) addTag("会员")

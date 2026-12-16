@@ -158,11 +158,15 @@ fun Modifier.lumaLiquidGlass(
             scaleX = stretchX
             scaleY = stretchY
         }
-        .shadow(
-            elevation = if (isDark) (elevation * 0.85f) else (elevation * 1.15f),
-            shape = shape,
-            ambientColor = luma.ambientShadow,
-            spotColor = if (isDark) Color(0x88000000) else Color(0x33142038)
+        .then(
+            if (elevation > 3.dp) {
+                Modifier.shadow(
+                    elevation = if (isDark) (elevation * 0.85f) else (elevation * 1.15f),
+                    shape = shape,
+                    ambientColor = luma.ambientShadow,
+                    spotColor = if (isDark) Color(0x88000000) else Color(0x33142038)
+                )
+            } else Modifier
         )
         .clip(shape)
         .background(brush = fillBrush)
@@ -312,11 +316,15 @@ fun Modifier.lumaFrostedGlass(
     }
 
     this
-        .shadow(
-            elevation = effectiveElevation,
-            shape = shape,
-            ambientColor = luma.ambientShadow,
-            spotColor = if (isDark) Color(0x88000000) else Color(0x30142038)
+        .then(
+            if (elevated && effectiveElevation > 0.dp) {
+                Modifier.shadow(
+                    elevation = effectiveElevation,
+                    shape = shape,
+                    ambientColor = luma.ambientShadow,
+                    spotColor = if (isDark) Color(0x88000000) else Color(0x30142038)
+                )
+            } else Modifier
         )
         .clip(shape)
         .background(brush = fillBrush)

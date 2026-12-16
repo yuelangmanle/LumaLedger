@@ -512,14 +512,21 @@ class CrossAppEdgeOverlayManager(
             val allTagOptions = buildList {
                 addAll(selectedTags)
                 knownTags.map { it.trim().removePrefix("#") }.filter { it.isNotBlank() }.forEach { if (it !in this) add(it) }
-                listOf("早餐", "午餐", "晚餐", "日常", "外卖", "咖啡", "网购", "报销", "聚餐", "交通", "会员").forEach { if (it !in this) add(it) }
+                listOf(
+                    "早餐", "午餐", "晚餐", "吃饭", "外卖", "咖啡", "买菜", "水果", "零食",
+                    "网购", "购物", "服饰", "日用", "数码", "美妆",
+                    "拼多多", "淘宝", "京东", "美团", "抖音", "盒马",
+                    "交通", "日常", "报销", "聚餐", "会员"
+                ).forEach { if (it !in this) add(it) }
             }.toMutableList()
 
             var isEditing = false
             var isRescanning = false
-            // "NONE", "CATEGORY", "ACCOUNT"
+            // "NONE", "CATEGORY", "ACCOUNT", "TAG"
             var activePickerMode = "NONE"
             var pickerSearchQuery = ""
+            var openPickerAction: ((String) -> Unit)? = null
+            var tagPickerPillRef: TextView? = null
 
             val islandBg = Color.parseColor("#FA08090C")
             val islandBorder = Color.parseColor("#44E5C898")
@@ -1001,6 +1008,7 @@ class CrossAppEdgeOverlayManager(
             fun updatePickerChipStyles() {
                 val catOpen = activePickerMode == "CATEGORY"
                 val accOpen = activePickerMode == "ACCOUNT"
+                val tagOpen = activePickerMode == "TAG"
                 categoryChip.text = "${FinanceCatalog.findCategory(chosenCategoryId).name} ${if (catOpen) "▲" else "▾"}"
                 categoryChip.background = GradientDrawable().apply {
                     cornerRadius = dp(15).toFloat()
@@ -1014,11 +1022,57 @@ class CrossAppEdgeOverlayManager(
                     setColor(Color.parseColor(if (accOpen) "#3460A5FA" else "#1A60A5FA"))
                     setStroke(dp(1), Color.parseColor(if (accOpen) "#BF60A5FA" else "#3860A5FA"))
                 }
+                tagPickerPillRef?.let { pill ->
+                    val count = selectedTags.size
+                    pill.text = if (count > 0) "# 标签($count) ${if (tagOpen) "▲" else "▾"}" else "# 标签 ${if (tagOpen) "▲" else "▾"}"
+                    pill.setTextColor(Color.parseColor(if (tagOpen) "#0A0B0E" else "#E5C898"))
+                    pill.background = GradientDrawable().apply {
+                        cornerRadius = dp(13).toFloat()
+                        setColor(Color.parseColor(if (tagOpen) "#E5C898" else "#1EE5C898"))
+                        setStroke(dp(1), Color.parseColor(if (tagOpen) "#E5C898" else "#44E5C898"))
+                    }
+                }
+            }
+
+            fun updateEyebrowText() {
+                val badge = if (currentRecord.type == "REFUND") "退款冲抵" else currentStageLabel
+                val tagsPart = currentRecord.tags.take(3).joinToString(" ") { "#$it" }
+                eyebrow.text = if (tagsPart.isNotBlank()) "$badge · $tagsPart" else "${chosenAccountHint.ifBlank { currentRecord.sourceApp }} · $badge"
             }
 
             fun rebuildTagChips() {
                 tagRow.removeAllViews()
-                allTagOptions.forEach { tagName ->
+                // Prominent first pill: open full searchable tag grid / instant custom tag creation
+                val searchAddChip = TextView(context).apply {
+                    text = "+ 查找/新增"
+                    setTextColor(Color.parseColor("#E5C898"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                    setPadding(dp(9), dp(4), dp(9), dp(4))
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(11).toFloat()
+                        setColor(Color.parseColor("#24E5C898"))
+                        setStroke(dp(1), Color.parseColor("#66E5C898"))
+                    }
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginEnd = dp(6)
+                    }
+                    setOnClickListener {
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        openPickerAction?.invoke("TAG")
+                    }
+                }
+                tagRow.addView(searchAddChip)
+
+                // Show currently selected tags first for immediate visual clarity and 1-tap removal
+                val orderedTags = buildList {
+                    selectedTags.forEach { if (it !in this) add(it) }
+                    allTagOptions.forEach { if (it !in this) add(it) }
+                }
+                orderedTags.forEach { tagName ->
                     val active = tagName in selectedTags
                     val chip = TextView(context).apply {
                         text = if (active) "#$tagName ×" else "#$tagName"
@@ -1039,12 +1093,15 @@ class CrossAppEdgeOverlayManager(
                         }
                         setOnClickListener {
                             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            if (active) selectedTags.remove(tagName) else if (selectedTags.size < 5) selectedTags.add(tagName)
+                            if (active) {
+                                selectedTags.remove(tagName)
+                            } else if (selectedTags.size < 6) {
+                                selectedTags.add(tagName)
+                            }
                             currentRecord = currentRecord.copy(tags = selectedTags.toList())
                             rebuildTagChips()
-                            val badge = if (currentRecord.type == "REFUND") "退款冲抵" else currentStageLabel
-                            val tagsPart = currentRecord.tags.take(2).joinToString(" ") { "#$it" }
-                            eyebrow.text = if (tagsPart.isNotBlank()) "$badge · $tagsPart" else "${chosenAccountHint.ifBlank { currentRecord.sourceApp }} · $badge"
+                            updatePickerChipStyles()
+                            updateEyebrowText()
                         }
                     }
                     tagRow.addView(chip)
@@ -1056,9 +1113,7 @@ class CrossAppEdgeOverlayManager(
                 val signStr = if (isPositive) "+" else "-"
                 val accentColor = accentForType(currentRecord.type)
                 merchantText.text = currentRecord.merchant.ifBlank { "识别账单" }
-                val badge = if (currentRecord.type == "REFUND") "退款冲抵" else currentStageLabel
-                val tagsPart = currentRecord.tags.take(2).joinToString(" ") { "#$it" }
-                eyebrow.text = if (tagsPart.isNotBlank()) "$badge · $tagsPart" else "${chosenAccountHint.ifBlank { currentRecord.sourceApp }} · $badge"
+                updateEyebrowText()
                 amountText.text = String.format(Locale.US, "%s¥%.2f", signStr, currentRecord.amount)
                 amountText.setTextColor(amountColorForType(currentRecord.type))
 
@@ -1109,7 +1164,11 @@ class CrossAppEdgeOverlayManager(
 
             fun populatePickerGrid() {
                 pickerGridContainer.removeAllViews()
-                val q = pickerSearchQuery.trim().lowercase(Locale.ROOT)
+                val rawQuery = pickerSearchQuery.trim()
+                val q = rawQuery.lowercase(Locale.ROOT)
+                pickerCloseBtn.text = if (activePickerMode == "TAG") "完成" else "收起"
+                pickerSearchInput.hint = if (activePickerMode == "TAG") "搜索标签，或输入新标签回车直接添加…" else "输入关键字快速筛选…"
+
                 if (activePickerMode == "CATEGORY") {
                     val filtered = if (q.isBlank()) candidateCategories else candidateCategories.filter {
                         it.name.lowercase(Locale.ROOT).contains(q)
@@ -1170,7 +1229,7 @@ class CrossAppEdgeOverlayManager(
                                                 selectedTags.none { it in com.example.ai.SmartTaggingEngine.MEAL_TIME_TAGS }
                                             ) {
                                                 val mealTag = com.example.ai.SmartTaggingEngine.inferMealTagForTimestamp(System.currentTimeMillis())
-                                                if (selectedTags.size < 5) {
+                                                if (selectedTags.size < 6) {
                                                     selectedTags.add(mealTag)
                                                     if (mealTag !in allTagOptions) allTagOptions.add(0, mealTag)
                                                 }
@@ -1289,6 +1348,133 @@ class CrossAppEdgeOverlayManager(
                     }
                     val maxH = if (rows.size > 4) dp(176) else LinearLayout.LayoutParams.WRAP_CONTENT
                     pickerGridScroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxH)
+                } else if (activePickerMode == "TAG") {
+                    pickerSearchInput.visibility = View.VISIBLE
+                    val cleanQuery = rawQuery.removePrefix("#").trim().take(14)
+                    val cleanLower = cleanQuery.lowercase(Locale.ROOT)
+                    pickerTitleView.text = "查找 / 新增标签 · 已选 ${selectedTags.size}/6 项"
+
+                    // Quick-create CTA banner whenever typed query is new
+                    val exactExisting = allTagOptions.firstOrNull { it.equals(cleanQuery, ignoreCase = true) }
+                    if (cleanQuery.isNotBlank() && exactExisting == null) {
+                        val createBtn = TextView(context).apply {
+                            text = "+ 创建并打上「#$cleanQuery」"
+                            gravity = Gravity.CENTER
+                            setTextColor(Color.parseColor("#0A0B0E"))
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                            setPadding(dp(12), dp(9), dp(12), dp(9))
+                            background = GradientDrawable().apply {
+                                cornerRadius = dp(12).toFloat()
+                                setColor(Color.parseColor("#E5C898"))
+                            }
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                bottomMargin = dp(8)
+                            }
+                            setOnClickListener { v ->
+                                v.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                                if (cleanQuery !in allTagOptions) allTagOptions.add(0, cleanQuery)
+                                if (cleanQuery !in selectedTags && selectedTags.size < 6) {
+                                    selectedTags.add(cleanQuery)
+                                }
+                                currentRecord = currentRecord.copy(tags = selectedTags.toList())
+                                pickerSearchQuery = ""
+                                pickerSearchInput.setText("")
+                                rebuildTagChips()
+                                updatePickerChipStyles()
+                                updateEyebrowText()
+                                populatePickerGrid()
+                            }
+                        }
+                        pickerGridContainer.addView(createBtn)
+                    }
+
+                    val orderedPool = buildList {
+                        selectedTags.forEach { if (it !in this) add(it) }
+                        allTagOptions.forEach { if (it !in this) add(it) }
+                    }
+                    val filtered = if (cleanLower.isBlank()) orderedPool else orderedPool.filter {
+                        it.lowercase(Locale.ROOT).contains(cleanLower)
+                    }
+                    val cols = 3
+                    val rows = filtered.chunked(cols)
+                    if (rows.isEmpty() && cleanQuery.isBlank()) {
+                        pickerGridContainer.addView(TextView(context).apply {
+                            text = "输入任意标签名称即可快速创建"
+                            setTextColor(textSecondary)
+                            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                            setPadding(dp(8), dp(10), dp(8), dp(10))
+                        })
+                    } else {
+                        rows.forEachIndexed { rowIdx, rowItems ->
+                            val rowLayout = LinearLayout(context).apply {
+                                orientation = LinearLayout.HORIZONTAL
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply {
+                                    if (rowIdx > 0) topMargin = dp(6)
+                                }
+                            }
+                            for (c in 0 until cols) {
+                                val tagName = rowItems.getOrNull(c)
+                                if (tagName == null) {
+                                    rowLayout.addView(View(context).apply {
+                                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f).apply {
+                                            if (c < cols - 1) marginEnd = dp(6)
+                                        }
+                                    })
+                                } else {
+                                    val selected = tagName in selectedTags
+                                    val tile = TextView(context).apply {
+                                        text = if (selected) "✓ #$tagName" else "#$tagName"
+                                        gravity = Gravity.CENTER
+                                        setTextColor(if (selected) Color.parseColor("#0A0B0E") else textPrimary)
+                                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                                        typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+                                        maxLines = 1
+                                        ellipsize = TextUtils.TruncateAt.END
+                                        setPadding(dp(7), dp(8), dp(7), dp(8))
+                                        background = GradientDrawable().apply {
+                                            cornerRadius = dp(12).toFloat()
+                                            setColor(if (selected) Color.parseColor("#E5C898") else Color.parseColor("#14FFFFFF"))
+                                            setStroke(
+                                                dp(1),
+                                                if (selected) Color.parseColor("#E5C898") else Color.parseColor("#24FFFFFF")
+                                            )
+                                        }
+                                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                                            if (c < cols - 1) marginEnd = dp(6)
+                                        }
+                                        setOnClickListener { v ->
+                                            v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            if (selected) {
+                                                selectedTags.remove(tagName)
+                                            } else if (selectedTags.size < 6) {
+                                                selectedTags.add(tagName)
+                                            } else {
+                                                statusBanner.visibility = View.VISIBLE
+                                                statusBanner.setTextColor(Color.parseColor("#F3DFBA"))
+                                                statusBanner.text = "最多选择 6 个标签，可点已选标签取消后再添加"
+                                            }
+                                            currentRecord = currentRecord.copy(tags = selectedTags.toList())
+                                            rebuildTagChips()
+                                            updatePickerChipStyles()
+                                            updateEyebrowText()
+                                            populatePickerGrid()
+                                        }
+                                    }
+                                    rowLayout.addView(tile)
+                                }
+                            }
+                            pickerGridContainer.addView(rowLayout)
+                        }
+                    }
+                    val maxH = if (rows.size > 4) dp(192) else LinearLayout.LayoutParams.WRAP_CONTENT
+                    pickerGridScroll.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, maxH)
                 }
             }
 
@@ -1308,6 +1494,7 @@ class CrossAppEdgeOverlayManager(
                 setWindowFocusable(isEditing || needsSearchFocus)
                 updatePickerChipStyles()
             }
+            openPickerAction = ::openPickerPanel
 
             pickerCloseBtn.setOnClickListener { v ->
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -1328,6 +1515,23 @@ class CrossAppEdgeOverlayManager(
 
             pickerSearchInput.setOnEditorActionListener { v, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    if (activePickerMode == "TAG") {
+                        val clean = pickerSearchQuery.removePrefix("#").trim().take(14)
+                        if (clean.isNotBlank()) {
+                            val existing = allTagOptions.firstOrNull { it.equals(clean, ignoreCase = true) }
+                            val tagToSelect = existing ?: clean.also { allTagOptions.add(0, it) }
+                            if (tagToSelect !in selectedTags && selectedTags.size < 6) {
+                                selectedTags.add(tagToSelect)
+                            }
+                            currentRecord = currentRecord.copy(tags = selectedTags.toList())
+                            pickerSearchQuery = ""
+                            pickerSearchInput.setText("")
+                            rebuildTagChips()
+                            updatePickerChipStyles()
+                            updateEyebrowText()
+                            populatePickerGrid()
+                        }
+                    }
                     hideIme(v)
                     true
                 } else false
@@ -1511,6 +1715,12 @@ class CrossAppEdgeOverlayManager(
                 }
             }
             quickToolsRow.addView(editPill)
+
+            val tagPickerPill = buildQuickToolPill("# 标签 ▾", "#E5C898", "#1EE5C898", "#44E5C898") {
+                openPickerPanel("TAG")
+            }
+            tagPickerPillRef = tagPickerPill
+            quickToolsRow.addView(tagPickerPill)
 
             categoryChip.setOnClickListener { v ->
                 v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)

@@ -578,6 +578,26 @@ class SyncV5OverhaulTest {
         assertEquals("64:A2:F9:11:22:33", directTicket.bleAddress)
         assertTrue(directTicket.supportsChannel(SyncTransportChannel.BLUETOOTH))
         assertTrue(directTicket.isDirectEcdhTicket)
+
+        // Verify 12-byte BLE ScanResponse ServiceData carries l2capPsm directly (zero GATT needed!)
+        val pinHash = SyncFingerprint.pinMatchToken(qrOrNfcTicket.pin, qrOrNfcTicket.deviceId)
+        val svcData = LumaBleDiscoveryEngine.encodeCompactServiceData(
+            deviceId = qrOrNfcTicket.deviceId,
+            pinHash = pinHash,
+            channelFlags = 0x04,
+            l2capPsm = 145
+        )
+        assertEquals(12, svcData.size)
+        val parsedSvc = LumaBleDiscoveryEngine.decodeCompactServiceData(svcData)
+        assertNotNull(parsedSvc)
+        assertEquals(145, parsedSvc!!.l2capPsm)
+
+        // Verify LAN UDP Beacon also carries BLE L2CAP PSM for cross-channel fallback
+        val udpRaw = String(NearFieldSyncEngine.encodeUdpBeaconPayload(qrOrNfcTicket.copy(hostIp = "192.168.31.10", port = 39482)), Charsets.UTF_8)
+        val udpPeer = NearFieldSyncEngine.parseUdpBeaconPacket(udpRaw, "192.168.31.10", "192.168.31.20", "other_phone")
+        assertNotNull(udpPeer)
+        assertEquals(145, udpPeer!!.bleL2capPsm)
+        assertTrue(SyncTransportChannel.BLUETOOTH in udpPeer.availableChannels)
     }
 
     @Test

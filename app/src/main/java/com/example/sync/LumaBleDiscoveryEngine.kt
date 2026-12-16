@@ -34,6 +34,9 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 /**
  * Exclusive LumaLedger BLE Discovery, GATT Endpoint Metadata, and Ultra-Close Proximity ("磁吸碰一碰") Engine.
@@ -175,7 +178,8 @@ class LumaBleDiscoveryEngine(private val context: Context) {
         val serviceDataBytes = encodeCompactServiceData(
             deviceId = ticket.deviceId,
             pinHash = pinHash,
-            channelFlags = computeChannelFlags(ticket)
+            channelFlags = computeChannelFlags(ticket),
+            l2capPsm = ticket.bleL2capPsm
         )
         val scanResponse = AdvertiseData.Builder()
             .setIncludeDeviceName(false)
@@ -298,11 +302,18 @@ class LumaBleDiscoveryEngine(private val context: Context) {
             return // Ignore own loopback if any
         }
         val advPinHash = parsedSvc?.pinHashHex.orEmpty()
+        val advPsm = parsedSvc?.l2capPsm ?: 0
 
         val cached = resolvedByMac[mac]
         if (cached != null && (advPinHash.isBlank() || cached.first == advPinHash)) {
             val updated = cached.second.copy(
                 bleAddress = mac,
+                bleL2capPsm = if (advPsm > 0) advPsm else cached.second.bleL2capPsm,
+                availableChannels = if (advPsm > 0) {
+                    cached.second.availableChannels + SyncTransportChannel.BLUETOOTH
+                } else {
+                    cached.second.availableChannels
+                },
                 rssi = rssi,
                 lastSeenMs = System.currentTimeMillis()
             )
@@ -323,7 +334,16 @@ class LumaBleDiscoveryEngine(private val context: Context) {
             onResolved = { peer ->
                 pendingGattMacs.remove(mac)
                 if (peer != null) {
-                    val withBle = peer.copy(bleAddress = mac)
+                    val effectivePsm = if (peer.bleL2capPsm > 0) peer.bleL2capPsm else advPsm
+                    val withBle = peer.copy(
+                        bleAddress = mac,
+                        bleL2capPsm = effectivePsm,
+                        availableChannels = if (effectivePsm > 0) {
+                            peer.availableChannels + SyncTransportChannel.BLUETOOTH
+                        } else {
+                            peer.availableChannels
+                        }
+                    )
                     resolvedByMac[mac] = (withBle.pinHash.ifBlank { advPinHash }) to withBle
                     if (withBle.deviceId.isNotBlank()) cachedDevicesByDid[withBle.deviceId] = device
                     onPeerDiscovered(withBle)
@@ -331,6 +351,81 @@ class LumaBleDiscoveryEngine(private val context: Context) {
                 }
             }
         )
+    }
+
+    /**
+     * Fast targeted BLE lookup (typically ~100ms, ZERO GATT round-trip!) that obtains the Host's
+     * fresh live BLE RPA [BluetoothDevice] and dynamic BLE L2CAP PSM directly from Luma's 12-byte
+     * BLE ScanResponse Service Data. Works seamlessly even when the user connected via QR, NFC,
+     * LAN discovery, or after Android rotated the Host's BLE Resolvable Private Address!
+     */
+    @SuppressLint("MissingPermission")
+    suspend fun locateLiveBleHostDevice(
+        targetDeviceId: String,
+        knownPsm: Int = 0,
+        timeoutMs: Long = 4_200L
+    ): Pair<BluetoothDevice, Int>? {
+        val adapter = bluetoothAdapter() ?: return null
+        if (!adapter.isEnabled || !hasBleScanPermission()) return null
+        val leScanner = runCatching { adapter.bluetoothLeScanner }.getOrNull() ?: return null
+        val targetDidHash = targetDeviceId.trim().takeIf { it.isNotBlank() }?.let {
+            SyncFingerprint.bytesToHex(SyncFingerprint.deviceIdHash4Bytes(it))
+        }
+
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Pair<BluetoothDevice, Int>?> { cont ->
+                val done = AtomicBoolean(false)
+                var cbRef: ScanCallback? = null
+                fun cleanup() {
+                    cbRef?.let { c -> runCatching { leScanner.stopScan(c) } }
+                    cbRef = null
+                }
+
+                val cb = object : ScanCallback() {
+                    override fun onScanResult(callbackType: Int, result: ScanResult) {
+                        if (done.get()) return
+                        val dev = result.device ?: return
+                        val svcData = result.scanRecord?.getServiceData(SERVICE_DATA_PARCEL_UUID)
+                        val parsed = svcData?.let { decodeCompactServiceData(it) }
+                        val didMatches = targetDidHash == null ||
+                            parsed == null ||
+                            parsed.didHashHex.equals(targetDidHash, ignoreCase = true)
+                        if (!didMatches) return
+
+                        val resolvedPsm = when {
+                            (parsed?.l2capPsm ?: 0) > 0 -> parsed!!.l2capPsm
+                            knownPsm > 0 -> knownPsm
+                            else -> 0
+                        }
+                        if (resolvedPsm <= 0) return
+
+                        if (done.compareAndSet(false, true)) {
+                            cleanup()
+                            val mac = dev.address.orEmpty()
+                            if (mac.isNotBlank()) cachedDevicesByMac[mac] = dev
+                            if (targetDeviceId.isNotBlank()) cachedDevicesByDid[targetDeviceId.trim()] = dev
+                            if (cont.isActive) cont.resume(dev to resolvedPsm)
+                        }
+                    }
+
+                    override fun onScanFailed(errorCode: Int) {
+                        if (done.compareAndSet(false, true)) {
+                            cleanup()
+                            if (cont.isActive) cont.resume(null)
+                        }
+                    }
+                }
+                cbRef = cb
+                cont.invokeOnCancellation { cleanup() }
+                val filter = ScanFilter.Builder().setServiceUuid(SERVICE_PARCEL_UUID).build()
+                val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build()
+                runCatching {
+                    leScanner.startScan(listOf(filter), settings, cb)
+                }.onFailure {
+                    if (done.compareAndSet(false, true) && cont.isActive) cont.resume(null)
+                }
+            }
+        }
     }
 
     private fun checkUltraCloseProximity(
@@ -363,10 +458,19 @@ class LumaBleDiscoveryEngine(private val context: Context) {
         onResolved: (DiscoveredSyncPeer?) -> Unit
     ) {
         val completed = AtomicBoolean(false)
+        val servicesStarted = AtomicBoolean(false)
+        val bleMac = device.address.orEmpty()
+        var gattRef: BluetoothGatt? = null
+        var timeoutRunnable: Runnable? = null
+        var mtuFallbackRunnable: Runnable? = null
+
         fun finish(gatt: BluetoothGatt?, peer: DiscoveredSyncPeer?) {
             if (completed.compareAndSet(false, true)) {
-                runCatching { gatt?.disconnect() }
-                runCatching { gatt?.close() }
+                timeoutRunnable?.let { mainHandler.removeCallbacks(it) }
+                mtuFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+                runCatching { (gatt ?: gattRef)?.disconnect() }
+                runCatching { (gatt ?: gattRef)?.close() }
+                gattRef = null
                 onResolved(peer)
             }
         }
@@ -378,8 +482,20 @@ class LumaBleDiscoveryEngine(private val context: Context) {
                     return
                 }
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    runCatching { gatt.requestMtu(247) }.onFailure {
-                        runCatching { gatt.discoverServices() }
+                    val requested = runCatching { gatt.requestMtu(247) }.getOrDefault(false)
+                    if (!requested) {
+                        if (servicesStarted.compareAndSet(false, true)) {
+                            runCatching { gatt.discoverServices() }.onFailure { finish(gatt, null) }
+                        }
+                    } else {
+                        // HyperOS/Qualcomm guard: if onMtuChanged stalls, proceed to discoverServices after 650ms
+                        val fallback = Runnable {
+                            if (!completed.get() && servicesStarted.compareAndSet(false, true)) {
+                                runCatching { gatt.discoverServices() }.onFailure { finish(gatt, null) }
+                            }
+                        }
+                        mtuFallbackRunnable = fallback
+                        mainHandler.postDelayed(fallback, 650L)
                     }
                 } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                     finish(gatt, null)
@@ -387,7 +503,10 @@ class LumaBleDiscoveryEngine(private val context: Context) {
             }
 
             override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-                runCatching { gatt.discoverServices() }.onFailure { finish(gatt, null) }
+                mtuFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+                if (servicesStarted.compareAndSet(false, true)) {
+                    runCatching { gatt.discoverServices() }.onFailure { finish(gatt, null) }
+                }
             }
 
             override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
@@ -414,7 +533,7 @@ class LumaBleDiscoveryEngine(private val context: Context) {
                 if (status == BluetoothGatt.GATT_SUCCESS) {
                     @Suppress("DEPRECATION")
                     val bytes = characteristic.value ?: ByteArray(0)
-                    finish(gatt, parseGattMetadataJson(String(bytes, Charsets.UTF_8), rssi, fallbackPinHash, localDeviceId))
+                    finish(gatt, parseGattMetadataJson(String(bytes, Charsets.UTF_8), rssi, fallbackPinHash, localDeviceId, bleMac))
                 } else {
                     finish(gatt, null)
                 }
@@ -427,15 +546,19 @@ class LumaBleDiscoveryEngine(private val context: Context) {
                 status: Int
             ) {
                 if (status == BluetoothGatt.GATT_SUCCESS) {
-                    finish(gatt, parseGattMetadataJson(String(value, Charsets.UTF_8), rssi, fallbackPinHash, localDeviceId))
+                    finish(gatt, parseGattMetadataJson(String(value, Charsets.UTF_8), rssi, fallbackPinHash, localDeviceId, bleMac))
                 } else {
                     finish(gatt, null)
                 }
             }
         }
 
+        val timeout = Runnable { finish(gattRef, null) }
+        timeoutRunnable = timeout
+        mainHandler.postDelayed(timeout, 3_500L)
+
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            gattRef = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
             } else {
                 device.connectGatt(context, false, gattCallback)
@@ -470,7 +593,8 @@ class LumaBleDiscoveryEngine(private val context: Context) {
         val version: Int,
         val channelFlags: Int,
         val didHashHex: String,
-        val pinHashHex: String
+        val pinHashHex: String,
+        val l2capPsm: Int = 0
     )
 
     companion object {
@@ -498,22 +622,36 @@ class LumaBleDiscoveryEngine(private val context: Context) {
             return flags
         }
 
-        fun encodeCompactServiceData(deviceId: String, pinHash: String, channelFlags: Int): ByteArray {
-            val out = ByteArrayOutputStream(10)
-            out.write(1) // protocol version
+        fun encodeCompactServiceData(
+            deviceId: String,
+            pinHash: String,
+            channelFlags: Int,
+            l2capPsm: Int = 0
+        ): ByteArray {
+            val out = ByteArrayOutputStream(12)
+            out.write(2) // protocol version 2 (backward compatible with 10-byte v1)
             out.write(channelFlags and 0xFF)
             out.write(SyncFingerprint.deviceIdHash4Bytes(deviceId))
             out.write(SyncFingerprint.hexTo4Bytes(pinHash))
+            val safePsm = l2capPsm.coerceIn(0, 0xFFFF)
+            out.write((safePsm ushr 8) and 0xFF)
+            out.write(safePsm and 0xFF)
             return out.toByteArray()
         }
 
         fun decodeCompactServiceData(bytes: ByteArray): CompactServiceData? {
             if (bytes.size < 10) return null
+            val psm = if (bytes.size >= 12) {
+                ((bytes[10].toInt() and 0xFF) shl 8) or (bytes[11].toInt() and 0xFF)
+            } else {
+                0
+            }
             return CompactServiceData(
                 version = bytes[0].toInt() and 0xFF,
                 channelFlags = bytes[1].toInt() and 0xFF,
                 didHashHex = SyncFingerprint.bytesToHex(bytes, 2, 4),
-                pinHashHex = SyncFingerprint.bytesToHex(bytes, 6, 4)
+                pinHashHex = SyncFingerprint.bytesToHex(bytes, 6, 4),
+                l2capPsm = psm
             )
         }
 

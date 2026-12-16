@@ -42,8 +42,25 @@ object LocalNlpParser {
         RegexOption.IGNORE_CASE
     )
     private val NOTE_FILLER_STRIP_REGEX = Regex(
-        """(?:今天|昨天|前天|大前天|昨晚|昨早|今早|今晚|刚才|刚刚|花出去|花了|付了|支付了?|用了|支出|收入|收款|扣款|扣费|微信零钱|微信钱包|微信|零钱通|零钱|支付宝|花呗|余额宝|招行卡|储蓄卡|信用卡|现金|待报销|一共|共计|总共)"""
+        """(?:今天|昨天|前天|大前天|昨晚|昨早|今早|今晚|早上|上午|中午|下午|晚上|傍晚|刚才|刚刚|花出去|花了|花掉|付了|支付了?|付款了?|用了|消费了?|支出|收入|收款|扣款|扣费|微信支付|微信零钱|微信钱包|微信|零钱通|零钱|支付宝支付|支付宝|花呗|余额宝|美团月付|抖音月付|抖音支付|多多支付|白条|京东白条|云闪付|数字人民币|招行卡|储蓄卡|信用卡|银行卡|现金|待报销|一共|共计|总共)"""
     )
+    private val CONVERSATIONAL_TITLE_TRIGGER_REGEX = Regex(
+        """(?:我(?:在|到|去|用|从|给)?|刚才|刚刚|今天|昨天|前天|昨晚|今晚|早上|上午|中午|下午|晚上|花了|花掉|付了|支付|付款|用了|买了|点了|吃了|喝了|订了|交了|充了|打了|坐了|块钱|美团月付|抖音月付|微信|支付宝|(?:在|到|去)(?:拼多多|淘宝|天猫|京东|抖音|美团|饿了么|小红书|得物|闲鱼|菜市场|超市))"""
+    )
+    private val PLATFORM_PREFIX_IN_SENTENCE_REGEX = Regex(
+        """(?:我)?(?:刚才|刚刚|今天|昨天|前天|昨晚|今晚)?(?:去|在|到|从|通过)?(?:拼多多|淘宝|天猫|京东商城|京东|抖音商城|抖音直播间|抖音|美团外卖|美团|饿了么|小红书|得物|闲鱼|唯品会|盒马|叮咚买菜|朴朴超市|山姆|菜市场)(?:里|上|里面|平台|APP|app)?"""
+    )
+    private val PAYMENT_CHANNEL_PHRASE_REGEX = Regex(
+        """(?:用|通过|刷|走)?(?:微信支付|微信零钱|微信钱包|微信|支付宝支付|支付宝|花呗|白条|京东白条|美团月付|抖音月付|抖音支付|多多支付|云闪付|数字人民币|储蓄卡|信用卡|银行卡|现金|零钱通|余额宝)(?:付款|支付|扣款|结账)?"""
+    )
+    private val ACTION_VERB_WITH_CLASSIFIER_REGEX = Regex(
+        """(?:买|点|吃|喝|订|抢|购入|下单|购买|交|缴|充|拿|领)(?:了|过|完)?\s*(?:一|两|二|三|四|五|几|\d+)?\s*(?:个|双|件|条|份|杯|碗|盘|顿|餐|次|张|盒|袋|包|箱|瓶|支|把|台|部|套|只|斤|些|点)"""
+    )
+    private val ACTION_VERB_LE_REGEX = Regex(
+        """(?:买了|点了|吃了|喝了|订了|买了点|买了些|吃点|喝点|去吃|去买|去喝|来份|来杯|叫了|叫了个)"""
+    )
+    private val LEADING_CONNECTOR_TRIM_REGEX = Regex("""^(?:我|去|在|到|用|给|把|从|的|了|个|里|上|又|还|顺便|顺手)+""")
+    private val TRAILING_PARTICLE_TRIM_REGEX = Regex("""(?:的|了|吧|呀|啊|呢|哦|嘛)+$""")
     private val EXTRA_SPACE_REGEX = Regex("""\s+""")
     private val QUANTITY_NO_MONEY_CHECK_REGEX = Regex("""[¥￥$€£]|块钱|元|块|毛|角""")
 
@@ -486,14 +503,21 @@ object LocalNlpParser {
         } else {
             FinanceCatalog.findCategory(categoryId).name
         }
-        val note = buildCleanNote(ownDate.strippedForAmount, fallbackLabel, matchedAccountName = account)
+        val effectiveTs = effectiveDate?.timestampMillis ?: nowMillis
+        val note = buildCleanNote(
+            clause = ownDate.strippedForAmount,
+            fallback = fallbackLabel,
+            matchedAccountName = account,
+            categoryId = categoryId,
+            timestampMillis = effectiveTs
+        )
         val inferredTags = SmartTaggingEngine.inferTags(
             rawText = clause,
             categoryId = categoryId,
             type = type,
             learnedTags = customTags,
             knownUserTags = knownTags,
-            timestampMillis = effectiveDate?.timestampMillis ?: System.currentTimeMillis()
+            timestampMillis = effectiveTs
         )
 
         val draft = ParsedTransactionDraft(
@@ -904,28 +928,102 @@ object LocalNlpParser {
         return null
     }
 
-    private fun buildCleanNote(
-        clause: String,
+    /**
+     * Distills a verbose conversational accounting sentence (e.g. "拼多多用微信支付买了双棉鞋，11.95元"
+     * or "美团月付23块钱买了晚饭") into a concise 2–8 char title ("棉鞋", "晚饭", "买菜", "黄焖鸡"),
+     * while leaving clean OCR/merchant product names ("香满堂麻辣香锅", "瑞幸咖啡生椰拿铁") untouched.
+     */
+    fun distillConciseTitle(
+        rawNote: String,
         fallback: String,
-        matchedAccountName: String = ""
+        matchedAccountName: String = "",
+        categoryId: String = "",
+        timestampMillis: Long? = null
     ): String {
-        var cleaned = SmartTaggingEngine.stripExplicitTagTokens(clause)
-            .replace(colloquialYuanJiaoFenRegex, "")
-            .replace(chineseSimpleYuanRegex, "")
-            .replace(colloquialJiaoOnlyRegex, "")
-            .replace(NOTE_NUMERIC_STRIP_REGEX, "")
-            .replace(NOTE_FILLER_STRIP_REGEX, "")
+        val trimmed = SmartTaggingEngine.stripExplicitTagTokens(rawNote).trim()
+        if (trimmed.isBlank()) {
+            return if (categoryId == "food" && timestampMillis != null) {
+                SmartTaggingEngine.inferMealTagForTimestamp(timestampMillis)
+            } else {
+                fallback
+            }
+        }
+        // Fast-path: clean short merchant/product names without conversational filler stay untouched!
+        if (!CONVERSATIONAL_TITLE_TRIGGER_REGEX.containsMatchIn(trimmed) &&
+            !NOTE_NUMERIC_STRIP_REGEX.containsMatchIn(trimmed)
+        ) {
+            return trimmed.trim(' ', '，', ',', '。', '：', ':', '、', '#').take(24).ifBlank { fallback }
+        }
+
+        var cleaned = trimmed
+            .replace(colloquialYuanJiaoFenRegex, " ")
+            .replace(chineseSimpleYuanRegex, " ")
+            .replace(colloquialJiaoOnlyRegex, " ")
+            .replace(NOTE_NUMERIC_STRIP_REGEX, " ")
+            .replace(PAYMENT_CHANNEL_PHRASE_REGEX, " ")
+            .replace(NOTE_FILLER_STRIP_REGEX, " ")
+
         if (matchedAccountName.length >= 2) {
             val withoutAcct = cleaned.replace(matchedAccountName, " ").trim()
             if (withoutAcct.length >= 2) {
                 cleaned = withoutAcct
             }
         }
-        val normalized = cleaned
+
+        // Strip shopping/origin platform wrapper phrases (they already live in tags like #拼多多 #美团)
+        val withoutPlatform = cleaned.replace(PLATFORM_PREFIX_IN_SENTENCE_REGEX, " ").trim()
+        if (withoutPlatform.replace(EXTRA_SPACE_REGEX, "").length >= 2) {
+            cleaned = withoutPlatform
+        }
+
+        // Strip conversational verbs + classifiers ("买了双棉鞋" -> "棉鞋", "买了晚饭" -> "晚饭")
+        // while protecting intact 2-char action nouns like "买菜", "吃饭", "打车", "买药", "买书".
+        val withoutVerbClassifier = cleaned
+            .replace(ACTION_VERB_WITH_CLASSIFIER_REGEX, " ")
+            .replace(ACTION_VERB_LE_REGEX, " ")
+            .trim()
+        if (withoutVerbClassifier.replace(EXTRA_SPACE_REGEX, "").length >= 2) {
+            cleaned = withoutVerbClassifier
+        }
+
+        var normalized = cleaned
             .replace(EXTRA_SPACE_REGEX, " ")
-            .trim(' ', '，', ',', '。', '：', ':', '、', '#')
-        return normalized.take(28).ifBlank { fallback }
+            .trim(' ', '，', ',', '。', '：', ':', '、', '#', '！', '!', '？', '?')
+        normalized = LEADING_CONNECTOR_TRIM_REGEX.replace(normalized, "").trim()
+        normalized = TRAILING_PARTICLE_TRIM_REGEX.replace(normalized, "").trim()
+        normalized = normalized.trim(' ', '，', ',', '。', '：', ':', '、', '#')
+
+        // Collapse spaces between Chinese characters left behind by stripped middle tokens
+        if (normalized.contains(' ')) {
+            val compact = normalized.replace(" ", "")
+            if (compact.length in 2..16) {
+                normalized = compact
+            }
+        }
+
+        if (normalized.length < 2) {
+            return when {
+                categoryId == "food" && timestampMillis != null ->
+                    SmartTaggingEngine.inferMealTagForTimestamp(timestampMillis)
+                else -> fallback
+            }
+        }
+        return normalized.take(18)
     }
+
+    private fun buildCleanNote(
+        clause: String,
+        fallback: String,
+        matchedAccountName: String = "",
+        categoryId: String = "",
+        timestampMillis: Long? = null
+    ): String = distillConciseTitle(
+        rawNote = clause,
+        fallback = fallback,
+        matchedAccountName = matchedAccountName,
+        categoryId = categoryId,
+        timestampMillis = timestampMillis
+    )
 }
 
 data class ParsedNotificationRecord(

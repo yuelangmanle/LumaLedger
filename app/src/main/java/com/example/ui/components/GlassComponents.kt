@@ -122,10 +122,14 @@ fun LumaAmbientBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     val luma = LocalLumaColors.current
-    val baseGradient = if (luma.isDark) {
-        listOf(Color(0xFF060912), Color(0xFF0C1220), Color(0xFF080C15))
-    } else {
-        listOf(Color(0xFFE2EBF7), Color(0xFFF0ECE4), Color(0xFFE3EEF0))
+    val baseBrush = remember(luma.isDark) {
+        Brush.verticalGradient(
+            if (luma.isDark) {
+                listOf(Color(0xFF060912), Color(0xFF0C1220), Color(0xFF080C15))
+            } else {
+                listOf(Color(0xFFE2EBF7), Color(0xFFF0ECE4), Color(0xFFE3EEF0))
+            }
+        )
     }
     val azureOrb = if (luma.isDark) Color(0xFF28559A).copy(alpha = 0.34f) else Color(0xFF8AB8F5).copy(alpha = 0.36f)
     val champagneOrb = if (luma.isDark) Color(0xFFC59B5C).copy(alpha = 0.22f) else Color(0xFFE8C187).copy(alpha = 0.38f)
@@ -135,7 +139,7 @@ fun LumaAmbientBackdrop(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(baseGradient))
+            .background(baseBrush)
             .drawWithCache {
                 val w = size.width.coerceAtLeast(1f)
                 val h = size.height.coerceAtLeast(1f)
@@ -363,33 +367,37 @@ fun LumaGlassCard(
     elevated: Boolean = false,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    val shape = RoundedCornerShape(cornerRadius)
-    val interactionSource = remember { MutableInteractionSource() }
-    val haptic = LocalHapticFeedback.current
-
-    Column(
-        modifier = modifier
-            .then(
-                if (onClick != null) Modifier.lumaTactilePress(interactionSource, pressedScale = 0.982f)
-                else Modifier
-            )
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    val cardModifier = if (onClick != null) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val haptic = LocalHapticFeedback.current
+        modifier
+            .lumaTactilePress(interactionSource, pressedScale = 0.982f)
             .lumaFrostedGlass(
                 shape = shape,
-                elevation = if (elevated) 14.dp else 6.dp,
+                elevation = if (elevated) 14.dp else 0.dp,
                 elevated = elevated
             )
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = interactionSource,
-                        indication = null
-                    ) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onClick()
-                    }
-                } else Modifier
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .padding(contentPadding)
+    } else {
+        modifier
+            .lumaFrostedGlass(
+                shape = shape,
+                elevation = if (elevated) 14.dp else 0.dp,
+                elevated = elevated
             )
-            .padding(contentPadding),
+            .padding(contentPadding)
+    }
+
+    Column(
+        modifier = cardModifier,
         content = content
     )
 }

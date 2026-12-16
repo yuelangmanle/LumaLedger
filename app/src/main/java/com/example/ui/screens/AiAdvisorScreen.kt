@@ -117,10 +117,10 @@ fun AiAdvisorScreen(
 
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val imeBottomPadding = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-    val effectiveBottomPadding = if (imeBottomPadding > navBottomPadding + 12.dp) {
-        imeBottomPadding + 8.dp
+    val effectiveBottomPadding = if (imeBottomPadding > navBottomPadding + 8.dp) {
+        imeBottomPadding
     } else {
-        navBottomPadding + 98.dp
+        navBottomPadding + 94.dp
     }
 
     Column(

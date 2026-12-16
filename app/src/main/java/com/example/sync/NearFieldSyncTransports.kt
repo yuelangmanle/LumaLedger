@@ -1492,21 +1492,38 @@ class NearFieldSyncEngine(private val context: Context) {
         var l2capError: String? = null
 
         // 0. PRIMARY (Android 10+ / API 29+): Direct BLE L2CAP CoC stream (ZERO pairing popup, ZERO Classic MAC!)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && bleL2capPsm > 0) {
-            val bleDev = bleEngine.getCachedBluetoothDevice(deviceId, bleAddress)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            var targetBleDev = bleEngine.getCachedBluetoothDevice(deviceId, bleAddress)
                 ?: bleAddress.trim().takeIf { SyncPairingTicket.isValidHardwareMac(it) }
                     ?.let { runCatching { adapter.getRemoteDevice(it) }.getOrNull() }
-            if (bleDev != null) {
+            var targetPsm = bleL2capPsm
+
+            // If connected via QR/NFC/LAN (where Host couldn't know its own BLE RPA) or PSM wasn't cached yet,
+            // run a fast ~150ms targeted BLE scan matching Luma Service UUID + didHash to obtain live RPA + PSM!
+            if (targetBleDev == null || targetPsm <= 0) {
+                onStatus("正在通过蓝牙 BLE 极速定位目标主机…")
+                val located = bleEngine.locateLiveBleHostDevice(
+                    targetDeviceId = deviceId,
+                    knownPsm = targetPsm,
+                    timeoutMs = 4_200L
+                )
+                if (located != null) {
+                    targetBleDev = located.first
+                    targetPsm = located.second
+                }
+            }
+
+            if (targetBleDev != null && targetPsm > 0) {
                 onStatus("正在通过蓝牙 BLE 高速通道免配对直连「${fallbackDeviceName.ifBlank { btName }}」…")
                 try {
                     return connectBleL2capChannel(
-                        device = bleDev,
-                        psm = bleL2capPsm,
+                        device = targetBleDev,
+                        psm = targetPsm,
                         peerLabel = fallbackDeviceName.ifBlank { btName.ifBlank { "附近蓝牙光羽手机" } }
                     )
                 } catch (e: Exception) {
                     l2capError = e.localizedMessage
-                    Log.w(TAG, "BLE L2CAP CoC connect failed (psm=$bleL2capPsm): ${e.message}, falling back to Classic RFCOMM")
+                    Log.w(TAG, "BLE L2CAP CoC connect failed (psm=$targetPsm): ${e.message}, falling back to Classic RFCOMM")
                 }
             }
         }
@@ -1760,6 +1777,7 @@ class NearFieldSyncEngine(private val context: Context) {
                 put("p2pp", ticket.p2pPort)
                 if (SyncPairingTicket.isValidHardwareMac(ticket.btAddress)) put("bt", ticket.btAddress)
                 if (ticket.btName.isNotBlank()) put("btn", ticket.btName)
+                if (ticket.bleL2capPsm > 0) put("psm", ticket.bleL2capPsm)
             }.toString().toByteArray(Charsets.UTF_8)
 
         fun parseUdpBeaconPacket(
@@ -1787,11 +1805,12 @@ class NearFieldSyncEngine(private val context: Context) {
                 val p2pp = obj.optInt("p2pp", SyncPairingTicket.DEFAULT_WIFI_DIRECT_PORT)
                 val bt = obj.optString("bt", "").trim().takeIf { SyncPairingTicket.isValidHardwareMac(it) }.orEmpty()
                 val btn = obj.optString("btn", "").trim()
+                val psm = obj.optInt("psm", 0).takeIf { it > 0 } ?: 0
                 val ph = obj.optString("ph", "").trim()
 
                 val channels = linkedSetOf(SyncTransportChannel.LAN_WIFI)
                 if (ps.isNotBlank() || p2pn.isNotBlank()) channels += SyncTransportChannel.WIFI_DIRECT
-                if (bt.isNotBlank() || btn.isNotBlank()) channels += SyncTransportChannel.BLUETOOTH
+                if (psm > 0 || bt.isNotBlank() || btn.isNotBlank()) channels += SyncTransportChannel.BLUETOOTH
 
                 DiscoveredSyncPeer(
                     id = did.ifBlank { "lan_$ip:$port" },
@@ -1803,6 +1822,7 @@ class NearFieldSyncEngine(private val context: Context) {
                     port = port,
                     btAddress = bt,
                     btName = btn,
+                    bleL2capPsm = psm,
                     p2pName = p2pn,
                     p2pSsid = ps,
                     p2pPass = pp,

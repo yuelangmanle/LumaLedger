@@ -216,28 +216,16 @@ class PaymentNotificationListenerService : NotificationListenerService() {
                 val isRefundNotif = listOf("退款成功", "退款到账", "已退款", "退回您的", "原路退回", "退款金额").any {
                     fullNotifText.contains(it)
                 }
-                val extractedFunding = FundingAccountResolver.extractFundingHint(fullNotifText)
-                var parsed = parsedRaw.copy(
+                val baseParsed = parsedRaw.copy(
                     type = if (isRefundNotif) "REFUND" else parsedRaw.type,
-                    accountHint = extractedFunding?.ifBlank { null } ?: parsedRaw.accountHint
+                    rawText = fullNotifText.take(260)
                 )
-                if (parsed.type == "EXPENSE") {
-                    val checkoutSnap = CheckoutContextCache.findAndConsumeMatch(
-                        amount = parsed.amount,
-                        merchantHint = parsed.merchant,
-                        rawText = fullNotifText,
-                        nowMs = now
-                    )
-                    if (checkoutSnap != null) {
-                        val (calibratedNote, calibratedCat) = CheckoutContextCache.enrichMerchantAndCategory(
-                            baseMerchant = parsed.merchant,
-                            baseCategoryId = parsed.categoryId,
-                            type = parsed.type,
-                            snapshot = checkoutSnap
-                        )
-                        parsed = parsed.copy(merchant = calibratedNote, categoryId = calibratedCat)
-                    }
-                }
+                val parsed = CheckoutContextCache.calibrateCapturedRecord(
+                    parsed = baseParsed,
+                    nowMs = now,
+                    sourcePackage = pkg,
+                    knownUserTags = prefs.customTags
+                )
 
                 val accepted = AutoCaptureDeduplicator.tryAccept(
                     type = parsed.type,

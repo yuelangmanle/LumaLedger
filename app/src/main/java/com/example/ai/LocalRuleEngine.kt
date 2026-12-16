@@ -319,7 +319,7 @@ object LocalRuleEngine {
         }
 
         for (learned in learnedRules) {
-            if (learned.pattern.length >= 2) {
+            if (UserLearningEngine.isLearnablePattern(learned.pattern)) {
                 entries.add(learned.pattern to AutomatonPayload.LearnedPattern(learned))
             }
         }

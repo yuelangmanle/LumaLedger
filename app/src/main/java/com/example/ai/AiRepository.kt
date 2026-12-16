@@ -653,6 +653,8 @@ class LumaAiRepository(
         val systemPrompt = buildString {
             appendLine("你是中文财务记账整理器。将用户输入拆解为全部支出(EXPENSE)、收入(INCOME)、退款(REFUND)或内部划转(TRANSFER)明细。")
             appendLine("特别注意方向：'微信收入/支付宝到账/收款/X转了N给我/发工资/报销/兼职/副业' 一定是 INCOME；'微信花了/微信支出/我转给X/买了/吃了/扣款' 一定是 EXPENSE；明确退货退款用 REFUND。")
+            appendLine("标题规范（极其重要）：note 必须是 2-6 字极简核心物品或事项标题（例如“棉鞋”、“晚餐”、“买菜”、“瑞幸咖啡”），严禁照抄整句，严禁在 note 中残留“我在/拼多多/淘宝/用微信支付/花了/买了/块钱”等废话；消费平台（如拼多多/淘宝/美团/抖音）与场景（如购物/服饰/买菜/晚餐）放入 tags，付款方式（如微信/支付宝/美团月付）放入 accountHint。")
+            appendLine("示例：'拼多多用微信支付买了双棉鞋，11.95元' -> note='棉鞋', categoryId='clothes', accountHint='微信', tags=['拼多多','网购','购物','服饰']")
             appendLine("可用 categoryId：$catGuide")
             if (accountsGuide.isNotBlank()) {
                 appendLine("用户已有账户名称（优先原样填入 accountHint）：$accountsGuide")
@@ -660,7 +662,7 @@ class LumaAiRepository(
             if (tagsGuide.isNotBlank()) {
                 appendLine("用户常用标签（如匹配或用户输入了 #标签 / 标签：xxx 请务必放入 tags 数组）：$tagsGuide")
             }
-            appendLine("字段：type, amount, currencyCode, categoryId, accountHint, note(去除#标签后的简洁说明), reimburseStatus, splitAmount, tags(中文标签数组)。")
+            appendLine("字段：type, amount, currencyCode, categoryId, accountHint, note(2-6字极简核心标题), reimburseStatus, splitAmount, tags(中文标签数组)。")
             if (fewShotHints.isNotBlank()) {
                 appendLine(fewShotHints)
             }
@@ -674,8 +676,9 @@ class LumaAiRepository(
                     val tuning = localEngine.currentTuningProfile()
                     val compactLocalPrompt = if (tuning.ultraCompactPrompt) {
                         buildString {
-                            appendLine("账单转JSON数组(别人转我/收入=INCOME,花买吃=EXPENSE):")
-                            appendLine("例:微信花了10买黄焖鸡#午餐->[{\"type\":\"EXPENSE\",\"amount\":10,\"categoryId\":\"food\",\"accountHint\":\"微信\",\"note\":\"黄焖鸡\",\"tags\":[\"午餐\",\"吃饭\"]}]")
+                            appendLine("账单转JSON数组(note只写2-6字核心词,勿抄原句;别人转我/收入=INCOME,花买吃=EXPENSE):")
+                            appendLine("例1:拼多多用微信支付买了双棉鞋11.95元->[{\"type\":\"EXPENSE\",\"amount\":11.95,\"categoryId\":\"clothes\",\"accountHint\":\"微信\",\"note\":\"棉鞋\",\"tags\":[\"拼多多\",\"网购\",\"服饰\"]}]")
+                            appendLine("例2:微信花了10买黄焖鸡#午餐->[{\"type\":\"EXPENSE\",\"amount\":10,\"categoryId\":\"food\",\"accountHint\":\"微信\",\"note\":\"黄焖鸡\",\"tags\":[\"午餐\",\"吃饭\"]}]")
                             if (accountsGuide.isNotBlank()) appendLine("账户:$accountsGuide")
                             if (fewShotHints.isNotBlank()) appendLine(fewShotHints)
                             appendLine("输入:$text")
@@ -683,12 +686,12 @@ class LumaAiRepository(
                         }
                     } else {
                         buildString {
-                            appendLine("提取账单JSON数组。注意:'微信收入/收到/发工资/报销'=INCOME;'微信花了/支出/买/吃'=EXPENSE;'退款'=REFUND。")
+                            appendLine("提取账单JSON数组。note必须是2-6字极简标题(如棉鞋/晚餐/买菜)，严禁照抄原句；平台和品类放到tags，付款渠道放到accountHint。")
                             appendLine("categoryId:$catGuide")
                             if (accountsGuide.isNotBlank()) appendLine("用户账户:$accountsGuide")
                             if (tagsGuide.isNotBlank()) appendLine("常用标签:$tagsGuide")
-                            appendLine("例1:微信花了10元吃黄焖鸡 #午餐->[{\"type\":\"EXPENSE\",\"amount\":10,\"currencyCode\":\"CNY\",\"categoryId\":\"food\",\"accountHint\":\"微信\",\"note\":\"黄焖鸡\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"午餐\",\"吃饭\"]}]")
-                            appendLine("例2:微信收入200副业 #兼职->[{\"type\":\"INCOME\",\"amount\":200,\"currencyCode\":\"CNY\",\"categoryId\":\"part_time\",\"accountHint\":\"微信\",\"note\":\"副业\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"兼职\"]}]")
+                            appendLine("例1:拼多多用微信支付买了双棉鞋11.95元->[{\"type\":\"EXPENSE\",\"amount\":11.95,\"currencyCode\":\"CNY\",\"categoryId\":\"clothes\",\"accountHint\":\"微信\",\"note\":\"棉鞋\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"拼多多\",\"网购\",\"服饰\"]}]")
+                            appendLine("例2:美团月付23块钱买了晚饭->[{\"type\":\"EXPENSE\",\"amount\":23,\"currencyCode\":\"CNY\",\"categoryId\":\"food\",\"accountHint\":\"美团月付\",\"note\":\"晚饭\",\"reimburseStatus\":\"NONE\",\"splitAmount\":0,\"tags\":[\"美团\",\"吃饭\",\"晚餐\"]}]")
                             if (fewShotHints.isNotBlank()) appendLine(fewShotHints)
                             appendLine("文本:$text")
                             append("JSON:")

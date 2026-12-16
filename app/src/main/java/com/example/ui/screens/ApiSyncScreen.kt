@@ -67,6 +67,7 @@ import com.example.ui.components.LumaModalHeader
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
+import com.example.ui.components.lumaImeBottomPadding
 import com.example.ui.theme.LocalLumaColors
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -90,8 +91,7 @@ fun ApiSyncScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
+                .lumaImeBottomPadding()
         )
     }
 }

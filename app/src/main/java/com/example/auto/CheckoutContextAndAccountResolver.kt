@@ -28,25 +28,89 @@ data class CheckoutContextSnapshot(
 object CheckoutContextCache {
 
     const val TTL_MS = 90_000L
+    const val ORIGIN_APP_TTL_MS = 180_000L
+
+    data class RecentOriginApp(
+        val packageName: String,
+        val platformName: String,
+        val defaultCategoryId: String,
+        val lastSeenMs: Long
+    )
 
     private val ECOMMERCE_PACKAGES: Map<String, String> = mapOf(
         "com.xunmeng.pinduoduo" to "拼多多",
         "com.taobao.taobao" to "淘宝",
+        "com.tmall.wireless" to "天猫",
         "com.jingdong.app.mall" to "京东",
-        "com.ss.android.ugc.aweme" to "抖音商城",
+        "com.ss.android.ugc.aweme" to "抖音",
+        "com.ss.android.ugc.aweme.lite" to "抖音",
         "com.sankuai.meituan" to "美团",
         "com.sankuai.meituan.takeoutnew" to "美团外卖",
-        "me.ele" to "饿了么"
+        "me.ele" to "饿了么",
+        "com.xingin.xhs" to "小红书",
+        "com.shizhuang.duapp" to "得物",
+        "com.taobao.idlefish" to "闲鱼",
+        "com.achievo.vipshop" to "唯品会",
+        "com.wudaokou.hippo" to "盒马",
+        "com.yaya.zone" to "叮咚买菜",
+        "com.pupumall.customer" to "朴朴超市",
+        "cn.samsclub.app" to "山姆",
+        "com.sdu.didi.psnger" to "滴滴",
+        "com.autonavi.minimap" to "高德",
+        "com.MobileTicket" to "12306",
+        "ctrip.android.view" to "携程",
+        "com.taobao.trip" to "飞猪",
+        "com.Qunar" to "去哪儿"
+    )
+
+    private val ORIGIN_APP_DEFAULT_CATEGORY: Map<String, String> = mapOf(
+        "拼多多" to "shopping",
+        "淘宝" to "shopping",
+        "天猫" to "shopping",
+        "京东" to "shopping",
+        "抖音" to "shopping",
+        "小红书" to "shopping",
+        "得物" to "clothes",
+        "闲鱼" to "shopping",
+        "唯品会" to "clothes",
+        "美团" to "food",
+        "美团外卖" to "food",
+        "饿了么" to "food",
+        "盒马" to "food",
+        "叮咚买菜" to "food",
+        "朴朴超市" to "food",
+        "山姆" to "daily",
+        "滴滴" to "transport",
+        "高德" to "transport",
+        "12306" to "travel",
+        "携程" to "travel",
+        "飞猪" to "travel",
+        "去哪儿" to "travel"
     )
 
     private val PLATFORM_MERCHANT_ALIASES: Map<String, List<String>> = mapOf(
         "拼多多" to listOf("拼多多", "寻梦", "pinduoduo", "多多支付", "上海寻梦"),
         "淘宝" to listOf("淘宝", "天猫", "淘天", "taobao", "tmall", "支付宝商户"),
+        "天猫" to listOf("天猫", "淘宝", "tmall"),
         "京东" to listOf("京东", "jd", "网银在线", "京东商城"),
-        "抖音商城" to listOf("抖音", "字节", "合众易宝", "douyin"),
+        "抖音" to listOf("抖音", "字节", "合众易宝", "douyin", "抖音商城"),
         "美团" to listOf("美团", "三快", "meituan"),
         "美团外卖" to listOf("美团", "三快", "meituan"),
-        "饿了么" to listOf("饿了么", "拉扎斯", "ele")
+        "饿了么" to listOf("饿了么", "拉扎斯", "ele"),
+        "小红书" to listOf("小红书", "行吟"),
+        "得物" to listOf("得物", "识装"),
+        "闲鱼" to listOf("闲鱼"),
+        "唯品会" to listOf("唯品会"),
+        "盒马" to listOf("盒马"),
+        "叮咚买菜" to listOf("叮咚"),
+        "朴朴超市" to listOf("朴朴"),
+        "山姆" to listOf("山姆"),
+        "滴滴" to listOf("滴滴"),
+        "高德" to listOf("高德"),
+        "12306" to listOf("12306", "中国铁路"),
+        "携程" to listOf("携程"),
+        "飞猪" to listOf("飞猪"),
+        "去哪儿" to listOf("去哪儿")
     )
 
     private val CHECKOUT_ANCHORS = listOf(
@@ -69,8 +133,42 @@ object CheckoutContextCache {
 
     private val lock = Any()
     private val snapshots = ArrayDeque<CheckoutContextSnapshot>()
+    @Volatile
+    private var lastOriginApp: RecentOriginApp? = null
 
     fun isEcommercePackage(packageName: String): Boolean = packageName in ECOMMERCE_PACKAGES
+
+    fun resolvePlatformName(packageName: String): String? = ECOMMERCE_PACKAGES[packageName]
+
+    /**
+     * Records the user's most recently active shopping/lifestyle origin app (e.g. Pinduoduo, Taobao,
+     * Douyin, Meituan, Hema) even before any checkout dialog opens, so when WeChat Pay or Alipay
+     * completes the payment seconds later, LumaLedger automatically attributes `#拼多多` / `#淘宝` / `#购物`
+     * while keeping the payment account accurately set to `微信` / `支付宝`.
+     */
+    fun recordRecentOriginApp(packageName: String, nowMs: Long = System.currentTimeMillis()) {
+        val platform = ECOMMERCE_PACKAGES[packageName] ?: return
+        val defaultCat = ORIGIN_APP_DEFAULT_CATEGORY[platform] ?: "shopping"
+        synchronized(lock) {
+            lastOriginApp = RecentOriginApp(
+                packageName = packageName,
+                platformName = platform,
+                defaultCategoryId = defaultCat,
+                lastSeenMs = nowMs
+            )
+        }
+    }
+
+    fun peekRecentOriginApp(nowMs: Long = System.currentTimeMillis()): RecentOriginApp? {
+        synchronized(lock) {
+            val cur = lastOriginApp ?: return null
+            if (nowMs - cur.lastSeenMs > ORIGIN_APP_TTL_MS) {
+                lastOriginApp = null
+                return null
+            }
+            return cur
+        }
+    }
 
     fun recordFromScreen(
         packageName: String,
@@ -190,6 +288,91 @@ object CheckoutContextCache {
         return calibratedNote to calibratedCategory
     }
 
+    private fun isGenericPaymentMerchant(merchant: String): Boolean {
+        val clean = merchant.trim()
+        if (clean.length <= 1) return true
+        return clean in setOf(
+            "微信支付", "微信支付消费", "微信消费", "支付宝", "支付宝消费", "云闪付", "云闪付消费",
+            "数字人民币", "银行卡消费", "扫码付款", "二维码付款", "消费", "支出", "付款"
+        )
+    }
+
+    /**
+     * Unified post-capture calibration pipeline shared by:
+     * 1. Active cross-app capture (Control Tree / Offline OCR / Cloud Vision / Island Rescan)
+     * 2. Passive Accessibility screen capture
+     * 3. NotificationListener capture (WeChat / Alipay / Bank / SMS)
+     *
+     * Guarantees:
+     * - Payment account (`accountHint`) stays accurately bound to the payment wallet/bank card (`微信`/`支付宝`/card tail)
+     * - Origin platform (`拼多多`/`淘宝`/`抖音`/`美团`/`饿了么`/`盒马`/`叮咚买菜`...) is attributed via 90s CheckoutContext or 180s RecentOriginApp
+     * - Time-based meal tags (`早餐`/`午餐`/`晚餐`) and rich platform/item tags (`#拼多多 #网购 #购物 #服饰 #买菜`) are ALWAYS inferred.
+     */
+    fun calibrateCapturedRecord(
+        parsed: com.example.ai.ParsedNotificationRecord,
+        nowMs: Long = System.currentTimeMillis(),
+        sourcePackage: String = "",
+        knownUserTags: List<String> = emptyList()
+    ): com.example.ai.ParsedNotificationRecord {
+        var result = parsed
+        val funding = FundingAccountResolver.extractFundingHint(parsed.rawText)
+        if (!funding.isNullOrBlank()) {
+            result = result.copy(accountHint = funding)
+        }
+
+        var originPlatform = resolvePlatformName(sourcePackage).orEmpty()
+
+        if (result.type == "EXPENSE") {
+            val ctx = findAndConsumeMatch(
+                amount = result.amount,
+                merchantHint = result.merchant,
+                rawText = result.rawText,
+                nowMs = nowMs
+            )
+            if (ctx != null) {
+                originPlatform = ctx.platformName
+                val (newNote, newCat) = enrichMerchantAndCategory(
+                    baseMerchant = result.merchant,
+                    baseCategoryId = result.categoryId,
+                    type = result.type,
+                    snapshot = ctx
+                )
+                result = result.copy(merchant = newNote, categoryId = newCat)
+            } else if (originPlatform.isBlank()) {
+                // User paid via WeChat / Alipay right after browsing Pinduoduo/Taobao/Douyin/Meituan/Hema/etc.
+                val recentOrigin = peekRecentOriginApp(nowMs)
+                if (recentOrigin != null) {
+                    originPlatform = recentOrigin.platformName
+                    val upgradedCat = if (result.categoryId == "other_exp") {
+                        recentOrigin.defaultCategoryId
+                    } else {
+                        result.categoryId
+                    }
+                    val upgradedMerchant = if (isGenericPaymentMerchant(result.merchant)) {
+                        "${recentOrigin.platformName}消费"
+                    } else {
+                        result.merchant
+                    }
+                    result = result.copy(
+                        merchant = upgradedMerchant,
+                        categoryId = upgradedCat
+                    )
+                }
+            }
+        }
+
+        val enrichedTags = com.example.ai.SmartTaggingEngine.inferTags(
+            rawText = "${result.merchant} ${result.sourceApp} ${result.rawText}",
+            categoryId = result.categoryId,
+            type = result.type,
+            existingTags = result.tags,
+            knownUserTags = knownUserTags,
+            timestampMillis = nowMs,
+            originPlatform = originPlatform
+        )
+        return result.copy(tags = enrichedTags)
+    }
+
     private fun pruneLocked(nowMs: Long) {
         while (snapshots.isNotEmpty() && nowMs - snapshots.first().capturedAtMs > TTL_MS) {
             snapshots.removeFirst()
@@ -197,7 +380,10 @@ object CheckoutContextCache {
     }
 
     fun clearForTest() {
-        synchronized(lock) { snapshots.clear() }
+        synchronized(lock) {
+            snapshots.clear()
+            lastOriginApp = null
+        }
     }
 }
 

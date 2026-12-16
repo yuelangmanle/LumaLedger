@@ -115,9 +115,10 @@ object FinanceCatalog {
         CategoryInfo(
             "food", "餐饮", "EXPENSE", LumaIcons.Restaurant, Color(0xFFB85A4A),
             listOf(
-                "餐饮", "餐", "饭", "吃饭", "吃", "外卖", "美团", "饿了么", "火锅", "拉面", "面条", "米线", "米粉",
-                "黄焖鸡", "米饭", "盖浇饭", "炒菜", "快餐", "盒饭", "便当", "包子", "早饭", "早餐", "午饭", "午餐",
-                "晚饭", "晚餐", "夜宵", "宵夜", "烧烤", "烤肉", "麻辣烫", "冒菜", "炸鸡", "汉堡", "披萨", "寿司",
+                "餐饮", "餐", "饭", "吃饭", "吃", "外卖", "美团", "饿了么", "火锅", "拉面", "面条", "牛肉面", "米线", "米粉",
+                "黄焖鸡", "米饭", "盖浇饭", "炒菜", "快餐", "盒饭", "便当", "包子", "饺子", "馄饨", "早饭", "早餐", "午饭", "午餐",
+                "晚饭", "晚餐", "夜宵", "宵夜", "烧烤", "烤肉", "烤鱼", "酸菜鱼", "麻辣烫", "麻辣香锅", "香锅", "冒菜", "砂锅",
+                "螺蛳粉", "酸辣粉", "炸鸡", "汉堡", "披萨", "寿司",
                 "麦当劳", "肯德基", "汉堡王", "必胜客", "沙县", "兰州拉面", "食堂", "买菜", "菜市场", "生鲜", "农鲜"
             )
         ),
@@ -151,7 +152,11 @@ object FinanceCatalog {
         ),
         CategoryInfo(
             "clothes", "服饰", "EXPENSE", LumaIcons.Checkroom, Color(0xFF8C5873),
-            listOf("衣服", "裤子", "外套", "T恤", "卫衣", "裙子", "鞋", "球鞋", "运动鞋", "袜子", "内衣", "包", "背包", "优衣库", "ZARA", "服饰", "穿搭")
+            listOf(
+                "衣服", "裤子", "牛仔裤", "外套", "羽绒服", "冲锋衣", "毛衣", "T恤", "卫衣", "裙子",
+                "鞋", "棉鞋", "拖鞋", "皮鞋", "靴子", "雪地靴", "板鞋", "球鞋", "运动鞋",
+                "袜子", "内衣", "帽子", "围巾", "手套", "包", "背包", "优衣库", "ZARA", "服饰", "穿搭"
+            )
         ),
         CategoryInfo(
             "beauty", "美妆", "EXPENSE", LumaIcons.SparkleFace, Color(0xFFB5697A),
@@ -319,20 +324,29 @@ object FinanceCatalog {
             }
         }
 
-        // Score built-in categories by longest matched pre-lowercased keyword
+        // Score built-in categories: concrete item keywords always outrank generic e-commerce platform names
+        // (e.g., "拼多多买了双棉鞋" -> clothes instead of shopping, while bare "拼多多 19.25" -> shopping).
         val builtInEntries = if (isIncome) builtInIncomeEntries else builtInExpenseEntries
         var bestCat: CategoryInfo? = null
-        var bestLen = 0
+        var bestScore = 0
         for (entry in builtInEntries) {
             for (kw in entry.loweredKeywords) {
-                if (kw.length > bestLen && lower.contains(kw)) {
-                    bestLen = kw.length
-                    bestCat = entry.category
+                if (lower.contains(kw)) {
+                    val isGenericPlatform = entry.category.id == "shopping" && kw in GENERIC_SHOPPING_PLATFORM_KEYWORDS
+                    val score = if (isGenericPlatform) 1 else (kw.length * 10)
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestCat = entry.category
+                    }
                 }
             }
         }
         return bestCat ?: if (isIncome) builtInIncomeCategories.last() else builtInExpenseCategories.last()
     }
+
+    private val GENERIC_SHOPPING_PLATFORM_KEYWORDS = setOf(
+        "淘宝", "天猫", "京东", "拼多多", "抖音", "得物", "小红书", "网购", "购物", "快递", "百货"
+    )
 
     val currencies = listOf(
         CurrencyInfo("CNY", "¥", "人民币", 1.0),

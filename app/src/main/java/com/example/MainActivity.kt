@@ -24,15 +24,19 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
@@ -54,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -162,8 +167,6 @@ class MainActivity : FragmentActivity() {
                 pageCount = { MainTab.entries.size }
             )
             var isDockDragging by remember { mutableStateOf(false) }
-            var dockScrubPos by remember { mutableFloatStateOf(activeTab.ordinal.toFloat()) }
-            var dockScrubJob by remember { mutableStateOf<Job?>(null) }
 
             // Sync pager -> ViewModel when user finishes swiping across pages
             LaunchedEffect(pagerState) {
@@ -259,7 +262,7 @@ class MainActivity : FragmentActivity() {
                             ) {
                                 HorizontalPager(
                                     state = pagerState,
-                                    beyondViewportPageCount = 2,
+                                    beyondViewportPageCount = 1,
                                     userScrollEnabled = !ledgerBatchMode,
                                     flingBehavior = PagerDefaults.flingBehavior(
                                         state = pagerState,
@@ -397,74 +400,28 @@ class MainActivity : FragmentActivity() {
                                     }
                                 }
 
-                                // Monochrome sculpted Quick-Add capsule above the 5-tab dock on Ledger screen (hidden during batch mode)
-                                AnimatedVisibility(
-                                    visible = activeTab == MainTab.LEDGER && !ledgerBatchMode,
-                                    enter = fadeIn() + scaleIn(
-                                        initialScale = 0.88f,
-                                        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
-                                    ) + slideInVertically(
-                                        initialOffsetY = { it / 2 },
-                                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
-                                    ),
-                                    exit = fadeOut() + scaleOut(targetScale = 0.90f) + slideOutVertically(targetOffsetY = { it / 2 }),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .navigationBarsPadding()
-                                        .padding(bottom = 90.dp)
-                                ) {
-                                    LumaQuickAddOrb(
-                                        onClick = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) },
-                                        onLongClick = {
-                                            val clip = readClipboardText()
-                                            if (!clip.isNullOrBlank()) {
-                                                viewModel.handleIncomingShareText(clip)
-                                            } else {
-                                                viewModel.openQuickEntry(QuickEntryTab.AI_BATCH)
-                                            }
-                                        }
-                                    )
-                                }
-
-                                // Apple iOS 26 Liquid Glass 5-Tab Floating Dock synced smoothly with HorizontalPager
-                                if (!ledgerBatchMode) {
-                                    val liveDockPosition = if (isDockDragging) {
-                                        dockScrubPos
-                                    } else {
-                                        (pagerState.currentPage + pagerState.currentPageOffsetFraction)
-                                            .coerceIn(0f, (MainTab.entries.size - 1).toFloat())
-                                    }
-
-                                    LumaFloatingDock(
-                                        selectedTab = activeTab,
-                                        dockPosition = liveDockPosition,
-                                        onScrubPosition = { crossedPos ->
-                                            val targetIdx = crossedPos.roundToInt().coerceIn(0, MainTab.entries.lastIndex)
-                                            dockScrubPos = targetIdx.toFloat()
-                                            val targetTab = MainTab.entries[targetIdx]
-                                            if (viewModel.activeTab.value != targetTab) {
-                                                viewModel.selectTab(targetTab)
-                                            }
-                                            if (pagerState.currentPage != targetIdx) {
-                                                dockScrubJob?.cancel()
-                                                dockScrubJob = scope.launch {
-                                                    runCatching { pagerState.scrollToPage(targetIdx) }
-                                                }
-                                            }
-                                        },
-                                        onSelectTab = { tab ->
-                                            dockScrubJob?.cancel()
+                                // Isolated bottom chrome host: reads pager offset & IME insets locally without recomposing root
+                                LumaBottomChromeHost(
+                                    activeTab = activeTab,
+                                    ledgerBatchMode = ledgerBatchMode,
+                                    pagerState = pagerState,
+                                    isDockDragging = isDockDragging,
+                                    onDragStateChanged = { isDockDragging = it },
+                                    onSelectTab = { tab ->
+                                        if (viewModel.activeTab.value != tab) {
                                             viewModel.selectTab(tab)
-                                            scope.launch {
-                                                runCatching { pagerState.animateScrollToPage(tab.ordinal) }
-                                            }
-                                        },
-                                        onDragStateChanged = { dragging ->
-                                            isDockDragging = dragging
-                                        },
-                                        modifier = Modifier.align(Alignment.BottomCenter)
-                                    )
-                                }
+                                        }
+                                    },
+                                    onQuickAddClick = { viewModel.openQuickEntry(QuickEntryTab.MANUAL) },
+                                    onQuickAddLongClick = {
+                                        val clip = readClipboardText()
+                                        if (!clip.isNullOrBlank()) {
+                                            viewModel.handleIncomingShareText(clip)
+                                        } else {
+                                            viewModel.openQuickEntry(QuickEntryTab.AI_BATCH)
+                                        }
+                                    }
+                                )
 
                                 // Dynamic-Island Style Floating Editorial Toast (supports Undo!)
                                 LumaDynamicToast(
@@ -852,6 +809,80 @@ class MainActivity : FragmentActivity() {
         }.onFailure {
             onUnavailable()
         }
+    }
+}
+
+@Composable
+private fun BoxScope.LumaBottomChromeHost(
+    activeTab: MainTab,
+    ledgerBatchMode: Boolean,
+    pagerState: PagerState,
+    isDockDragging: Boolean,
+    onDragStateChanged: (Boolean) -> Unit,
+    onSelectTab: (MainTab) -> Unit,
+    onQuickAddClick: () -> Unit,
+    onQuickAddLongClick: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    var dockScrubPos by remember { mutableFloatStateOf(activeTab.ordinal.toFloat()) }
+    var dockScrubJob by remember { mutableStateOf<Job?>(null) }
+
+    AnimatedVisibility(
+        visible = activeTab == MainTab.LEDGER && !ledgerBatchMode && !isImeVisible,
+        enter = fadeIn() + scaleIn(
+            initialScale = 0.88f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+        ) + slideInVertically(
+            initialOffsetY = { it / 2 },
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+        ),
+        exit = fadeOut() + scaleOut(targetScale = 0.90f) + slideOutVertically(targetOffsetY = { it / 2 }),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .navigationBarsPadding()
+            .padding(bottom = 90.dp)
+    ) {
+        LumaQuickAddOrb(
+            onClick = onQuickAddClick,
+            onLongClick = onQuickAddLongClick
+        )
+    }
+
+    if (!ledgerBatchMode && !isImeVisible) {
+        val liveDockPosition = if (isDockDragging) {
+            dockScrubPos
+        } else {
+            (pagerState.currentPage + pagerState.currentPageOffsetFraction)
+                .coerceIn(0f, (MainTab.entries.size - 1).toFloat())
+        }
+
+        LumaFloatingDock(
+            selectedTab = activeTab,
+            dockPosition = liveDockPosition,
+            onScrubPosition = { crossedPos ->
+                val targetIdx = crossedPos.roundToInt().coerceIn(0, MainTab.entries.lastIndex)
+                dockScrubPos = targetIdx.toFloat()
+                val targetTab = MainTab.entries[targetIdx]
+                onSelectTab(targetTab)
+                if (pagerState.currentPage != targetIdx) {
+                    dockScrubJob?.cancel()
+                    dockScrubJob = scope.launch {
+                        runCatching { pagerState.scrollToPage(targetIdx) }
+                    }
+                }
+            },
+            onSelectTab = { tab ->
+                dockScrubJob?.cancel()
+                onSelectTab(tab)
+                scope.launch {
+                    runCatching { pagerState.animateScrollToPage(tab.ordinal) }
+                }
+            },
+            onDragStateChanged = onDragStateChanged,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 }
 

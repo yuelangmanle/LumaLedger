@@ -2,6 +2,22 @@
 
 All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
 
+## [5.2.0] - Build 29 (2026-12)
+
+### Keyboard Inset Fix, Origin Platform + Item + Meal Multi-Tagging, Concise Sentence Titles, Super Island Tag Search/Add & 120Hz Foreground Scroll Optimization
+- **Global Keyboard Inset & Modal Spacing Fix (`AndroidManifest.xml` / `LumaDialogComponents.kt` / `MainActivity.kt` / `AiAdvisorScreen.kt` / Screen Dialogs)**:
+  - Set `android:windowSoftInputMode="adjustResize"` on `MainActivity` to stop `adjustPan` from double-lifting DecorView alongside Compose `WindowInsets.ime`.
+  - Introduced unified `Modifier.lumaImeBottomPadding()` (`WindowInsets.ime.union(WindowInsets.navigationBars)`) across dialogs and screens, fixed `LumaBottomSheetOverlay` / `LumaBottomSheet` with `.statusBarsPadding().imePadding()` + `navigationBars.exclude(ime)`, and auto-hid `LumaFloatingDock` / `LumaQuickAddOrb` while the IME is open.
+- **Origin Platform Attribution, Multi-Dimensional Auto-Tagging & Self-Learning Pollution Guard (`CheckoutContextAndAccountResolver.kt` / `SmartTaggingEngine.kt` / `PaymentAccessibilityCapture.kt` / `PaymentNotificationListenerService.kt` / `UserLearningMemory.kt` / `LocalRuleEngine.kt`)**:
+  - Unified all active/passive accessibility and notification captures through `CheckoutContextCache.calibrateCapturedRecord(...)` with 180s `RecentOriginApp` tracking across 23 commerce/lifestyle apps: keeps payment account accurately bound to `微信`/`支付宝` while automatically appending origin platform tags (`#拼多多`, `#淘宝`, `#抖音`, `#美团`, etc.), rich item sub-tags (`#网购`, `#购物`, `#服饰`, `#买菜`, `#水果`, `#零食`, `#美妆`, `#数码`, `#日用`), and time-based meal tags (`#早餐`/`#午餐`/`#晚餐` with guaranteed `forceSlot` preservation).
+  - Hardened `UserLearningEngine` with `GENERIC_UNLEARNABLE_PATTERNS` + `isLearnablePattern(...)` across learning, matching, and JSON loading so generic tokens like `"支付"` or `"微信支付"` can never hijack category classification.
+- **Concise Core Titles for Sentence & AI Entry (`LocalNlpParser.kt` / `AiRepository.kt` / `UserLearningMemory.kt`)**:
+  - Added `LocalNlpParser.distillConciseTitle(...)` and upgraded AI system/compact prompts so conversational sentences like `"拼多多用微信支付买了双棉鞋，11.95 元。"` distill cleanly to `"棉鞋"` and `"美团月付 23 块钱买了晚饭。"` to `"晚饭"`, while preserving real merchant/store names verbatim.
+- **Super Island Fast Tag Search & Instant Creation (`CrossAppEdgeOverlayManager.kt` / `PaymentAccessibilityCapture.kt`)**:
+  - Added a `"TAG"` mode to the Super Island visual grid picker (accessible via `# 标签 ▾` on the quick bar or `+ 查找/新增` inside Edit Panel) with live search, multi-select grid (up to 6 tags), and 1-tap `+ 创建并打上「#xxx」` creation persisted to `LocalSecureStore`.
+- **120Hz Foreground Scroll Smoothness (`MainActivity.kt` / `LumaGlassModifiers.kt` / `GlassComponents.kt` / `LedgerScreen.kt`)**:
+  - Isolated `LumaBottomChromeHost` so reading `pagerState.currentPageOffsetFraction` and `WindowInsets.ime` never recomposes the root tree; lowered `HorizontalPager` `beyondViewportPageCount` to `1`; eliminated per-frame RenderThread hardware shadows on non-elevated scrolling glass cards and low-elevation chips; skipped `MutableInteractionSource` on non-clickable `LumaGlassCard`s; memoized `TransactionRowItem` gradient brushes and replaced multi-pass `FlowRow` with lightweight single-pass `Row`.
+
 ## [5.1.0] - Build 28 (2026-12)
 
 ### Dual-Stack BLE L2CAP Bluetooth Fix, 1-Tap PIN-Free Direct Connect (ECDH P-256), Time-Based Food Meal Auto-Tags & Deep Background Battery Optimization

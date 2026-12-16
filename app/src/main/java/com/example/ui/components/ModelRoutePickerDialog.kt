@@ -477,8 +477,7 @@ fun ModelRoutePickerDialog(
                 modifier = Modifier
                     .fillMaxSize()
                     .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .lumaImeBottomPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {

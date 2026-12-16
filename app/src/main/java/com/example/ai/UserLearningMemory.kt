@@ -45,9 +45,34 @@ object UserLearningEngine {
     private val NOISE_TOKENS = listOf(
         "今天", "昨天", "前天", "刚才", "刚刚", "早上", "上午", "中午", "下午", "晚上", "昨晚", "今晚",
         "花了", "花", "买了", "买", "吃了", "吃", "喝了", "喝", "付了", "支付", "付款", "消费", "支出",
-        "收入", "其他", "其他支出", "其他收入", "微信", "支付宝", "储蓄卡", "信用卡", "现金", "不记账户",
+        "收入", "其他", "其他支出", "其他收入", "微信支付", "微信零钱", "微信", "支付宝", "美团月付", "抖音月付",
+        "抖音支付", "多多支付", "云闪付", "储蓄卡", "信用卡", "银行卡", "花呗", "白条", "零钱通", "零钱",
+        "余额宝", "现金", "不记账户", "通知捕获", "自动记账", "扫码付款", "二维码付款",
         "一块", "块钱", "元", "块", "人民币", "小票截图", "请补充金额"
     ).sortedByDescending { it.length }
+
+    /**
+     * Generic payment channels, platforms, and meal/verb words that MUST NEVER become self-learning
+     * pattern keys — otherwise correcting a single "微信支付" bill to "洗衣服" would hijack every
+     * subsequent WeChat payment or sentence containing "支付"!
+     */
+    private val GENERIC_UNLEARNABLE_PATTERNS: Set<String> = setOf(
+        "支付", "付款", "收款", "转账", "消费", "支出", "收入", "扣款", "扣费", "实付", "付款成功", "支付成功",
+        "微信", "微信支付", "微信零钱", "支付宝", "支付宝支付", "花呗", "白条", "京东白条", "余额宝", "零钱", "零钱通",
+        "美团月付", "抖音月付", "抖音支付", "多多支付", "云闪付", "数字人民币", "银行卡", "储蓄卡", "信用卡", "现金",
+        "刷卡", "扫码", "账单", "订单", "商户", "平台商户", "通知捕获", "不记账户",
+        "拼多多", "淘宝", "天猫", "京东", "抖音", "抖音商城", "美团", "美团外卖", "饿了么", "小红书", "得物", "闲鱼",
+        "网购", "购物", "买东西", "吃饭", "早饭", "早餐", "午饭", "午餐", "中饭", "晚饭", "晚餐", "夜宵", "宵夜",
+        "外卖", "点外卖", "买了", "花了", "吃了", "喝了", "其他", "其他支出", "其他收入"
+    )
+
+    fun isLearnablePattern(pattern: String): Boolean {
+        val clean = pattern.trim().lowercase()
+        if (clean.length < 2) return false
+        if (GENERIC_UNLEARNABLE_PATTERNS.any { it.equals(clean, ignoreCase = true) }) return false
+        if (clean.all { it.isDigit() || it == '.' || it == ',' }) return false
+        return true
+    }
 
     // Hard Chinese directional INCOME patterns that small 1B-2B models often get wrong
     // Covers "爸爸转了200块给我", "微信收入200", "支付宝收到50", "银行卡入账1000", "转入500"
@@ -76,16 +101,16 @@ object UserLearningEngine {
             if (!relation.isNullOrBlank()) return "${relation}转给我"
         }
 
-        // Split into tokens and remove generic time/verb stop words (pre-sorted by descending length)
+        // Split into tokens and remove generic time/verb/payment stop words (pre-sorted by descending length)
         var candidate = cleaned
         for (stop in NOISE_TOKENS) {
-            if (candidate.length > stop.length + 1) {
-                candidate = candidate.replace(stop, " ")
+            if (candidate.contains(stop, ignoreCase = true)) {
+                candidate = candidate.replace(stop, " ", ignoreCase = true)
             }
         }
         val compact = candidate.replace(WHITESPACE_REGEX, "").trim()
-        val chosen = if (compact.length >= 2) compact else cleaned.replace(" ", "")
-        return chosen.take(14)
+        if (!isLearnablePattern(compact)) return ""
+        return compact.take(14)
     }
 
     /**
@@ -100,7 +125,7 @@ object UserLearningEngine {
         correctedTags: List<String> = emptyList()
     ): List<LearnedCorrectionRule> {
         val key = extractPatternKey(sourceText)
-        if (key.length < 2) return existing
+        if (!isLearnablePattern(key)) return existing
         val normalizedType = if (correctedType.equals("INCOME", true)) "INCOME" else "EXPENSE"
         val cleanTags = correctedTags.map { it.trim().removePrefix("#").take(14) }.filter { it.isNotBlank() }.distinct().take(5)
         val now = System.currentTimeMillis()
@@ -143,7 +168,7 @@ object UserLearningEngine {
         if (text.isBlank() || rules.isEmpty()) return null
         val lower = text.lowercase()
         return rules
-            .filter { rule -> rule.pattern.length >= 2 && lower.contains(rule.pattern.lowercase()) }
+            .filter { rule -> isLearnablePattern(rule.pattern) && lower.contains(rule.pattern.lowercase()) }
             .maxWithOrNull(compareBy<LearnedCorrectionRule> { it.pattern.length }.thenBy { it.hitCount })
     }
 
@@ -266,6 +291,7 @@ object UserLearningEngine {
 
         // 5. Enrich with precision smart tags + explicit #hashtags + custom rule tags + learned user tag preferences
         val mergedLearnedTags = (extraRuleTags + learned?.preferredTags.orEmpty()).distinct()
+        val effectiveTs = resolvedTs ?: System.currentTimeMillis()
         val enrichedTags = SmartTaggingEngine.inferTags(
             rawText = contextText,
             categoryId = resolvedCatId,
@@ -273,7 +299,22 @@ object UserLearningEngine {
             existingTags = draft.tags,
             learnedTags = mergedLearnedTags,
             knownUserTags = knownUserTags,
-            timestampMillis = resolvedTs ?: System.currentTimeMillis()
+            timestampMillis = effectiveTs
+        )
+
+        // 6. Distill verbose conversational sentence titles (e.g. "拼多多用微信支付买了双棉鞋" -> "棉鞋")
+        //    while leaving clean merchant/product names untouched.
+        val fallbackLabel = if (resolvedType == "TRANSFER") {
+            if (resolvedAccount.isNotBlank() && resolvedToAccount.isNotBlank()) "$resolvedAccount→$resolvedToAccount" else "内部划转"
+        } else {
+            FinanceCatalog.findCategory(resolvedCatId).name
+        }
+        val distilledNote = LocalNlpParser.distillConciseTitle(
+            rawNote = draft.note.ifBlank { rawClause },
+            fallback = fallbackLabel,
+            matchedAccountName = resolvedAccount,
+            categoryId = resolvedCatId,
+            timestampMillis = effectiveTs
         )
 
         return draft.copy(
@@ -281,6 +322,7 @@ object UserLearningEngine {
             categoryId = resolvedCatId,
             accountHint = resolvedAccount,
             toAccountHint = resolvedToAccount,
+            note = distilledNote,
             tags = enrichedTags,
             timestampMillis = resolvedTs,
             dateLabel = resolvedDateLabel,
@@ -361,7 +403,7 @@ object UserLearningEngine {
             (0 until arr.length()).mapNotNull { i ->
                 val obj = arr.optJSONObject(i) ?: return@mapNotNull null
                 val pattern = obj.optString("pattern").trim()
-                if (pattern.length < 2) return@mapNotNull null
+                if (!isLearnablePattern(pattern)) return@mapNotNull null
                 val tagsArr = obj.optJSONArray("preferredTags")
                 val tags = buildList {
                     if (tagsArr != null) {

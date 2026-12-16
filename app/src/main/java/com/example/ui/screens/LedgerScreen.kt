@@ -674,7 +674,7 @@ fun LedgerScreen(
                     }
                 }
             }
-            items(state.pendingAutoRecords, key = { "auto_${it.id}" }) { pending ->
+            items(state.pendingAutoRecords, key = { "auto_${it.id}" }, contentType = { "pending_auto" }) { pending ->
                 PendingAutoRecordBanner(
                     record = pending,
                     privacyMask = state.prefs.privacyMask,
@@ -685,7 +685,7 @@ fun LedgerScreen(
             }
 
             // 3. Cycle Hero Card with Daily Safe-to-Spend Allowance & Rollover Badge
-            item {
+            item(key = "ledger_hero_card", contentType = "hero_card") {
                 val ledgerAccent = Color(state.selectedLedger?.accentHex ?: 0xFF9A7B4F)
                 LumaAuroraHeroCard(
                     accentPrimary = ledgerAccent,
@@ -824,7 +824,7 @@ fun LedgerScreen(
             }
 
             // 4. 2-Second Quick Templates Horizontal Rail
-            item {
+            item(key = "ledger_quick_templates", contentType = "quick_templates") {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -885,7 +885,7 @@ fun LedgerScreen(
             }
 
             // 5. Search, Type Filter Pills, Multi-Filter Sheet Trigger & Filtered Net Summary
-            item {
+            item(key = "ledger_search_filters", contentType = "search_filters") {
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     OutlinedTextField(
                         value = filterCriteria.searchQuery,
@@ -1639,27 +1639,31 @@ private fun TransactionRowItem(
             }
         }
 
-        val iconShape = RoundedCornerShape(14.dp)
+        val iconShape = TransactionRowIconShape
+        val iconFillBrush = remember(cat.color, luma.isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    cat.color.copy(alpha = if (luma.isDark) 0.28f else 0.24f),
+                    cat.color.copy(alpha = if (luma.isDark) 0.12f else 0.09f)
+                )
+            )
+        }
+        val iconBorderBrush = remember(cat.color, luma.isDark) {
+            Brush.verticalGradient(
+                listOf(
+                    Color.White.copy(alpha = if (luma.isDark) 0.34f else 0.88f),
+                    cat.color.copy(alpha = 0.24f)
+                )
+            )
+        }
         Box(
             modifier = Modifier
                 .size(42.dp)
                 .clip(iconShape)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            cat.color.copy(alpha = if (luma.isDark) 0.28f else 0.24f),
-                            cat.color.copy(alpha = if (luma.isDark) 0.12f else 0.09f)
-                        )
-                    )
-                )
+                .background(iconFillBrush)
                 .border(
                     width = 0.9.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (luma.isDark) 0.34f else 0.88f),
-                            cat.color.copy(alpha = 0.24f)
-                        )
-                    ),
+                    brush = iconBorderBrush,
                     shape = iconShape
                 ),
             contentAlignment = Alignment.Center
@@ -1696,9 +1700,9 @@ private fun TransactionRowItem(
             )
             if (tx.refundedAmountCny > 0.0 || tx.parsedTags.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
-                FlowRow(
+                Row(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (tx.refundedAmountCny > 0.0) {
                         MiniBadge("已退 ${formatMoney(tx.refundedAmountCny, privacyMask)}", luma.incomeGreen)
@@ -1734,11 +1738,14 @@ private fun TransactionRowItem(
     }
 }
 
+private val TransactionRowIconShape = RoundedCornerShape(14.dp)
+private val MiniBadgeShape = RoundedCornerShape(6.dp)
+
 @Composable
 private fun MiniBadge(label: String, color: Color) {
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(MiniBadgeShape)
             .background(color.copy(alpha = 0.14f))
             .padding(horizontal = 5.dp, vertical = 1.dp)
     ) {
@@ -1746,7 +1753,9 @@ private fun MiniBadge(label: String, color: Color) {
             text = label,
             style = MaterialTheme.typography.labelSmall,
             color = color,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

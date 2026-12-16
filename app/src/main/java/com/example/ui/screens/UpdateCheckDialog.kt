@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import com.example.ui.components.lumaImeBottomPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -124,8 +125,7 @@ fun UpdateCheckDialog(
                     onClick = ::animateDismiss
                 )
                 .statusBarsPadding()
-                .navigationBarsPadding()
-                .imePadding()
+                .lumaImeBottomPadding()
                 .padding(vertical = 16.dp),
             contentAlignment = Alignment.Center
         ) {

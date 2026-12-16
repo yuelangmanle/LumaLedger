@@ -1113,6 +1113,9 @@ class PaymentAccessibilityService : AccessibilityService() {
             pkg != latestForegroundPackage
         ) {
             latestForegroundPackage = pkg
+            if (CheckoutContextCache.isEcommercePackage(pkg)) {
+                CheckoutContextCache.recordRecentOriginApp(pkg)
+            }
             updateEdgeVisibilityForPackage(pkg)
             applyDynamicAccessibilityScope(inPaymentApp = PaymentScreenNodeParser.isAllowlistedPackage(pkg))
         }
@@ -1343,9 +1346,9 @@ class PaymentAccessibilityService : AccessibilityService() {
                     return@launch
                 }
 
-                // Fuse 90s e-commerce checkout context + bank-card funding channel if available
+                // Fuse 90s e-commerce checkout context + 180s origin platform + bank-card channel + meal/item tags
                 val now = System.currentTimeMillis()
-                val calibrated = calibrateRecordWithContext(matchedRaw, now)
+                val calibrated = calibrateRecordWithContext(matchedRaw, now, sourcePackage = fgPkg, knownUserTags = prefs.customTags)
 
                 // Shared 20s cross-channel deduplication guard
                 if (!AutoCaptureDeduplicator.tryAccept(
@@ -1543,7 +1546,12 @@ class PaymentAccessibilityService : AccessibilityService() {
                             rawText = grounding.take(260),
                             tags = cloudTop.tags
                         )
-                        val calibrated = calibrateRecordWithContext(rawRec, System.currentTimeMillis())
+                        val calibrated = calibrateRecordWithContext(
+                            rawRec,
+                            System.currentTimeMillis(),
+                            sourcePackage = session.packageName,
+                            knownUserTags = prefs.customTags
+                        )
                         onDone(calibrated, cloudRes.second, null)
                     }
                 }
@@ -1598,17 +1606,26 @@ class PaymentAccessibilityService : AccessibilityService() {
                         } else {
                             finalRecord.copy(categoryId = chosenCatId)
                         }
-                        // Teach 0ms Self-Learning Memory whenever user refines category, account, or type on the island!
+                        // Persist any newly created custom tags typed on the Super Island tag picker
+                        val existingKnownSet = knownTags.toSet()
+                        val brandNewTags = updated.tags.filter { it.isNotBlank() && it !in existingKnownSet }
+                        if (brandNewTags.isNotEmpty()) {
+                            runCatching { LocalSecureStore(applicationContext).addCustomTags(brandNewTags) }
+                        }
+                        // Teach 0ms Self-Learning Memory ONLY for specific merchant names (never generic "微信支付"/"支付"!)
                         val changedCategory = chosenCatId != record.categoryId
                         val changedAccount = chosenAccountHint.isNotBlank() && chosenAccountHint != record.accountHint
                         val changedType = updated.type != record.type
-                        if ((changedCategory || changedAccount || changedType) && updated.merchant.isNotBlank()) {
+                        if ((changedCategory || changedAccount || changedType) &&
+                            com.example.ai.UserLearningEngine.isLearnablePattern(updated.merchant)
+                        ) {
                             runCatching {
                                 LocalSecureStore(applicationContext).recordLearnedCorrection(
                                     sourceText = updated.merchant,
                                     correctedType = updated.type,
                                     correctedCategoryId = chosenCatId,
-                                    correctedAccountHint = chosenAccountHint
+                                    correctedAccountHint = chosenAccountHint,
+                                    correctedTags = updated.tags
                                 )
                             }
                         }
@@ -1647,32 +1664,15 @@ class PaymentAccessibilityService : AccessibilityService() {
 
     private fun calibrateRecordWithContext(
         parsed: ParsedNotificationRecord,
-        nowMs: Long
-    ): ParsedNotificationRecord {
-        var result = parsed
-        val funding = FundingAccountResolver.extractFundingHint(parsed.rawText)
-        if (!funding.isNullOrBlank()) {
-            result = result.copy(accountHint = funding)
-        }
-        if (result.type == "EXPENSE") {
-            val ctx = CheckoutContextCache.findAndConsumeMatch(
-                amount = result.amount,
-                merchantHint = result.merchant,
-                rawText = result.rawText,
-                nowMs = nowMs
-            )
-            if (ctx != null) {
-                val (newNote, newCat) = CheckoutContextCache.enrichMerchantAndCategory(
-                    baseMerchant = result.merchant,
-                    baseCategoryId = result.categoryId,
-                    type = result.type,
-                    snapshot = ctx
-                )
-                result = result.copy(merchant = newNote, categoryId = newCat)
-            }
-        }
-        return result
-    }
+        nowMs: Long,
+        sourcePackage: String = latestForegroundPackage,
+        knownUserTags: List<String> = emptyList()
+    ): ParsedNotificationRecord = CheckoutContextCache.calibrateCapturedRecord(
+        parsed = parsed,
+        nowMs = nowMs,
+        sourcePackage = sourcePackage,
+        knownUserTags = knownUserTags
+    )
 
     private suspend fun computeMonthlyBudgetAlertForIsland(
         db: AppDatabase,

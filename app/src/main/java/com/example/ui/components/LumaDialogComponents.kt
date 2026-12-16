@@ -30,17 +30,23 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +74,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -97,6 +104,15 @@ import kotlin.math.sqrt
  * smooth 120Hz exit animation instead of abruptly unmounting the dialog window.
  */
 val LocalLumaDismiss = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/**
+ * Unified non-stacking bottom inset modifier: takes max(IME, navigationBars) via [WindowInsets.union]
+ * so opening the soft keyboard lifts content flush above the keyboard without double-counting the
+ * gesture navigation bar or creating a blank gap above the IME.
+ */
+fun Modifier.lumaImeBottomPadding(): Modifier = composed {
+    this.windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
+}
 
 /**
  * Forces true edge-to-edge full-bleed WindowInsets & transparent non-animated Dialog windows across
@@ -232,9 +248,8 @@ fun LumaGlassDialog(
                         onClick = ::animateDismiss
                     )
                     .statusBarsPadding()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(vertical = 16.dp),
+                    .lumaImeBottomPadding()
+                    .padding(vertical = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -681,7 +696,9 @@ fun LumaBottomSheetOverlay(
                         indication = null,
                         onClick = onDismiss
                     )
-                    .padding(top = 42.dp),
+                    .statusBarsPadding()
+                    .imePadding()
+                    .padding(top = 12.dp),
                 contentAlignment = Alignment.BottomCenter
             ) {
                 val velocityTracker = remember { VelocityTracker() }
@@ -715,9 +732,8 @@ fun LumaBottomSheetOverlay(
                             tintAlpha = if (luma.isDark) 0.94f else 0.97f,
                             borderWidth = 1.15.dp
                         )
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .padding(bottom = 12.dp)
+                        .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
+                        .padding(bottom = 10.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -845,7 +861,9 @@ fun LumaBottomSheet(
                         indication = null,
                         onClick = ::animateDismiss
                     )
-                    .padding(top = 42.dp),
+                    .statusBarsPadding()
+                    .imePadding()
+                    .padding(top = 12.dp),
                 contentAlignment = Alignment.BottomCenter
             ) {
                 val velocityTracker = remember { VelocityTracker() }
@@ -873,9 +891,8 @@ fun LumaBottomSheet(
                             tintAlpha = if (luma.isDark) 0.94f else 0.97f,
                             borderWidth = 1.15.dp
                         )
-                        .navigationBarsPadding()
-                        .imePadding()
-                        .padding(bottom = 12.dp)
+                        .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
+                        .padding(bottom = 10.dp)
                 ) {
                     // Interactive 120Hz Grab Handle Zone (generous touch target with rubber-band resistance & velocity fling)
                     Box(
