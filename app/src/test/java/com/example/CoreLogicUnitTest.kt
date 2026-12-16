@@ -507,19 +507,25 @@ class CoreLogicUnitTest {
         assertEquals(1, localPeak.get())
         assertEquals(2, controller.stats.value.completedTasks)
 
-        // Verify queue overflow throws AiConcurrencyLimitException
+        // Verify queue overflow throws AiConcurrencyLimitException deterministically (no fixed-sleep CI race)
         val gate = CompletableDeferred<Unit>()
+        val holder1Active = CompletableDeferred<Unit>()
         val holder1 = async {
             controller.runLocalTask("hold_1") {
+                holder1Active.complete(Unit)
                 gate.await()
             }
         }
+        holder1Active.await()
         val holder2 = async {
             controller.runLocalTask("hold_2") {
                 gate.await()
             }
         }
-        delay(40)
+        val waitDeadline = System.nanoTime() + 5_000_000_000L
+        while (controller.stats.value.queuedLocal < 1 && System.nanoTime() < waitDeadline) {
+            delay(10)
+        }
         var rejected = false
         try {
             controller.runLocalTask("overflow_3") { "never" }

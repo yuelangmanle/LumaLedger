@@ -52,8 +52,18 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v5
 
+      - name: Cache Robolectric Android SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-sdk33-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-sdk33-
+
       - name: Run Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.CoreLogicUnitTest" --tests "com.example.V28DeepAutomationAndOcrTest" --tests "com.example.V29UpgradeTest" --stacktrace
+        run: |
+          TEST_CMD="./gradlew :app:testDebugUnitTest --tests com.example.CoreLogicUnitTest --tests com.example.V28DeepAutomationAndOcrTest --tests com.example.V29UpgradeTest --tests com.example.sync.SyncV5OverhaulTest --stacktrace"
+          $TEST_CMD || (echo "First test run failed (possibly transient Maven/Robolectric download), retrying once..." && sleep 5 && $TEST_CMD)
 
       - name: Compile Debug Kotlin
         run: ./gradlew :app:compileDebugKotlin --stacktrace

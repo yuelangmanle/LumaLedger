@@ -92,6 +92,15 @@ jobs:
         if: steps.meta.outputs.should_release == 'true'
         uses: gradle/actions/setup-gradle@v5
 
+      - name: Cache Robolectric Android SDK jars
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: robolectric-m2-sdk33-${{ hashFiles('gradle/libs.versions.toml') }}
+          restore-keys: |
+            robolectric-m2-sdk33-
+
       - name: Prepare optional Firebase config & signing keystores
         if: steps.meta.outputs.should_release == 'true'
         env:
@@ -124,9 +133,11 @@ jobs:
             echo "HAS_RELEASE_KEYSTORE=false" >> "$GITHUB_ENV"
           fi
 
-      - name: Run Core & OCR Unit Tests before release
+      - name: Run Core, OCR & Sync Unit Tests before release
         if: steps.meta.outputs.should_release == 'true'
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.CoreLogicUnitTest" --tests "com.example.V29UpgradeTest" --tests "com.example.V33UpgradeTest" --tests "com.example.V40UpgradeTest" --stacktrace
+        run: |
+          TEST_CMD="./gradlew :app:testDebugUnitTest --tests com.example.CoreLogicUnitTest --tests com.example.V29UpgradeTest --tests com.example.V33UpgradeTest --tests com.example.V40UpgradeTest --tests com.example.sync.SyncV5OverhaulTest --tests com.example.sync.DualPhoneSyncEngineTest --stacktrace"
+          $TEST_CMD || (echo "First test run failed (possibly transient Maven/Robolectric download), retrying once..." && sleep 5 && $TEST_CMD)
 
       - name: Build APK (Release if keystore configured, else installable Debug APK)
         if: steps.meta.outputs.should_release == 'true'
