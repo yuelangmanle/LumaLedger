@@ -199,7 +199,7 @@ class LumaKeepAliveService : Service() {
                 Intent().apply {
                     component = ComponentName("com.miui.powerkeeper", "com.miui.powerkeeper.ui.HiddenAppsConfigActivity")
                     putExtra("package_name", context.packageName)
-                    putExtra("package_label", "光羽记账")
+                    putExtra("package_label", "文文拾光")
                 },
                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                     data = Uri.fromParts("package", context.packageName, null)

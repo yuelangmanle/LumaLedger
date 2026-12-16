@@ -1198,7 +1198,7 @@ class ApiSyncCoordinator(
         private const val TAG = "ApiSyncCoordinator"
 
         const val PROTOCOL_SPEC_TEMPLATE = """
-光羽记账 REST / WebDAV 安全同步协议 (v1)
+文文拾光 (ww.folio) REST / WebDAV 安全同步协议 (v1)
 1. 鉴权请求头（永不放进 URL 参数）：
    - Bearer 模式: Authorization: Bearer <TOKEN>
    - 自定义头模式: <Custom-Header>: <KEY>

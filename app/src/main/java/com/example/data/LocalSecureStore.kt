@@ -84,7 +84,8 @@ data class UserPreferencesState(
     val receiptCloudVisionFallbackEnabled: Boolean = true,
     val accountBankAliases: Map<Long, List<String>> = emptyMap(),
     val localOcrTuning: LocalOcrTuningConfig = LocalOcrTuningConfig(),
-    val cloudModelPool: CloudModelPoolConfig = CloudModelPoolConfig()
+    val cloudModelPool: CloudModelPoolConfig = CloudModelPoolConfig(),
+    val savingsFundingConfig: com.example.domain.SavingsFundingConfig = com.example.domain.SavingsFundingConfig()
 )
 
 fun defaultApiProfiles(): List<ApiProfile> = listOf(
@@ -180,6 +181,7 @@ class LocalSecureStore(private val context: Context) {
         val TRUSTED_SYNC_DEVICES_JSON = stringPreferencesKey("trusted_sync_devices_json")
         val STRICT_TRUSTED_ONLY_MODE = booleanPreferencesKey("strict_trusted_only_mode")
         val API_SYNC_CONFIG_JSON = stringPreferencesKey("api_sync_config_json")
+        val SAVINGS_FUNDING_CONFIG_JSON = stringPreferencesKey("savings_funding_config_json")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -266,7 +268,9 @@ class LocalSecureStore(private val context: Context) {
                     receiptOcrProfileId = prefs[Keys.ROUTING_RECEIPT] ?: ApiProfile.MLKIT_OFFLINE_OCR_ID,
                     autoNotifyProfileId = prefs[Keys.ROUTING_NOTIFY] ?: ApiProfile.LOCAL_LLM_ID
                 ),
-                updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]?.takeIf { it.isNotBlank() } ?: DEFAULT_UPDATE_REPO_SLUG,
+                updateRepoSlug = prefs[Keys.UPDATE_REPO_SLUG]
+                    ?.takeIf { it.isNotBlank() && !it.equals(LEGACY_UPDATE_REPO_SLUG, ignoreCase = true) }
+                    ?: DEFAULT_UPDATE_REPO_SLUG,
                 paydayStartDay = (prefs[Keys.PAYDAY_START_DAY] ?: 1).coerceIn(1, 28),
                 budgetRolloverEnabled = prefs[Keys.BUDGET_ROLLOVER_ENABLED] ?: false,
                 ruleFirstEnabled = prefs[Keys.RULE_FIRST_ENABLED] ?: true,
@@ -279,7 +283,8 @@ class LocalSecureStore(private val context: Context) {
                 receiptCloudVisionFallbackEnabled = prefs[Keys.RECEIPT_CLOUD_VISION_FALLBACK] ?: true,
                 accountBankAliases = parseAccountBankAliases(prefs[Keys.ACCOUNT_BANK_ALIASES_JSON]),
                 localOcrTuning = parseLocalOcrTuning(prefs[Keys.LOCAL_OCR_TUNING_JSON]),
-                cloudModelPool = parseCloudModelPool(prefs[Keys.CLOUD_MODEL_POOL_JSON])
+                cloudModelPool = parseCloudModelPool(prefs[Keys.CLOUD_MODEL_POOL_JSON]),
+                savingsFundingConfig = parseSavingsFundingConfig(prefs[Keys.SAVINGS_FUNDING_CONFIG_JSON])
             )
         }
 
@@ -329,6 +334,56 @@ class LocalSecureStore(private val context: Context) {
             put("visionOverrides", cleanVision)
         }.toString()
         context.lumaDataStore.edit { it[Keys.CLOUD_MODEL_POOL_JSON] = json }
+    }
+
+    suspend fun saveSavingsFundingConfig(config: com.example.domain.SavingsFundingConfig) {
+        val overridesObj = JSONObject().apply {
+            config.goalAccountOverrides.forEach { (goalId, pair) ->
+                if (goalId > 0L) {
+                    put(
+                        goalId.toString(),
+                        JSONObject().apply {
+                            put("src", pair.first)
+                            put("dst", pair.second)
+                        }
+                    )
+                }
+            }
+        }
+        val json = JSONObject().apply {
+            put("mode", config.mode.name)
+            put("defaultSourceAccountId", config.defaultSourceAccountId)
+            put("defaultTargetAccountId", config.defaultTargetAccountId)
+            put("challengeAutoBook", config.challengeAutoBook)
+            put("goalAccountOverrides", overridesObj)
+        }.toString()
+        context.lumaDataStore.edit { it[Keys.SAVINGS_FUNDING_CONFIG_JSON] = json }
+    }
+
+    private fun parseSavingsFundingConfig(raw: String?): com.example.domain.SavingsFundingConfig {
+        if (raw.isNullOrBlank()) return com.example.domain.SavingsFundingConfig()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val overrides = mutableMapOf<Long, Pair<Long, Long>>()
+            obj.optJSONObject("goalAccountOverrides")?.let { gObj ->
+                val keys = gObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val goalId = k.toLongOrNull() ?: continue
+                    val pairObj = gObj.optJSONObject(k) ?: continue
+                    val src = pairObj.optLong("src", 0L)
+                    val dst = pairObj.optLong("dst", 0L)
+                    if (src > 0L || dst > 0L) overrides[goalId] = src to dst
+                }
+            }
+            com.example.domain.SavingsFundingConfig(
+                mode = com.example.domain.SavingsFundingMode.fromKey(obj.optString("mode")),
+                defaultSourceAccountId = obj.optLong("defaultSourceAccountId", 0L),
+                defaultTargetAccountId = obj.optLong("defaultTargetAccountId", 0L),
+                challengeAutoBook = obj.optBoolean("challengeAutoBook", true),
+                goalAccountOverrides = overrides
+            )
+        }.getOrDefault(com.example.domain.SavingsFundingConfig())
     }
 
     private fun parseCloudModelPool(raw: String?): CloudModelPoolConfig {
@@ -1476,9 +1531,37 @@ class LocalSecureStore(private val context: Context) {
         }.getOrDefault(com.example.sync.ApiSyncConfig())
     }
 
+    fun loadAdvisorSessionsBundle(): Pair<String, List<com.example.ai.AdvisorChatSession>> {
+        val file = java.io.File(context.filesDir, ADVISOR_SESSIONS_FILE)
+        if (!file.exists()) return "" to emptyList()
+        return runCatching {
+            com.example.ai.AdvisorChatSession.deserializeBundle(file.readText(Charsets.UTF_8))
+        }.getOrDefault("" to emptyList())
+    }
+
+    fun saveAdvisorSessionsBundle(
+        activeSessionId: String,
+        sessions: List<com.example.ai.AdvisorChatSession>
+    ) {
+        runCatching {
+            val serialized = com.example.ai.AdvisorChatSession.serializeBundle(activeSessionId, sessions)
+            val tmpFile = java.io.File(context.filesDir, "$ADVISOR_SESSIONS_FILE.tmp")
+            val dstFile = java.io.File(context.filesDir, ADVISOR_SESSIONS_FILE)
+            tmpFile.writeText(serialized, Charsets.UTF_8)
+            if (!tmpFile.renameTo(dstFile)) {
+                dstFile.writeText(serialized, Charsets.UTF_8)
+                tmpFile.delete()
+            }
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to persist advisor sessions", err)
+        }
+    }
+
     companion object {
         private const val TAG = "LocalSecureStore"
         private const val KEY_ALIAS = "luma_ledger_api_secret_key"
-        const val DEFAULT_UPDATE_REPO_SLUG = "yuelangmanle/LumaLedger"
+        private const val ADVISOR_SESSIONS_FILE = "advisor_sessions_v1.json"
+        private const val LEGACY_UPDATE_REPO_SLUG = "yuelangmanle/LumaLedger"
+        const val DEFAULT_UPDATE_REPO_SLUG = "yuelangmanle/ww.folio"
     }
 }

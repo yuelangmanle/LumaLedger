@@ -398,15 +398,19 @@ object HabitAnalyticsEngine {
         return MoneyMath.roundCents(((current - baseline) / baseline) * 100.0)
     }
 
+    private fun canonicalCategoryId(tx: TransactionEntity, targetType: String): String =
+        FinanceCatalog.findCategoryForType(tx.categoryId, targetType).id
+
     private fun sumByCategoryCents(txs: List<TransactionEntity>, targetType: String): HashMap<String, CentsCountAcc> {
         val map = HashMap<String, CentsCountAcc>(16)
         for (i in txs.indices) {
             val tx = txs[i]
             if (tx.type != targetType) continue
             val amtCents = MoneyMath.toCents(flowAmount(tx, targetType))
-            val acc = map[tx.categoryId]
+            val canonicalId = canonicalCategoryId(tx, targetType)
+            val acc = map[canonicalId]
             if (acc == null) {
-                map[tx.categoryId] = CentsCountAcc(amtCents, 1)
+                map[canonicalId] = CentsCountAcc(amtCents, 1)
             } else {
                 acc.cents += amtCents
                 acc.count++
@@ -441,7 +445,7 @@ object HabitAnalyticsEngine {
             val prev = prevMap[catId]?.let { MoneyMath.fromCents(it.cents) } ?: 0.0
             val yoy = yoyMap[catId]?.let { MoneyMath.fromCents(it.cents) } ?: 0.0
             CategoryStat(
-                category = FinanceCatalog.findCategory(catId),
+                category = FinanceCatalog.findCategoryForType(catId, targetType),
                 amount = sum,
                 txCount = count,
                 sharePct = ((sum / grandTotal) * 100.0).toFloat(),
@@ -687,13 +691,14 @@ object HabitAnalyticsEngine {
             if (ts < minStart || ts > maxEnd) continue
             val netCents = MoneyMath.toCents(tx.netExpenseCny)
             if (netCents <= 0L) continue
+            val canonicalCatId = canonicalCategoryId(tx, "EXPENSE")
             if (ts in curStart..curEnd) {
-                currentByCatCents[tx.categoryId] = (currentByCatCents[tx.categoryId] ?: 0L) + netCents
+                currentByCatCents[canonicalCatId] = (currentByCatCents[canonicalCatId] ?: 0L) + netCents
             } else {
                 for (b in 2 downTo 0) {
                     if (ts in prevStarts[b]..prevEnds[b]) {
                         val map = prevByCatCents[b]
-                        map[tx.categoryId] = (map[tx.categoryId] ?: 0L) + netCents
+                        map[canonicalCatId] = (map[canonicalCatId] ?: 0L) + netCents
                         break
                     }
                 }
@@ -740,7 +745,9 @@ object HabitAnalyticsEngine {
     ): List<TransactionEntity> {
         if (categoryId == null && tag == null) return txs
         return txs.filter { tx ->
-            val catOk = categoryId == null || tx.categoryId == categoryId
+            val catOk = categoryId == null ||
+                tx.categoryId == categoryId ||
+                FinanceCatalog.findCategoryForType(tx.categoryId, tx.type).id == categoryId
             if (!catOk) return@filter false
             when (tag) {
                 null -> true

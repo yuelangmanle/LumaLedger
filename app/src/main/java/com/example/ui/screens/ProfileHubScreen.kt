@@ -137,7 +137,7 @@ fun ProfileHubScreen(
             LumaAuroraHeroCard(accentPrimary = luma.champagne) {
                 Column {
                     Text(
-                        text = "光羽记账 · 连续记录",
+                        text = "文文拾光 · 连续记录",
                         style = MaterialTheme.typography.labelLarge,
                         color = Color(0xFFD4B98C)
                     )
@@ -374,14 +374,14 @@ fun ProfileHubScreen(
                         text = "导出CSV",
                         icon = LumaIcons.Download,
                         horizontalPadding = 10.dp,
-                        onClick = { csvExportLauncher.launch("光羽记账_${state.monthKey}.csv") },
+                        onClick = { csvExportLauncher.launch("文文拾光_${state.monthKey}.csv") },
                         modifier = Modifier.weight(1f)
                     )
                     LumaFrostedButton(
                         text = "JSON备份",
                         icon = LumaIcons.Backup,
                         horizontalPadding = 10.dp,
-                        onClick = { jsonBackupLauncher.launch("光羽备份_${state.monthKey}.json") },
+                        onClick = { jsonBackupLauncher.launch("文文拾光备份_${state.monthKey}.json") },
                         modifier = Modifier.weight(1f)
                     )
                     LumaFrostedButton(
@@ -434,7 +434,7 @@ fun ProfileHubScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text("光羽记账 v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                            Text("文文拾光 v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
                             if (updateCheckState is UpdateCheckUiState.UpdateAvailable) {
                                 Box(
                                     modifier = Modifier

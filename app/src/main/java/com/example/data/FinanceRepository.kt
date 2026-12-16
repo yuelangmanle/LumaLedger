@@ -778,14 +778,43 @@ class FinanceRepository(
         return executed
     }
 
+    data class GoalTransferOutcome(
+        val newlyAchieved: Boolean,
+        val updatedAmount: Double,
+        val flowSummary: String
+    )
+
+    data class ChallengeStepOutcome(
+        val isNowCompleted: Boolean,
+        val stepAmount: Double,
+        val flowSummary: String
+    )
+
     // Savings Goals
-    suspend fun addSavingsGoal(title: String, target: Double, accentHex: Long, note: String) {
-        dao.insertSavingsGoal(
-            SavingsGoalEntity(
-                title = title.trim(),
-                targetAmount = MoneyMath.roundCents(target),
-                accentHex = accentHex,
-                note = note.trim()
+    suspend fun addSavingsGoal(
+        title: String,
+        target: Double,
+        accentHex: Long,
+        note: String
+    ): Long = dao.insertSavingsGoal(
+        SavingsGoalEntity(
+            title = title.trim(),
+            targetAmount = MoneyMath.roundCents(target),
+            accentHex = accentHex,
+            note = note.trim()
+        )
+    )
+
+    suspend fun updateSavingsGoal(goal: SavingsGoalEntity) {
+        val cleanTarget = MoneyMath.roundCents(goal.targetAmount.coerceAtLeast(1.0))
+        val cleanCurrent = MoneyMath.roundCents(goal.currentAmount.coerceAtLeast(0.0))
+        dao.updateSavingsGoal(
+            goal.copy(
+                title = goal.title.trim(),
+                note = goal.note.trim(),
+                targetAmount = cleanTarget,
+                currentAmount = cleanCurrent,
+                achieved = cleanCurrent >= cleanTarget && cleanTarget > 0.0
             )
         )
     }
@@ -797,9 +826,165 @@ class FinanceRepository(
         return if (nowAchieved) secureStore.unlockBadge("goal_achiever") else false
     }
 
+    /**
+     * Atomically deposits into or withdraws from [goal], optionally recording a real
+     * ledger transaction (`TRANSFER`, `EXPENSE`, or `INCOME`) and updating account balances
+     * inside a single Room SQLite transaction.
+     */
+    suspend fun transferSavingsGoal(
+        goal: SavingsGoalEntity,
+        amount: Double,
+        isWithdraw: Boolean,
+        mode: com.example.domain.SavingsFundingMode,
+        sourceAccountId: Long?,
+        targetAccountId: Long?,
+        ledgerId: Long
+    ): GoalTransferOutcome {
+        val rawAmt = MoneyMath.roundCents(amount.coerceAtLeast(0.0))
+        val effectiveAmt = if (isWithdraw) MoneyMath.roundCents(rawAmt.coerceAtMost(goal.currentAmount)) else rawAmt
+        if (effectiveAmt <= 0.0) {
+            return GoalTransferOutcome(false, goal.currentAmount, "金额无效")
+        }
+
+        var newlyAchieved = false
+        var updatedAmount = goal.currentAmount
+        var flowSummary = "仅更新心愿进度"
+
+        db.withTransaction {
+            val allAccounts = dao.getAccountsOnce()
+            val srcAcc = sourceAccountId?.let { id -> allAccounts.firstOrNull { it.id == id } }
+            val dstAcc = targetAccountId?.let { id -> allAccounts.firstOrNull { it.id == id } }
+            val resolvedLedgerId = ledgerId.takeIf { it > 0L }
+                ?: dao.getLedgersOnce().firstOrNull { it.isDefault }?.id
+                ?: 1L
+
+            val delta = if (isWithdraw) -effectiveAmt else effectiveAmt
+            updatedAmount = MoneyMath.roundCents((goal.currentAmount + delta).coerceAtLeast(0.0))
+            val nowAchieved = updatedAmount >= goal.targetAmount && goal.targetAmount > 0.0
+            newlyAchieved = !goal.achieved && nowAchieved
+            dao.updateSavingsGoal(goal.copy(currentAmount = updatedAmount, achieved = nowAchieved))
+
+            val txToInsert: TransactionEntity? = when (mode) {
+                com.example.domain.SavingsFundingMode.BOOKKEEPING_ONLY -> {
+                    flowSummary = if (isWithdraw) "仅调减心愿进度" else "仅记录心愿进度"
+                    null
+                }
+                com.example.domain.SavingsFundingMode.TRANSFER -> {
+                    if (srcAcc != null && dstAcc != null && srcAcc.id != dstAcc.id) {
+                        val fromAcc = if (isWithdraw) dstAcc else srcAcc
+                        val toAcc = if (isWithdraw) srcAcc else dstAcc
+                        flowSummary = "${fromAcc.name} → ${toAcc.name}"
+                        TransactionEntity(
+                            ledgerId = resolvedLedgerId,
+                            accountId = fromAcc.id,
+                            targetAccountId = toAcc.id,
+                            type = "TRANSFER",
+                            amountCny = effectiveAmt,
+                            originalAmount = effectiveAmt,
+                            currencyCode = "CNY",
+                            exchangeRate = 1.0,
+                            categoryId = "transfer",
+                            note = if (isWithdraw) "心愿取出：${goal.title}" else "心愿存入：${goal.title}",
+                            timestamp = System.currentTimeMillis(),
+                            entrySource = "SAVINGS_GOAL",
+                            tagsCsv = "心愿储蓄"
+                        )
+                    } else if (srcAcc != null) {
+                        flowSummary = if (isWithdraw) "退回至 ${srcAcc.name}" else "从 ${srcAcc.name} 扣款"
+                        TransactionEntity(
+                            ledgerId = resolvedLedgerId,
+                            accountId = srcAcc.id,
+                            type = if (isWithdraw) "INCOME" else "EXPENSE",
+                            amountCny = effectiveAmt,
+                            originalAmount = effectiveAmt,
+                            currencyCode = "CNY",
+                            exchangeRate = 1.0,
+                            categoryId = if (isWithdraw) "other_inc" else "other_exp",
+                            note = if (isWithdraw) "心愿取出：${goal.title}" else "心愿存入：${goal.title}",
+                            timestamp = System.currentTimeMillis(),
+                            entrySource = "SAVINGS_GOAL",
+                            tagsCsv = "心愿储蓄"
+                        )
+                    } else {
+                        flowSummary = if (isWithdraw) "仅调减心愿进度" else "仅记录心愿进度"
+                        null
+                    }
+                }
+                com.example.domain.SavingsFundingMode.EXPENSE -> {
+                    if (srcAcc != null) {
+                        flowSummary = if (isWithdraw) "退回至 ${srcAcc.name}" else "从 ${srcAcc.name} 扣款"
+                        TransactionEntity(
+                            ledgerId = resolvedLedgerId,
+                            accountId = srcAcc.id,
+                            type = if (isWithdraw) "INCOME" else "EXPENSE",
+                            amountCny = effectiveAmt,
+                            originalAmount = effectiveAmt,
+                            currencyCode = "CNY",
+                            exchangeRate = 1.0,
+                            categoryId = if (isWithdraw) "other_inc" else "other_exp",
+                            note = if (isWithdraw) "心愿取出：${goal.title}" else "心愿存入：${goal.title}",
+                            timestamp = System.currentTimeMillis(),
+                            entrySource = "SAVINGS_GOAL",
+                            tagsCsv = "心愿储蓄"
+                        )
+                    } else {
+                        flowSummary = if (isWithdraw) "仅调减心愿进度" else "仅记录心愿进度"
+                        null
+                    }
+                }
+            }
+
+            if (txToInsert != null) {
+                val normalized = normalizeTx(txToInsert)
+                dao.insertTransaction(normalized)
+                applyBalanceDelta(normalized, sign = 1.0)
+            }
+        }
+
+        if (newlyAchieved) {
+            secureStore.unlockBadge("goal_achiever")
+        }
+        return GoalTransferOutcome(
+            newlyAchieved = newlyAchieved,
+            updatedAmount = updatedAmount,
+            flowSummary = flowSummary
+        )
+    }
+
     suspend fun deleteSavingsGoal(goal: SavingsGoalEntity) = dao.deleteSavingsGoal(goal)
 
+    suspend fun createDedicatedSavingsAccount(name: String = "心愿小金库"): AccountEntity {
+        val cleanName = name.trim().ifBlank { "心愿小金库" }
+        val existing = dao.getAccountsOnce().firstOrNull { it.name == cleanName }
+        if (existing != null) return existing
+        val entity = AccountEntity(
+            name = cleanName,
+            type = "BANK",
+            balance = 0.0,
+            accentHex = 0xFF9A7B4F,
+            iconKey = "bank",
+            isLiability = false
+        )
+        val newId = dao.insertAccount(entity)
+        return entity.copy(id = newId)
+    }
+
     // Savings Challenges
+    suspend fun addSavingsChallenge(challenge: SavingsChallengeEntity): Long =
+        dao.insertSavingsChallenge(challenge)
+
+    suspend fun deleteSavingsChallenge(challenge: SavingsChallengeEntity) =
+        dao.deleteSavingsChallenge(challenge)
+
+    suspend fun resetSavingsChallenge(challenge: SavingsChallengeEntity) {
+        dao.updateSavingsChallenge(
+            challenge.copy(
+                completedStepsCsv = "",
+                totalSaved = 0.0
+            )
+        )
+    }
+
     suspend fun toggleChallengeStep(challenge: SavingsChallengeEntity, stepIndex: Int) {
         val amounts = challenge.stepAmountsCsv.split(",").mapNotNull { it.toDoubleOrNull() }
         val completed = challenge.completedStepsCsv.split(",").mapNotNull { it.toIntOrNull() }.toMutableSet()
@@ -810,6 +995,125 @@ class FinanceRepository(
                 completedStepsCsv = completed.sorted().joinToString(","),
                 totalSaved = total
             )
+        )
+    }
+
+    /**
+     * Atomically toggles a challenge step AND books the real account transfer / expense
+     * (or reverses it on uncheck) so account balances always stay 100% aligned with challenge check-ins.
+     */
+    suspend fun toggleChallengeStepWithFunding(
+        challenge: SavingsChallengeEntity,
+        stepIndex: Int,
+        mode: com.example.domain.SavingsFundingMode,
+        sourceAccountId: Long?,
+        targetAccountId: Long?,
+        ledgerId: Long
+    ): ChallengeStepOutcome {
+        val amounts = challenge.stepAmountsCsv.split(",").mapNotNull { it.toDoubleOrNull() }
+        val stepAmt = MoneyMath.roundCents(amounts.getOrElse(stepIndex) { 0.0 }.coerceAtLeast(0.0))
+        val completed = challenge.completedStepsCsv.split(",").mapNotNull { it.toIntOrNull() }.toMutableSet()
+        val isNowCompleted = if (completed.contains(stepIndex)) {
+            completed.remove(stepIndex)
+            false
+        } else {
+            completed.add(stepIndex)
+            true
+        }
+        val total = MoneyMath.roundCents(completed.sumOf { idx -> amounts.getOrElse(idx) { 0.0 } })
+        var flowSummary = if (isNowCompleted) "仅打卡记进度" else "已撤销打卡"
+
+        db.withTransaction {
+            dao.updateSavingsChallenge(
+                challenge.copy(
+                    completedStepsCsv = completed.sorted().joinToString(","),
+                    totalSaved = total
+                )
+            )
+            if (stepAmt <= 0.0 || mode == com.example.domain.SavingsFundingMode.BOOKKEEPING_ONLY) {
+                return@withTransaction
+            }
+
+            val allAccounts = dao.getAccountsOnce()
+            val srcAcc = sourceAccountId?.let { id -> allAccounts.firstOrNull { it.id == id } }
+            val dstAcc = targetAccountId?.let { id -> allAccounts.firstOrNull { it.id == id } }
+            val resolvedLedgerId = ledgerId.takeIf { it > 0L }
+                ?: dao.getLedgersOnce().firstOrNull { it.isDefault }?.id
+                ?: 1L
+            val stepLabel = "第${stepIndex + 1}格"
+
+            val txToInsert: TransactionEntity? = when (mode) {
+                com.example.domain.SavingsFundingMode.TRANSFER -> {
+                    if (srcAcc != null && dstAcc != null && srcAcc.id != dstAcc.id) {
+                        val fromAcc = if (isNowCompleted) srcAcc else dstAcc
+                        val toAcc = if (isNowCompleted) dstAcc else srcAcc
+                        flowSummary = "${fromAcc.name} → ${toAcc.name}"
+                        TransactionEntity(
+                            ledgerId = resolvedLedgerId,
+                            accountId = fromAcc.id,
+                            targetAccountId = toAcc.id,
+                            type = "TRANSFER",
+                            amountCny = stepAmt,
+                            originalAmount = stepAmt,
+                            currencyCode = "CNY",
+                            exchangeRate = 1.0,
+                            categoryId = "transfer",
+                            note = if (isNowCompleted) "存钱挑战打卡：${challenge.title}($stepLabel)" else "撤销挑战打卡：${challenge.title}($stepLabel)",
+                            timestamp = System.currentTimeMillis(),
+                            entrySource = "SAVINGS_CHALLENGE",
+                            tagsCsv = "存钱挑战"
+                        )
+                    } else if (srcAcc != null) {
+                        flowSummary = if (isNowCompleted) "从 ${srcAcc.name} 扣款" else "退回至 ${srcAcc.name}"
+                        TransactionEntity(
+                            ledgerId = resolvedLedgerId,
+                            accountId = srcAcc.id,
+                            type = if (isNowCompleted) "EXPENSE" else "INCOME",
+                            amountCny = stepAmt,
+                            originalAmount = stepAmt,
+                            currencyCode = "CNY",
+                            exchangeRate = 1.0,
+                            categoryId = if (isNowCompleted) "other_exp" else "other_inc",
+                            note = if (isNowCompleted) "存钱挑战打卡：${challenge.title}($stepLabel)" else "撤销挑战打卡：${challenge.title}($stepLabel)",
+                            timestamp = System.currentTimeMillis(),
+                            entrySource = "SAVINGS_CHALLENGE",
+                            tagsCsv = "存钱挑战"
+                        )
+                    } else null
+                }
+                com.example.domain.SavingsFundingMode.EXPENSE -> {
+                    if (srcAcc != null) {
+                        flowSummary = if (isNowCompleted) "从 ${srcAcc.name} 扣款" else "退回至 ${srcAcc.name}"
+                        TransactionEntity(
+                            ledgerId = resolvedLedgerId,
+                            accountId = srcAcc.id,
+                            type = if (isNowCompleted) "EXPENSE" else "INCOME",
+                            amountCny = stepAmt,
+                            originalAmount = stepAmt,
+                            currencyCode = "CNY",
+                            exchangeRate = 1.0,
+                            categoryId = if (isNowCompleted) "other_exp" else "other_inc",
+                            note = if (isNowCompleted) "存钱挑战打卡：${challenge.title}($stepLabel)" else "撤销挑战打卡：${challenge.title}($stepLabel)",
+                            timestamp = System.currentTimeMillis(),
+                            entrySource = "SAVINGS_CHALLENGE",
+                            tagsCsv = "存钱挑战"
+                        )
+                    } else null
+                }
+                com.example.domain.SavingsFundingMode.BOOKKEEPING_ONLY -> null
+            }
+
+            if (txToInsert != null) {
+                val normalized = normalizeTx(txToInsert)
+                dao.insertTransaction(normalized)
+                applyBalanceDelta(normalized, sign = 1.0)
+            }
+        }
+
+        return ChallengeStepOutcome(
+            isNowCompleted = isNowCompleted,
+            stepAmount = stepAmt,
+            flowSummary = flowSummary
         )
     }
 

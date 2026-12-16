@@ -44,7 +44,8 @@ interface AiRepository {
     fun streamFinancialAdvice(
         userPrompt: String,
         ledgerSummaryContext: String,
-        prefs: UserPreferencesState
+        prefs: UserPreferencesState,
+        history: List<AiChatMessage> = emptyList()
     ): Flow<AdvisorStreamEvent>
 
     suspend fun parseNaturalLanguageBatch(
@@ -412,15 +413,35 @@ class LumaAiRepository(
     override fun streamFinancialAdvice(
         userPrompt: String,
         ledgerSummaryContext: String,
-        prefs: UserPreferencesState
+        prefs: UserPreferencesState,
+        history: List<AiChatMessage>
     ): Flow<AdvisorStreamEvent> = flow {
         val route = resolveRoute(AiScenario.ADVISOR, prefs)
+        val recentHistory = history.filter { it.text.isNotBlank() }.takeLast(12)
         val systemPrompt = """
-            你是「光羽记账」的私人财富顾问。语气克制、专业、清晰，不使用浮夸口号。
-            请结合下方用户真实的账本数据，给出条理清晰、可落地的中文财务分析与优化建议。
+            你是「文文拾光 (ww.folio)」的私人财务顾问。语气克制、专业、敏锐且有温度，不使用浮夸口号。
+            请结合下方用户真实的账本实时数据与历史对话上下文，给出数据驱动、条理清晰、可落地的中文财务分析与行动建议。
+            排版与输出规范：
+            1. 支持并使用规范的 Markdown 排版（小标题、加粗关键数字、分点清单、引用提示块）。
+            2. 当涉及消费结构对比、预算分配、存钱测算、买前冷静评估或优化方案对比时，优先使用标准 Markdown 表格（| 列1 | 列2 | 列3 |）直观呈现。
+            3. 回答先给核心结论，再用数据支撑，最后给 2-3 条立刻能执行的建议。
             【当前账本实时数据】
             $ledgerSummaryContext
         """.trimIndent()
+
+        fun buildTranscriptPrompt(): String = buildString {
+            append(systemPrompt)
+            if (recentHistory.isNotEmpty()) {
+                append("\n\n【历史对话上下文（请保持记忆与连贯性）】\n")
+                recentHistory.forEach { turn ->
+                    append(if (turn.isUser) "用户：" else "顾问：")
+                    append(turn.text.take(1600))
+                    append('\n')
+                }
+            }
+            append("\n【本轮用户提问】\n")
+            append(userPrompt)
+        }
 
         when (route) {
             is ResolvedRoute.LocalModel, ResolvedRoute.MlKitOfflineOcr -> {
@@ -429,7 +450,7 @@ class LumaAiRepository(
                 if (ready) {
                     val label = "端侧本地模型 · ${localEngine.state.value.modelDisplayName}"
                     concurrencyController.guardLocalFlow("local_advisor") {
-                        localEngine.generateStream("$systemPrompt\n\n用户问题：$userPrompt")
+                        localEngine.generateStream(buildTranscriptPrompt())
                     }.collect { delta ->
                         emit(AdvisorStreamEvent.Chunk(delta, label, isPlaceholderSample = false))
                     }
@@ -465,7 +486,8 @@ class LumaAiRepository(
                                 modelName = candidate.modelName,
                                 apiKey = apiKey,
                                 systemPrompt = systemPrompt,
-                                userPrompt = userPrompt
+                                userPrompt = userPrompt,
+                                history = recentHistory
                             )
                         }.collect { delta ->
                             emittedAny = true
@@ -505,7 +527,8 @@ class LumaAiRepository(
                                         modelName = candidate.modelName,
                                         apiKey = apiKey,
                                         systemPrompt = systemPrompt,
-                                        userPrompt = userPrompt
+                                        userPrompt = userPrompt,
+                                        history = recentHistory
                                     )
                                 }.collect { delta ->
                                     emittedAny = true
@@ -530,7 +553,7 @@ class LumaAiRepository(
                         if (!isFirebaseInitialized()) {
                             throw buildChinaFriendlyGeminiError()
                         }
-                        val fullPrompt = "$systemPrompt\n\n用户问题：$userPrompt"
+                        val fullPrompt = buildTranscriptPrompt()
                         val usedModel = try {
                             concurrencyController.runCloudTask("gemini_advisor") {
                                 runWithFallback(

@@ -101,7 +101,26 @@ fun LumaInteractiveDonutChart(
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
-    val total = stats.sumOf { it.amount }.coerceAtLeast(0.01)
+    val mergedStats = remember(stats) {
+        if (stats.size <= 1) stats
+        else {
+            val grouped = LinkedHashMap<String, CategoryStat>(stats.size)
+            for (st in stats) {
+                val existing = grouped[st.category.id]
+                if (existing == null) {
+                    grouped[st.category.id] = st
+                } else {
+                    grouped[st.category.id] = existing.copy(
+                        amount = existing.amount + st.amount,
+                        txCount = existing.txCount + st.txCount,
+                        sharePct = existing.sharePct + st.sharePct
+                    )
+                }
+            }
+            grouped.values.sortedByDescending { it.amount }
+        }
+    }
+    val total = mergedStats.sumOf { it.amount }.coerceAtLeast(0.01)
 
     val sweepProgress by animateFloatAsState(
         targetValue = 1f,
@@ -109,9 +128,9 @@ fun LumaInteractiveDonutChart(
         label = "recharts_donut_sweep"
     )
 
-    val arcRanges = remember(stats) {
+    val arcRanges = remember(mergedStats, total) {
         var cur = -90f
-        stats.map { st ->
+        mergedStats.map { st ->
             val sweep = ((st.amount / total) * 360.0).toFloat()
             val mid = cur + sweep / 2f
             val range = DonutArcRange(st, cur, sweep, mid)

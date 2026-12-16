@@ -268,7 +268,7 @@ class LiteRtLmEngineManager(private val appContext: Context) {
             conversation = eng.createConversation(
                 ConversationConfig(
                     systemInstruction = Contents.of(
-                        "你是「光羽记账」端侧本地隐私财务顾问。回答简洁、条理清晰、使用简体中文，直接给结论与可执行建议，不要输出思维链标签。"
+                        "你是「文文拾光 (ww.folio)」端侧本地隐私财务顾问。回答简洁、条理清晰、使用简体中文，支持 Markdown 与表格对比，直接给结论与可执行建议，不要输出思维链标签。"
                     ),
                     samplerConfig = SamplerConfig(
                         topK = tuning.advisorTopK,

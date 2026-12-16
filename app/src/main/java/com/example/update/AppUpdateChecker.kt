@@ -93,12 +93,12 @@ object AppUpdateChecker {
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         val cleanSlug = repoSlug.trim()
         if (!isValidRepoSlug(cleanSlug)) {
-            return@withContext UpdateCheckResult.Error("仓库格式无效，请使用 owner/repo（例如 yuelangmanle/LumaLedger）")
+            return@withContext UpdateCheckResult.Error("仓库格式无效，请使用 owner/repo（例如 yuelangmanle/ww.folio）")
         }
 
         val headers: Request.Builder.() -> Request.Builder = {
             header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "LumaLedger-Android/$currentVersion")
+                .header("User-Agent", "ww.folio-Android/$currentVersion")
                 .header("X-GitHub-Api-Version", "2022-11-28")
         }
 
@@ -227,7 +227,7 @@ object AppUpdateChecker {
                     .replace(Regex("[^A-Za-z0-9._-]"), "_")
                 val downloaded = runCatching {
                     val req = DownloadManager.Request(uri)
-                        .setTitle("光羽记账 ${release.versionTag}")
+                        .setTitle("文文拾光 ww.folio ${release.versionTag}")
                         .setDescription("正在下载新版安装包…")
                         .setNotificationVisibility(
                             DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED

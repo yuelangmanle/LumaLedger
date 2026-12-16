@@ -81,7 +81,7 @@ class LumaSummaryWidgetProvider : AppWidgetProvider() {
                 pendingBadge = "${cycleTxs.size} 笔"
             )
         }.getOrElse {
-            WidgetSnapshot("光羽记账", "¥0.00", "¥0.00", "极速记账")
+            WidgetSnapshot("文文拾光", "¥0.00", "¥0.00", "极速记账")
         }
     }
 

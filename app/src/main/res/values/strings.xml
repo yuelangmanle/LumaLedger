@@ -1,11 +1,11 @@
 <resources>
-    <string name="app_name">光羽记账</string>
-    <string name="auto_notification_service_label">光羽自动记账支付通知监听</string>
-    <string name="auto_accessibility_service_label">光羽支付页无障碍直读（可选）</string>
+    <string name="app_name">文文拾光</string>
+    <string name="auto_notification_service_label">文文拾光支付通知监听</string>
+    <string name="auto_accessibility_service_label">文文拾光支付页无障碍直读（可选）</string>
     <string name="auto_accessibility_service_desc">仅在微信、支付宝、云闪付、美团、电商等支付完成页本地提取实付金额与商户名用于自动记账，绝不读取聊天与密码框，零数据上传。</string>
-    <string name="biometric_title">光羽记账隐私保护</string>
+    <string name="biometric_title">文文拾光隐私保护</string>
     <string name="biometric_subtitle">请验证指纹、面容或设备密码以查看账本</string>
-    <string name="qs_tile_gesture_label">光羽手势记账</string>
+    <string name="qs_tile_gesture_label">拾光手势记账</string>
     <string name="widget_luma_summary_desc">显示本周期收支概览，一键极速记账、AI 速记与全局手势画板</string>
-    <string name="nfc_hce_sync_description">光羽记账双机 NFC 碰一碰快速配对同步</string>
+    <string name="nfc_hce_sync_description">文文拾光双机 NFC 碰一碰快速配对同步</string>
 </resources>

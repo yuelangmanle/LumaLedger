@@ -358,6 +358,115 @@ data class AiChatMessage(
     val timestamp: Long = System.currentTimeMillis()
 )
 
+enum class AdvisorContextScope(val label: String, val shortHint: String) {
+    CURRENT_CYCLE("本周期", "注入当前周期明细摘要与预算"),
+    FULL_YEAR("全年总览", "注入本年度收支趋势与分类结构"),
+    MINIMAL("轻量隐私", "仅注入收支汇总与储蓄率");
+
+    companion object {
+        fun fromName(raw: String?): AdvisorContextScope =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: CURRENT_CYCLE
+    }
+}
+
+@Immutable
+data class AdvisorChatSession(
+    val id: String,
+    val title: String,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val pinned: Boolean = false,
+    val scope: AdvisorContextScope = AdvisorContextScope.CURRENT_CYCLE,
+    val messages: List<AiChatMessage> = emptyList()
+) {
+    companion object {
+        const val DEFAULT_TITLE = "新财务对话"
+        const val MAX_SESSIONS = 30
+        const val MAX_MESSAGES_PER_SESSION = 80
+
+        fun autoTitleFromPrompt(prompt: String): String {
+            val cleaned = prompt
+                .replace('\n', ' ')
+                .replace(Regex("\\s+"), " ")
+                .trim()
+            if (cleaned.isBlank()) return DEFAULT_TITLE
+            return if (cleaned.length <= 16) cleaned else cleaned.take(15) + "…"
+        }
+
+        fun serializeBundle(activeSessionId: String, sessions: List<AdvisorChatSession>): String {
+            val root = org.json.JSONObject()
+            root.put("activeSessionId", activeSessionId)
+            val arr = org.json.JSONArray()
+            sessions.take(MAX_SESSIONS).forEach { s ->
+                val sObj = org.json.JSONObject()
+                sObj.put("id", s.id)
+                sObj.put("title", s.title)
+                sObj.put("createdAt", s.createdAt)
+                sObj.put("updatedAt", s.updatedAt)
+                sObj.put("pinned", s.pinned)
+                sObj.put("scope", s.scope.name)
+                val msgArr = org.json.JSONArray()
+                s.messages.takeLast(MAX_MESSAGES_PER_SESSION).forEach { m ->
+                    val mObj = org.json.JSONObject()
+                    mObj.put("id", m.id)
+                    mObj.put("isUser", m.isUser)
+                    mObj.put("text", m.text)
+                    mObj.put("engineLabel", m.engineLabel)
+                    mObj.put("isPlaceholderSample", m.isPlaceholderSample)
+                    mObj.put("timestamp", m.timestamp)
+                    msgArr.put(mObj)
+                }
+                sObj.put("messages", msgArr)
+                arr.put(sObj)
+            }
+            root.put("sessions", arr)
+            return root.toString()
+        }
+
+        fun deserializeBundle(raw: String?): Pair<String, List<AdvisorChatSession>> {
+            if (raw.isNullOrBlank()) return "" to emptyList()
+            return runCatching {
+                val root = org.json.JSONObject(raw)
+                val activeId = root.optString("activeSessionId", "")
+                val arr = root.optJSONArray("sessions") ?: org.json.JSONArray()
+                val sessions = ArrayList<AdvisorChatSession>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val sObj = arr.optJSONObject(i) ?: continue
+                    val id = sObj.optString("id", "").ifBlank { continue }
+                    val msgArr = sObj.optJSONArray("messages") ?: org.json.JSONArray()
+                    val msgs = ArrayList<AiChatMessage>(msgArr.length())
+                    for (j in 0 until msgArr.length()) {
+                        val mObj = msgArr.optJSONObject(j) ?: continue
+                        val mId = mObj.optString("id", "").ifBlank { continue }
+                        msgs.add(
+                            AiChatMessage(
+                                id = mId,
+                                isUser = mObj.optBoolean("isUser", false),
+                                text = mObj.optString("text", ""),
+                                engineLabel = mObj.optString("engineLabel", ""),
+                                isPlaceholderSample = mObj.optBoolean("isPlaceholderSample", false),
+                                timestamp = mObj.optLong("timestamp", System.currentTimeMillis())
+                            )
+                        )
+                    }
+                    sessions.add(
+                        AdvisorChatSession(
+                            id = id,
+                            title = sObj.optString("title", DEFAULT_TITLE).ifBlank { DEFAULT_TITLE },
+                            createdAt = sObj.optLong("createdAt", System.currentTimeMillis()),
+                            updatedAt = sObj.optLong("updatedAt", System.currentTimeMillis()),
+                            pinned = sObj.optBoolean("pinned", false),
+                            scope = AdvisorContextScope.fromName(sObj.optString("scope")),
+                            messages = msgs
+                        )
+                    )
+                }
+                activeId to sessions
+            }.getOrDefault("" to emptyList())
+        }
+    }
+}
+
 @Immutable
 data class LocalModelRuntimeState(
     val loadedPath: String = "",

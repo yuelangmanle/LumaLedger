@@ -313,6 +313,9 @@ object FinanceCatalog {
     fun findCategory(id: String): CategoryInfo =
         snapshot.byId[id] ?: builtInExpenseCategories.last()
 
+    fun findCategoryForType(id: String, type: String): CategoryInfo =
+        snapshot.byId[id] ?: if (type == "INCOME") builtInIncomeCategories.last() else builtInExpenseCategories.last()
+
     fun guessCategory(text: String, type: String): CategoryInfo {
         val snap = snapshot
         val isIncome = type == "INCOME"
@@ -363,7 +366,7 @@ object FinanceCatalog {
         currenciesByCode[code] ?: currencies.first()
 
     val badges = listOf(
-        AchievementBadge("first_record", "初露锋芒", "完成人生第一笔光羽记账", Color(0xFF4A6580), LumaIcons.AutoAwesome),
+        AchievementBadge("first_record", "初露锋芒", "完成人生第一笔文文拾光记录", Color(0xFF4A6580), LumaIcons.AutoAwesome),
         AchievementBadge("streak_3", "三日微光", "连续记账打卡达到 3 天", Color(0xFF9A7B4F), LumaIcons.TrendingUp),
         AchievementBadge("streak_7", "七日连胜", "连续记账打卡达到 7 天", Color(0xFFB85A4A), LumaIcons.Work),
         AchievementBadge("ai_pioneer", "AI 整理先锋", "使用 AI 速记或一段话批量整理入账", Color(0xFF7A5C7E), LumaIcons.AutoAwesome),

@@ -551,7 +551,8 @@ class OpenAiCompatibleClient {
         modelName: String,
         apiKey: String,
         systemPrompt: String,
-        userPrompt: String
+        userPrompt: String,
+        history: List<AiChatMessage> = emptyList()
     ): Flow<String> = flow {
         val family = ProviderModelProfileTuner.detectProviderFamily(baseUrl, modelName)
         val messages = JSONArray().apply {
@@ -559,6 +560,15 @@ class OpenAiCompatibleClient {
                 put("role", "system")
                 put("content", systemPrompt)
             })
+            history
+                .filter { it.text.isNotBlank() }
+                .takeLast(12)
+                .forEach { turn ->
+                    put(JSONObject().apply {
+                        put("role", if (turn.isUser) "user" else "assistant")
+                        put("content", turn.text.take(2400))
+                    })
+                }
             put(JSONObject().apply {
                 put("role", "user")
                 put("content", userPrompt)

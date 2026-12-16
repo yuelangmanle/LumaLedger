@@ -10,6 +10,8 @@ import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.AdvisorChatSession
+import com.example.ai.AdvisorContextScope
 import com.example.ai.AdvisorStreamEvent
 import com.example.ai.AiChatMessage
 import com.example.ai.AiConcurrencyStats
@@ -217,6 +219,9 @@ data class FinanceDashboardState(
 @Immutable
 data class AiUiState(
     val messages: List<AiChatMessage> = emptyList(),
+    val advisorSessions: List<AdvisorChatSession> = emptyList(),
+    val activeAdvisorSessionId: String = "",
+    val advisorContextScope: AdvisorContextScope = AdvisorContextScope.CURRENT_CYCLE,
     val isAdvisorStreaming: Boolean = false,
     val advisorError: String? = null,
     val isParsing: Boolean = false,
@@ -226,7 +231,10 @@ data class AiUiState(
     val parseResult: AiParseResult? = null,
     val parseError: String? = null,
     val testingProfileId: String? = null
-)
+) {
+    val activeAdvisorSession: AdvisorChatSession?
+        get() = advisorSessions.firstOrNull { it.id == activeAdvisorSessionId }
+}
 
 sealed class UpdateCheckUiState {
     data object Idle : UpdateCheckUiState()
@@ -651,6 +659,22 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val prefs = secureStore.getPreferencesOnce()
                 FinanceCatalog.setCustomCategories(prefs.customCategories)
+                // Restore persistent AI Advisor sessions without blocking UI
+                val (savedActiveId, savedSessions) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    secureStore.loadAdvisorSessionsBundle()
+                }
+                if (savedSessions.isNotEmpty()) {
+                    val sorted = sortAdvisorSessions(savedSessions)
+                    val resolvedActive = sorted.firstOrNull { it.id == savedActiveId } ?: sorted.first()
+                    _aiState.update { ui ->
+                        ui.copy(
+                            advisorSessions = sorted,
+                            activeAdvisorSessionId = resolvedActive.id,
+                            advisorContextScope = resolvedActive.scope,
+                            messages = resolvedActive.messages
+                        )
+                    }
+                }
                 // Lazy OCR initialization: do not warm up ONNX native threads on cold launch
                 com.example.ai.PpOcrOnnxEngine.initialize(
                     context = getApplication(),
@@ -1548,33 +1572,217 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addSavingsGoal(title: String, target: Double, accentHex: Long, note: String) {
+    fun addSavingsGoal(
+        title: String,
+        target: Double,
+        accentHex: Long,
+        note: String,
+        sourceAccountId: Long = 0L,
+        targetAccountId: Long = 0L
+    ) {
         if (title.isBlank() || target <= 0.0) return
         viewModelScope.launch {
-            financeRepo.addSavingsGoal(title, target, accentHex, note)
+            val newId = financeRepo.addSavingsGoal(title, target, accentHex, note)
+            if (newId > 0L && (sourceAccountId > 0L || targetAccountId > 0L)) {
+                val cur = dashboard.value.prefs.savingsFundingConfig
+                val updatedMap = cur.goalAccountOverrides.toMutableMap()
+                updatedMap[newId] = sourceAccountId to targetAccountId
+                secureStore.saveSavingsFundingConfig(cur.copy(goalAccountOverrides = updatedMap))
+            }
             showToast("已创建心愿储蓄罐「$title」")
         }
     }
 
+    fun updateSavingsGoal(
+        goal: SavingsGoalEntity,
+        sourceAccountId: Long = 0L,
+        targetAccountId: Long = 0L
+    ) {
+        if (goal.title.isBlank() || goal.targetAmount <= 0.0) return
+        viewModelScope.launch {
+            financeRepo.updateSavingsGoal(goal)
+            val cur = dashboard.value.prefs.savingsFundingConfig
+            val updatedMap = cur.goalAccountOverrides.toMutableMap()
+            if (sourceAccountId > 0L || targetAccountId > 0L) {
+                updatedMap[goal.id] = sourceAccountId to targetAccountId
+            } else {
+                updatedMap.remove(goal.id)
+            }
+            secureStore.saveSavingsFundingConfig(cur.copy(goalAccountOverrides = updatedMap))
+            showToast("已更新心愿「${goal.title}」")
+        }
+    }
+
     fun depositToGoal(goal: SavingsGoalEntity, amount: Double) {
+        val state = dashboard.value
+        val route = com.example.domain.SavingsFundingResolver.resolve(
+            config = state.prefs.savingsFundingConfig,
+            accounts = state.accounts,
+            lastUsedAccountId = state.prefs.lastUsedAccountId,
+            goalId = goal.id
+        )
+        transferSavingsGoal(
+            goal = goal,
+            amount = amount,
+            isWithdraw = false,
+            mode = route.effectiveMode,
+            sourceAccountId = route.sourceAccount?.id,
+            targetAccountId = route.targetAccount?.id,
+            rememberAsDefault = false
+        )
+    }
+
+    fun transferSavingsGoal(
+        goal: SavingsGoalEntity,
+        amount: Double,
+        isWithdraw: Boolean,
+        mode: com.example.domain.SavingsFundingMode,
+        sourceAccountId: Long?,
+        targetAccountId: Long?,
+        rememberAsDefault: Boolean = true
+    ) {
         if (amount <= 0.0) return
         viewModelScope.launch {
-            val reached = financeRepo.depositToGoal(goal, amount)
-            if (reached) showToast("恭喜达成心愿「${goal.title}」！")
-            else showToast("已向「${goal.title}」注入 ¥${String.format(Locale.US, "%.2f", amount)}")
+            val state = dashboard.value
+            val ledgerId = state.selectedLedger?.id ?: 1L
+            val outcome = financeRepo.transferSavingsGoal(
+                goal = goal,
+                amount = amount,
+                isWithdraw = isWithdraw,
+                mode = mode,
+                sourceAccountId = sourceAccountId,
+                targetAccountId = targetAccountId,
+                ledgerId = ledgerId
+            )
+            if (rememberAsDefault) {
+                val cur = state.prefs.savingsFundingConfig
+                val updatedOverrides = cur.goalAccountOverrides.toMutableMap()
+                if ((sourceAccountId ?: 0L) > 0L || (targetAccountId ?: 0L) > 0L) {
+                    updatedOverrides[goal.id] = (sourceAccountId ?: 0L) to (targetAccountId ?: 0L)
+                }
+                secureStore.saveSavingsFundingConfig(
+                    cur.copy(
+                        mode = mode,
+                        defaultSourceAccountId = sourceAccountId ?: cur.defaultSourceAccountId,
+                        defaultTargetAccountId = targetAccountId ?: cur.defaultTargetAccountId,
+                        goalAccountOverrides = updatedOverrides
+                    )
+                )
+            }
+            val amtLabel = String.format(Locale.US, "%.2f", amount)
+            when {
+                outcome.newlyAchieved -> showToast("恭喜达成心愿「${goal.title}」！(${outcome.flowSummary})")
+                isWithdraw -> showToast("已从「${goal.title}」取出 ¥$amtLabel · ${outcome.flowSummary}")
+                else -> showToast("已存入「${goal.title}」¥$amtLabel · ${outcome.flowSummary}")
+            }
         }
     }
 
     fun deleteSavingsGoal(goal: SavingsGoalEntity) {
         viewModelScope.launch {
             financeRepo.deleteSavingsGoal(goal)
+            val cur = dashboard.value.prefs.savingsFundingConfig
+            if (goal.id in cur.goalAccountOverrides) {
+                secureStore.saveSavingsFundingConfig(
+                    cur.copy(goalAccountOverrides = cur.goalAccountOverrides - goal.id)
+                )
+            }
             showToast("已删除心愿储蓄罐")
         }
     }
 
-    fun toggleChallengeStep(challenge: SavingsChallengeEntity, stepIndex: Int) {
+    fun updateSavingsFundingConfig(config: com.example.domain.SavingsFundingConfig) {
         viewModelScope.launch {
-            financeRepo.toggleChallengeStep(challenge, stepIndex)
+            secureStore.saveSavingsFundingConfig(config)
+            showToast("已保存默认存钱账户流向")
+        }
+    }
+
+    fun createDedicatedSavingsAccount(name: String = "心愿小金库") {
+        viewModelScope.launch {
+            val acc = financeRepo.createDedicatedSavingsAccount(name)
+            val cur = dashboard.value.prefs.savingsFundingConfig
+            secureStore.saveSavingsFundingConfig(
+                cur.copy(
+                    mode = com.example.domain.SavingsFundingMode.TRANSFER,
+                    defaultTargetAccountId = acc.id
+                )
+            )
+            showToast("已创建专用存钱账户「${acc.name}」并设为默认存钱目标")
+        }
+    }
+
+    fun toggleChallengeStep(
+        challenge: SavingsChallengeEntity,
+        stepIndex: Int,
+        modeOverride: com.example.domain.SavingsFundingMode? = null,
+        sourceAccountIdOverride: Long? = null,
+        targetAccountIdOverride: Long? = null
+    ) {
+        viewModelScope.launch {
+            val state = dashboard.value
+            val route = com.example.domain.SavingsFundingResolver.resolve(
+                config = state.prefs.savingsFundingConfig,
+                accounts = state.accounts,
+                lastUsedAccountId = state.prefs.lastUsedAccountId
+            )
+            val finalMode = modeOverride ?: route.effectiveMode
+            val finalSrc = sourceAccountIdOverride ?: route.sourceAccount?.id
+            val finalDst = targetAccountIdOverride ?: route.targetAccount?.id
+            val outcome = financeRepo.toggleChallengeStepWithFunding(
+                challenge = challenge,
+                stepIndex = stepIndex,
+                mode = finalMode,
+                sourceAccountId = finalSrc,
+                targetAccountId = finalDst,
+                ledgerId = state.selectedLedger?.id ?: 1L
+            )
+            val amtLabel = String.format(Locale.US, "%.0f", outcome.stepAmount)
+            if (outcome.isNowCompleted) {
+                showToast("打卡成功 +¥$amtLabel · ${outcome.flowSummary}")
+            } else {
+                showToast("已撤销打卡 ¥$amtLabel · ${outcome.flowSummary}")
+            }
+        }
+    }
+
+    fun addCustomChallenge(
+        title: String,
+        kind: com.example.domain.ChallengePresetKind,
+        steps: Int,
+        unitAmount: Int
+    ) {
+        if (title.isBlank() || steps <= 0 || unitAmount <= 0) return
+        viewModelScope.launch {
+            val amounts = com.example.domain.SavingsChallengeFactory.generateStepAmounts(kind, steps, unitAmount)
+            val total = amounts.sum()
+            val subtitle = "${kind.label} · 共 ${amounts.size} 格 · 满格可攒 ¥$total"
+            financeRepo.addSavingsChallenge(
+                SavingsChallengeEntity(
+                    title = title.trim(),
+                    subtitle = subtitle,
+                    templateType = kind.code,
+                    totalSteps = amounts.size,
+                    completedStepsCsv = "",
+                    stepAmountsCsv = amounts.joinToString(","),
+                    totalSaved = 0.0
+                )
+            )
+            showToast("已创建存钱挑战「${title.trim()}」")
+        }
+    }
+
+    fun resetSavingsChallenge(challenge: SavingsChallengeEntity) {
+        viewModelScope.launch {
+            financeRepo.resetSavingsChallenge(challenge)
+            showToast("已重置「${challenge.title}」打卡进度")
+        }
+    }
+
+    fun deleteSavingsChallenge(challenge: SavingsChallengeEntity) {
+        viewModelScope.launch {
+            financeRepo.deleteSavingsChallenge(challenge)
+            showToast("已删除挑战「${challenge.title}」")
         }
     }
 
@@ -2384,78 +2592,354 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- AI Advisor & Parsing ---
+    // --- AI Advisor Multi-Session & Persistent Context ---
+    private fun sortAdvisorSessions(list: List<AdvisorChatSession>): List<AdvisorChatSession> =
+        list.sortedWith(
+            compareByDescending<AdvisorChatSession> { it.pinned }
+                .thenByDescending { it.updatedAt }
+        ).take(AdvisorChatSession.MAX_SESSIONS)
+
+    private fun persistAdvisorStateAsync(activeId: String, sessions: List<AdvisorChatSession>) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            secureStore.saveAdvisorSessionsBundle(activeId, sessions)
+        }
+    }
+
+    fun startNewAdvisorSession() {
+        advisorJob?.cancel()
+        val now = System.currentTimeMillis()
+        val current = _aiState.value
+        val existingEmpty = current.advisorSessions.firstOrNull { it.messages.isEmpty() && !it.pinned }
+        if (existingEmpty != null) {
+            val updatedList = sortAdvisorSessions(
+                current.advisorSessions.map {
+                    if (it.id == existingEmpty.id) it.copy(updatedAt = now, scope = current.advisorContextScope) else it
+                }
+            )
+            _aiState.update {
+                it.copy(
+                    advisorSessions = updatedList,
+                    activeAdvisorSessionId = existingEmpty.id,
+                    messages = emptyList(),
+                    isAdvisorStreaming = false,
+                    advisorError = null
+                )
+            }
+            persistAdvisorStateAsync(existingEmpty.id, updatedList)
+            showToast("已开启新对话")
+            return
+        }
+        val fresh = AdvisorChatSession(
+            id = UUID.randomUUID().toString(),
+            title = AdvisorChatSession.DEFAULT_TITLE,
+            createdAt = now,
+            updatedAt = now,
+            scope = current.advisorContextScope,
+            messages = emptyList()
+        )
+        val updatedList = sortAdvisorSessions(listOf(fresh) + current.advisorSessions)
+        _aiState.update {
+            it.copy(
+                advisorSessions = updatedList,
+                activeAdvisorSessionId = fresh.id,
+                messages = emptyList(),
+                isAdvisorStreaming = false,
+                advisorError = null
+            )
+        }
+        persistAdvisorStateAsync(fresh.id, updatedList)
+        showToast("已开启新对话")
+    }
+
+    fun selectAdvisorSession(sessionId: String) {
+        val target = _aiState.value.advisorSessions.firstOrNull { it.id == sessionId } ?: return
+        advisorJob?.cancel()
+        _aiState.update {
+            it.copy(
+                activeAdvisorSessionId = target.id,
+                advisorContextScope = target.scope,
+                messages = target.messages,
+                isAdvisorStreaming = false,
+                advisorError = null
+            )
+        }
+        persistAdvisorStateAsync(target.id, _aiState.value.advisorSessions)
+    }
+
+    fun renameAdvisorSession(sessionId: String, newTitle: String) {
+        val clean = newTitle.trim().take(28)
+        if (clean.isBlank()) return
+        val updated = _aiState.value.advisorSessions.map {
+            if (it.id == sessionId) it.copy(title = clean, updatedAt = System.currentTimeMillis()) else it
+        }
+        val sorted = sortAdvisorSessions(updated)
+        _aiState.update { it.copy(advisorSessions = sorted) }
+        persistAdvisorStateAsync(_aiState.value.activeAdvisorSessionId, sorted)
+        showToast("会话名称已更新")
+    }
+
+    fun togglePinAdvisorSession(sessionId: String) {
+        val updated = _aiState.value.advisorSessions.map {
+            if (it.id == sessionId) it.copy(pinned = !it.pinned) else it
+        }
+        val sorted = sortAdvisorSessions(updated)
+        _aiState.update { it.copy(advisorSessions = sorted) }
+        persistAdvisorStateAsync(_aiState.value.activeAdvisorSessionId, sorted)
+    }
+
+    fun deleteAdvisorSession(sessionId: String) {
+        val current = _aiState.value
+        if (current.activeAdvisorSessionId == sessionId) {
+            advisorJob?.cancel()
+        }
+        val remaining = current.advisorSessions.filterNot { it.id == sessionId }
+        val nextActive = if (current.activeAdvisorSessionId == sessionId) {
+            remaining.firstOrNull()
+        } else {
+            remaining.firstOrNull { it.id == current.activeAdvisorSessionId } ?: remaining.firstOrNull()
+        }
+        _aiState.update {
+            it.copy(
+                advisorSessions = remaining,
+                activeAdvisorSessionId = nextActive?.id.orEmpty(),
+                advisorContextScope = nextActive?.scope ?: it.advisorContextScope,
+                messages = nextActive?.messages ?: emptyList(),
+                isAdvisorStreaming = false,
+                advisorError = null
+            )
+        }
+        persistAdvisorStateAsync(nextActive?.id.orEmpty(), remaining)
+        showToast("已删除该会话")
+    }
+
+    fun setAdvisorContextScope(scope: AdvisorContextScope) {
+        val current = _aiState.value
+        val activeId = current.activeAdvisorSessionId
+        val updated = if (activeId.isNotBlank()) {
+            current.advisorSessions.map {
+                if (it.id == activeId) it.copy(scope = scope) else it
+            }
+        } else current.advisorSessions
+        _aiState.update { it.copy(advisorContextScope = scope, advisorSessions = updated) }
+        if (updated.isNotEmpty()) {
+            persistAdvisorStateAsync(activeId, updated)
+        }
+    }
+
+    fun stopAdvisorStreaming() {
+        if (!_aiState.value.isAdvisorStreaming) return
+        advisorJob?.cancel()
+        val now = System.currentTimeMillis()
+        var persistedActiveId = ""
+        var persistedSessions: List<AdvisorChatSession> = emptyList()
+        _aiState.update { ui ->
+            val cleanedMsgs = ui.messages.filterNot { !it.isUser && it.text.isBlank() }
+            val updatedSessions = ui.advisorSessions.map { s ->
+                if (s.id == ui.activeAdvisorSessionId) s.copy(messages = cleanedMsgs, updatedAt = now) else s
+            }
+            persistedActiveId = ui.activeAdvisorSessionId
+            persistedSessions = sortAdvisorSessions(updatedSessions)
+            ui.copy(
+                isAdvisorStreaming = false,
+                messages = cleanedMsgs,
+                advisorSessions = persistedSessions
+            )
+        }
+        persistAdvisorStateAsync(persistedActiveId, persistedSessions)
+        showToast("已停止生成")
+    }
+
+    fun regenerateLastAdvisorReply() {
+        val current = _aiState.value
+        if (current.isAdvisorStreaming || current.messages.isEmpty()) return
+        val lastUserIdx = current.messages.indexOfLast { it.isUser }
+        if (lastUserIdx < 0) return
+        val lastPrompt = current.messages[lastUserIdx].text
+        val trimmedBeforeLastUser = current.messages.take(lastUserIdx)
+        val activeId = current.activeAdvisorSessionId
+        val updatedSessions = current.advisorSessions.map { s ->
+            if (s.id == activeId) s.copy(messages = trimmedBeforeLastUser) else s
+        }
+        _aiState.update {
+            it.copy(
+                messages = trimmedBeforeLastUser,
+                advisorSessions = updatedSessions,
+                advisorError = null
+            )
+        }
+        sendAdvisorPrompt(lastPrompt)
+    }
+
     fun sendAdvisorPrompt(prompt: String) {
         val clean = prompt.trim()
         if (clean.isBlank() || _aiState.value.isAdvisorStreaming) return
         advisorJob?.cancel()
 
-        val userMsg = AiChatMessage(id = UUID.randomUUID().toString(), isUser = true, text = clean)
+        val now = System.currentTimeMillis()
+        val snapshot = _aiState.value
+        val existingSession = snapshot.advisorSessions.firstOrNull { it.id == snapshot.activeAdvisorSessionId }
+        val priorHistory = existingSession?.messages ?: snapshot.messages
+        val targetSessionId = existingSession?.id ?: UUID.randomUUID().toString()
+        val targetScope = existingSession?.scope ?: snapshot.advisorContextScope
+
+        val userMsg = AiChatMessage(
+            id = UUID.randomUUID().toString(),
+            isUser = true,
+            text = clean,
+            timestamp = now
+        )
         val replyId = UUID.randomUUID().toString()
-        val placeholderReply = AiChatMessage(id = replyId, isUser = false, text = "")
+        val placeholderReply = AiChatMessage(
+            id = replyId,
+            isUser = false,
+            text = "",
+            timestamp = now + 1L
+        )
+        val newMessages = (priorHistory + userMsg + placeholderReply)
+            .takeLast(AdvisorChatSession.MAX_MESSAGES_PER_SESSION)
+
+        val updatedSession = if (existingSession != null) {
+            val resolvedTitle = if (
+                existingSession.title == AdvisorChatSession.DEFAULT_TITLE ||
+                existingSession.messages.isEmpty()
+            ) AdvisorChatSession.autoTitleFromPrompt(clean) else existingSession.title
+            existingSession.copy(
+                title = resolvedTitle,
+                updatedAt = now,
+                scope = targetScope,
+                messages = newMessages
+            )
+        } else {
+            AdvisorChatSession(
+                id = targetSessionId,
+                title = AdvisorChatSession.autoTitleFromPrompt(clean),
+                createdAt = now,
+                updatedAt = now,
+                scope = targetScope,
+                messages = newMessages
+            )
+        }
+
+        val nextSessions = sortAdvisorSessions(
+            listOf(updatedSession) + snapshot.advisorSessions.filterNot { it.id == targetSessionId }
+        )
 
         _aiState.update {
             it.copy(
-                messages = it.messages + userMsg + placeholderReply,
+                advisorSessions = nextSessions,
+                activeAdvisorSessionId = targetSessionId,
+                advisorContextScope = targetScope,
+                messages = newMessages,
                 isAdvisorStreaming = true,
                 advisorError = null
             )
         }
+        persistAdvisorStateAsync(targetSessionId, nextSessions)
 
         val state = dashboard.value
-        val summary = buildLedgerSummaryContext(state)
+        val summary = buildLedgerSummaryContext(state, targetScope)
 
         advisorJob = viewModelScope.launch {
             val sb = StringBuilder()
             try {
-                aiRepo.streamFinancialAdvice(clean, summary, state.prefs).collect { event ->
+                aiRepo.streamFinancialAdvice(
+                    userPrompt = clean,
+                    ledgerSummaryContext = summary,
+                    prefs = state.prefs,
+                    history = priorHistory
+                ).collect { event ->
                     when (event) {
                         is AdvisorStreamEvent.Chunk -> {
                             sb.append(event.delta)
                             _aiState.update { ui ->
+                                val liveMsgs = ui.messages.map { msg ->
+                                    if (msg.id == replyId) msg.copy(
+                                        text = sb.toString(),
+                                        engineLabel = event.engineLabel,
+                                        isPlaceholderSample = event.isPlaceholderSample
+                                    ) else msg
+                                }
                                 ui.copy(
-                                    messages = ui.messages.map { msg ->
-                                        if (msg.id == replyId) msg.copy(
-                                            text = sb.toString(),
-                                            engineLabel = event.engineLabel,
-                                            isPlaceholderSample = event.isPlaceholderSample
-                                        ) else msg
+                                    messages = liveMsgs,
+                                    advisorSessions = ui.advisorSessions.map { s ->
+                                        if (s.id == targetSessionId) s.copy(messages = liveMsgs) else s
                                     }
                                 )
                             }
                         }
                         is AdvisorStreamEvent.Done -> {
+                            val finishedAt = System.currentTimeMillis()
+                            var sessionsToSave: List<AdvisorChatSession> = emptyList()
                             _aiState.update { ui ->
-                                ui.copy(
-                                    isAdvisorStreaming = false,
-                                    messages = ui.messages.map { msg ->
-                                        if (msg.id == replyId) msg.copy(
-                                            engineLabel = event.engineLabel,
-                                            isPlaceholderSample = event.isPlaceholderSample
-                                        ) else msg
+                                val finalMsgs = ui.messages.map { msg ->
+                                    if (msg.id == replyId) msg.copy(
+                                        engineLabel = event.engineLabel,
+                                        isPlaceholderSample = event.isPlaceholderSample
+                                    ) else msg
+                                }
+                                sessionsToSave = sortAdvisorSessions(
+                                    ui.advisorSessions.map { s ->
+                                        if (s.id == targetSessionId) s.copy(
+                                            messages = finalMsgs,
+                                            updatedAt = finishedAt
+                                        ) else s
                                     }
                                 )
+                                ui.copy(
+                                    isAdvisorStreaming = false,
+                                    messages = finalMsgs,
+                                    advisorSessions = sessionsToSave
+                                )
                             }
+                            persistAdvisorStateAsync(targetSessionId, sessionsToSave)
                         }
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                var sessionsToSave: List<AdvisorChatSession> = emptyList()
                 _aiState.update { ui ->
+                    val cleanedMsgs = ui.messages.filterNot { it.id == replyId && it.text.isBlank() }
+                    sessionsToSave = sortAdvisorSessions(
+                        ui.advisorSessions.map { s ->
+                            if (s.id == targetSessionId) s.copy(messages = cleanedMsgs) else s
+                        }
+                    )
                     ui.copy(
                         isAdvisorStreaming = false,
                         advisorError = e.localizedMessage ?: "AI 财务分析请求失败，请检查 API 方案设置",
-                        messages = ui.messages.filterNot { it.id == replyId && it.text.isBlank() }
+                        messages = cleanedMsgs,
+                        advisorSessions = sessionsToSave
                     )
                 }
+                persistAdvisorStateAsync(targetSessionId, sessionsToSave)
             }
         }
     }
 
     fun clearAdvisorChat() {
         advisorJob?.cancel()
-        _aiState.update { it.copy(messages = emptyList(), isAdvisorStreaming = false, advisorError = null) }
+        val current = _aiState.value
+        val activeId = current.activeAdvisorSessionId
+        val updated = current.advisorSessions.map { s ->
+            if (s.id == activeId) s.copy(
+                title = AdvisorChatSession.DEFAULT_TITLE,
+                messages = emptyList(),
+                updatedAt = System.currentTimeMillis()
+            ) else s
+        }
+        _aiState.update {
+            it.copy(
+                messages = emptyList(),
+                advisorSessions = updated,
+                isAdvisorStreaming = false,
+                advisorError = null
+            )
+        }
+        if (updated.isNotEmpty()) {
+            persistAdvisorStateAsync(activeId, updated)
+        }
     }
 
     fun cancelActiveParse() {
@@ -2934,31 +3418,74 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun buildLedgerSummaryContext(state: FinanceDashboardState): String {
+    private fun buildLedgerSummaryContext(
+        state: FinanceDashboardState,
+        scope: AdvisorContextScope = AdvisorContextScope.CURRENT_CYCLE
+    ): String {
         val ledgerName = state.selectedLedger?.name ?: "日常账本"
-        val topCats = state.cycleTransactions
-            .filter { it.type == "EXPENSE" }
-            .groupBy { it.categoryId }
-            .mapValues { (_, list) -> list.sumOf { it.netExpenseCny } }
-            .entries.sortedByDescending { it.value }
-            .take(5)
-            .joinToString("；") { (catId, sum) ->
-                "${FinanceCatalog.findCategory(catId).name} ¥${String.format(Locale.US, "%.2f", sum)}"
+        val savingsRate = if (state.monthlyIncome > 0.01) {
+            ((state.monthlyBalance / state.monthlyIncome) * 100.0).coerceIn(-200.0, 100.0)
+        } else null
+        val savingsRateText = savingsRate?.let { "${String.format(Locale.US, "%.1f", it)}%" } ?: "暂无收入基线"
+
+        if (scope == AdvisorContextScope.MINIMAL) {
+            return """
+                - 数据注入模式：轻量隐私模式（仅聚合汇总）
+                - 当前周期：${state.activeCycle.displayTitle}
+                - 净支出：¥${String.format(Locale.US, "%.2f", state.monthlyExpense)}，收入：¥${String.format(Locale.US, "%.2f", state.monthlyIncome)}，结余：¥${String.format(Locale.US, "%.2f", state.monthlyBalance)}（储蓄率：$savingsRateText）
+                - 账户净资产：¥${String.format(Locale.US, "%.2f", state.netWorth)}
+            """.trimIndent()
+        }
+
+        val targetTxs = if (scope == AdvisorContextScope.FULL_YEAR) state.yearTransactions else state.cycleTransactions
+        val expTxs = targetTxs.filter { it.type == "EXPENSE" }
+        val totalScopedExp = expTxs.sumOf { it.netExpenseCny }.coerceAtLeast(0.0)
+        val totalScopedInc = targetTxs.filter { it.type == "INCOME" }.sumOf { it.amountCny }
+
+        val topCats = expTxs
+            .groupBy { FinanceCatalog.findCategoryForType(it.categoryId, "EXPENSE").id }
+            .mapValues { (_, list) -> list.sumOf { it.netExpenseCny } to list.size }
+            .entries.sortedByDescending { it.value.first }
+            .take(8)
+            .joinToString("；") { (catId, pair) ->
+                val (sum, cnt) = pair
+                val share = if (totalScopedExp > 0.01) (sum / totalScopedExp * 100.0) else 0.0
+                "${FinanceCatalog.findCategoryForType(catId, "EXPENSE").name} ¥${String.format(Locale.US, "%.2f", sum)}(${String.format(Locale.US, "%.1f", share)}%, ${cnt}笔)"
             }.ifBlank { "暂无支出记录" }
-        val goalsText = state.savingsGoals.take(3).joinToString("；") { g ->
-            "${g.title}(${String.format(Locale.US, "%.0f", g.currentAmount)}/${String.format(Locale.US, "%.0f", g.targetAmount)})"
+
+        val topTags = expTxs
+            .flatMap { tx -> tx.parsedTags.map { it to tx.netExpenseCny } }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, vals) -> vals.sum() to vals.size }
+            .entries.sortedByDescending { it.value.first }
+            .take(6)
+            .joinToString("；") { (tag, pair) ->
+                "#$tag ¥${String.format(Locale.US, "%.2f", pair.first)}(${pair.second}笔)"
+            }.ifBlank { "暂无常用标签" }
+
+        val goalsText = state.savingsGoals.take(4).joinToString("；") { g ->
+            val pct = if (g.targetAmount > 0.01) (g.currentAmount / g.targetAmount * 100.0).coerceIn(0.0, 100.0) else 0.0
+            "${g.title}(¥${String.format(Locale.US, "%.0f", g.currentAmount)}/¥${String.format(Locale.US, "%.0f", g.targetAmount)}, ${String.format(Locale.US, "%.0f", pct)}%)"
         }.ifBlank { "暂无心愿罐" }
+
         val dailyTip = state.dailyAllowance?.let { d ->
-            "- 剩余预算日均可用：¥${String.format(Locale.US, "%.2f", d.dailyAllowance)}/天（剩 ${d.remainingDays} 天）"
+            "- 剩余预算日均可用：¥${String.format(Locale.US, "%.2f", d.dailyAllowance)}/天（剩余 ${d.remainingDays} 天，月预算 ¥${String.format(Locale.US, "%.0f", d.effectiveBudget)}）"
         }.orEmpty()
 
+        val periodHeader = if (scope == AdvisorContextScope.FULL_YEAR) {
+            "${state.selectedYear}年全年（共 ${targetTxs.size} 笔）"
+        } else {
+            "${state.activeCycle.displayTitle}（共 ${targetTxs.size} 笔）"
+        }
+
         return """
-            - 当前账本：$ledgerName（${state.activeCycle.displayTitle}）
-            - 本周期净支出：¥${String.format(Locale.US, "%.2f", state.monthlyExpense)}，收入：¥${String.format(Locale.US, "%.2f", state.monthlyIncome)}，结余：¥${String.format(Locale.US, "%.2f", state.monthlyBalance)}
+            - 当前账本：$ledgerName · 统计范围：$periodHeader
+            - 范围内净支出：¥${String.format(Locale.US, "%.2f", totalScopedExp)}，收入：¥${String.format(Locale.US, "%.2f", totalScopedInc)}，净结余：¥${String.format(Locale.US, "%.2f", totalScopedInc - totalScopedExp)}（本周期储蓄率：$savingsRateText）
             $dailyTip
             - 账户净资产：¥${String.format(Locale.US, "%.2f", state.netWorth)}（总资产 ¥${String.format(Locale.US, "%.2f", state.totalAssets)}，负债 ¥${String.format(Locale.US, "%.2f", state.totalLiabilities)}）
             - 待报销/AA待收：¥${String.format(Locale.US, "%.2f", state.pendingReimburseTotal)}
-            - Top 支出分类：$topCats
+            - 支出分类结构（Top8）：$topCats
+            - 高频消费标签：$topTags
             - 心愿储蓄罐：$goalsText
         """.trimIndent()
     }

@@ -346,7 +346,15 @@ class MainActivity : FragmentActivity() {
                                                 state = dashboard,
                                                 aiState = aiState,
                                                 onSendPrompt = viewModel::sendAdvisorPrompt,
-                                                onClearChat = viewModel::clearAdvisorChat,
+                                                onStopStreaming = viewModel::stopAdvisorStreaming,
+                                                onRegenerateLast = viewModel::regenerateLastAdvisorReply,
+                                                onStartNewSession = viewModel::startNewAdvisorSession,
+                                                onSelectSession = viewModel::selectAdvisorSession,
+                                                onRenameSession = viewModel::renameAdvisorSession,
+                                                onTogglePinSession = viewModel::togglePinAdvisorSession,
+                                                onDeleteSession = viewModel::deleteAdvisorSession,
+                                                onChangeContextScope = viewModel::setAdvisorContextScope,
+                                                onCopyMessageToast = { msg -> viewModel.showToast(msg) },
                                                 onOpenApiHub = { apiHubOpen = true },
                                                 onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) },
                                                 onSelectAdvisorRoute = { routeId ->
@@ -357,9 +365,15 @@ class MainActivity : FragmentActivity() {
                                             MainTab.SAVINGS -> SavingsAssetsScreen(
                                                 state = dashboard,
                                                 onAddGoal = viewModel::addSavingsGoal,
-                                                onDepositGoal = viewModel::depositToGoal,
+                                                onUpdateGoal = viewModel::updateSavingsGoal,
+                                                onTransferGoal = viewModel::transferSavingsGoal,
                                                 onDeleteGoal = viewModel::deleteSavingsGoal,
+                                                onUpdateFundingConfig = viewModel::updateSavingsFundingConfig,
+                                                onCreateDedicatedSavingsAccount = { viewModel.createDedicatedSavingsAccount() },
                                                 onToggleChallengeStep = viewModel::toggleChallengeStep,
+                                                onAddCustomChallenge = viewModel::addCustomChallenge,
+                                                onResetChallenge = viewModel::resetSavingsChallenge,
+                                                onDeleteChallenge = viewModel::deleteSavingsChallenge,
                                                 onSaveBudget = viewModel::saveBudget,
                                                 onDeleteBudget = viewModel::deleteBudget,
                                                 onAddRecurring = viewModel::addRecurringRule,
@@ -908,7 +922,7 @@ private fun BiometricLockGate(onRequestUnlock: () -> Unit) {
                         tint = luma.champagne,
                         modifier = Modifier.size(52.dp)
                     )
-                    Text("光羽记账已锁定", style = MaterialTheme.typography.headlineMedium, color = luma.textPrimary)
+                    Text("文文拾光已锁定", style = MaterialTheme.typography.headlineMedium, color = luma.textPrimary)
                     Text("请使用指纹、面容或设备密码解锁以查看您的私人账本。", style = MaterialTheme.typography.bodyMedium, color = luma.textSecondary)
                     Spacer(Modifier.height(6.dp))
                     Button(

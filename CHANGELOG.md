@@ -1,6 +1,22 @@
 # Changelog
 
-All notable changes to **光羽记账 (LumaLedger)** are documented in this file.
+All notable changes to **文文拾光 (ww.folio)** (formerly 光羽记账 / LumaLedger) are documented in this file.
+
+## [5.3.0] - Build 30 (2026-12)
+
+### Brand Renewal to 文文拾光 (`ww.folio`) + Seamless Custom Icon, Donut Chart Duplicate-Slice Fix, AI Advisor Markdown Tables & Multi-Session Memory, and Model Pool Physical Deck Drag Overhaul
+- **Brand Upgrade to `文文拾光` (`ww.folio`) & Seamless Watercolor App Icon (`metadata.json` / `strings.xml` / `res/drawable/` / `res/mipmap-*` / `README*.md` / `.github/workflows/`)**:
+  - Officially rebranded the app to **文文拾光** (`ww.folio`), migrating GitHub release updater default repo slug to `yuelangmanle/ww.folio` (with automatic seamless upgrade for existing installs) and updating CI/release APK naming to `ww.folio-v*.apk`.
+  - Crafted a seamless full-bleed cream/sage watercolor adaptive icon (`ic_wwfolio_foreground_art.png`) and all 5 density mipmaps (`mdpi`–`xxxhdpi`) from the custom artwork with zero corner seams, and replaced the broken XML README logo with a crisp transparent-squircle `docs/logo.png`.
+- **Category Donut Chart Duplicate "其他" Slice Fix (`FinanceAnalyticsEngines.kt` / `Categories.kt` / `StatsScreen.kt` / `LumaInteractiveCharts.kt`)**:
+  - Normalized every transaction's category ID through `FinanceCatalog.findCategoryForType(tx.categoryId, targetType)` before aggregation in `sumByCategoryCents`, `computeCategoryBreakdown`, `detectSpendingAnomalies`, and `filterByDimension`, plus defensive ID deduplication in `LumaInteractiveDonutChart`. Unknown or deleted custom categories now merge cleanly into ONE canonical `"其他"` slice instead of producing two disconnected highlighted arcs.
+- **AI Financial Advisor Overhaul — Native Markdown + Tables, Multi-Turn Context & Persistent Session Manager (`LumaMarkdownText.kt` / `AiAdvisorScreen.kt` / `AdvisorToolsSheets.kt` / `AiModels.kt` / `AiRepository.kt` / `OpenAiCompatibleClient.kt` / `LocalSecureStore.kt` / `LumaViewModel.kt`)**:
+  - Built a streaming-safe native Compose Markdown & GFM Table renderer (`LumaMarkdownParser` + `LumaMarkdownText`) eliminating raw `###`, `**`, `*`, and `---` syntax while rendering structured financial Markdown tables in horizontally scrollable Liquid Glass cards; updated the AI advisor system prompt to explicitly allow and encourage structured tables.
+  - Added true multi-turn conversation memory (passing up to 12 prior turns across Cloud Pool, Custom Cloud API, Built-in Gemini, and Local LiteRT-LM) with atomic local JSON persistence (`advisor_sessions_v1.json`) surviving app restarts, plus a full **会话管理** bottom sheet (new chat, search, pin, rename, delete).
+  - Added practical personal finance tools: live financial health strip, 3-tier context privacy scope selector (**本周期** / **全年总览** / **轻量隐私**), interactive **买前冷静评估** dialog, 1-tap structured table analysis prompts, copy/regenerate actions, and streaming cancel.
+- **Multi-Model Pool Visual Artifact Elimination & Fluid Stacked-Deck Multi-Select Drag (`MultiModelPoolCard.kt`)**:
+  - Eliminated the abrupt inner rectangle shadow artifact during drag, release, and rest by replacing `Modifier.shadow` over translucent surfaces with opaque color-blended card surfaces and `RoundedCornerShape(15.dp)` clipped `graphicsLayer` elevation.
+  - Rebuilt multi-select drag with `ModelPoolDragPhysics` and `positionInParent()` coordinates so all selected companion cards magnetically glide and fan into a physical card deck onto the dragged card while unselected cards smoothly part by the exact multi-slot group height.
 
 ## [5.2.0] - Build 29 (2026-12)
 

@@ -817,10 +817,12 @@ fun StatsScreen(
 
     // Category Drill-Down Modal Sheet (respects active Tag filter!)
     drillDownCatId?.let { catId ->
-        val cat = FinanceCatalog.findCategory(catId)
+        val cat = FinanceCatalog.findCategoryForType(catId, targetType)
         val catTxs = remember(filteredPeriodTxs, catId, targetType) {
-            filteredPeriodTxs.filter { it.categoryId == catId && it.type == targetType }
-                .sortedByDescending { it.timestamp }
+            filteredPeriodTxs.filter {
+                it.type == targetType &&
+                    (it.categoryId == catId || FinanceCatalog.findCategoryForType(it.categoryId, targetType).id == catId)
+            }.sortedByDescending { it.timestamp }
         }
         val netSum = catTxs.sumOf { if (it.type == "EXPENSE") it.netExpenseCny else it.amountCny }
         val titleSuffix = filterTag?.let { " · #$it" }.orEmpty()

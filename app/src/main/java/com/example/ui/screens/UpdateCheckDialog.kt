@@ -448,7 +448,7 @@ fun UpdateCheckDialog(
                     value = slugDraft,
                     onValueChange = { slugDraft = it },
                     label = "GitHub owner/repo",
-                    placeholder = "yuelangmanle/LumaLedger",
+                    placeholder = "yuelangmanle/ww.folio",
                     modifier = Modifier.testTag("update_repo_slug_input")
                 )
                 Spacer(Modifier.height(8.dp))

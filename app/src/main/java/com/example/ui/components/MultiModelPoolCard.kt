@@ -3,7 +3,6 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
@@ -38,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -47,12 +47,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -65,6 +66,49 @@ import com.example.ai.CloudModelPoolScheduler
 import com.example.ai.CloudPoolStrategy
 import com.example.data.UserPreferencesState
 import com.example.ui.theme.LocalLumaColors
+import kotlin.math.abs
+
+/**
+ * Pure deterministic reorder physics shared between live drag preview and drop commit
+ * so unselected cards part by the exact multi-select group span with zero jump on drop.
+ */
+object ModelPoolDragPhysics {
+    fun resolveActiveGroup(
+        routes: List<String>,
+        originRouteId: String,
+        selectedRoutes: Set<String>
+    ): List<String> = if (originRouteId in selectedRoutes && selectedRoutes.size >= 2) {
+        routes.filter { it in selectedRoutes }
+    } else {
+        listOf(originRouteId)
+    }
+
+    fun computePreviewOrder(
+        routes: List<String>,
+        originRouteId: String,
+        selectedRoutes: Set<String>,
+        originIndex: Int,
+        targetSlotIndex: Int
+    ): List<String> {
+        if (routes.size < 2 || originRouteId !in routes) return routes
+        val groupIds = resolveActiveGroup(routes, originRouteId, selectedRoutes)
+        val groupSet = groupIds.toSet()
+        val remaining = routes.filterNot { it in groupSet }.toMutableList()
+        val clampedTarget = targetSlotIndex.coerceIn(0, routes.lastIndex)
+        val targetRouteAtSlot = routes.getOrNull(clampedTarget)
+        val insertIdx = when {
+            clampedTarget >= routes.lastIndex -> remaining.size
+            clampedTarget <= 0 -> 0
+            targetRouteAtSlot != null && targetRouteAtSlot !in groupSet -> {
+                val baseIdx = remaining.indexOf(targetRouteAtSlot).coerceAtLeast(0)
+                if (clampedTarget > originIndex) (baseIdx + 1).coerceAtMost(remaining.size) else baseIdx
+            }
+            else -> clampedTarget.coerceIn(0, remaining.size)
+        }
+        remaining.addAll(insertIdx.coerceIn(0, remaining.size), groupIds)
+        return remaining
+    }
+}
 
 /**
  * High-craft Multi-Model Failover & Weighted Round-Robin Pool Card featuring:
@@ -95,6 +139,7 @@ fun MultiModelPoolCard(
     var dragTargetIndex by remember { mutableIntStateOf(-1) }
     var dragDeltaY by remember { mutableFloatStateOf(0f) }
     val itemHeightsPx = remember { mutableStateMapOf<String, Float>() }
+    val itemTopYPx = remember { mutableStateMapOf<String, Float>() }
     val spacingPx = with(density) { 8.dp.toPx() }
 
     // Keep selection clean if routes are deleted externally
@@ -118,29 +163,15 @@ fun MultiModelPoolCard(
     val textOnlyCount = (routes.size - visionCount).coerceAtLeast(0)
 
     fun commitReorder(originRouteId: String, targetIdx: Int) {
-        if (routes.size < 2) return
-        val groupIds = if (originRouteId in selectedRoutes && selectedRoutes.size >= 2) {
-            routes.filter { it in selectedRoutes }
-        } else {
-            listOf(originRouteId)
-        }
-        val groupSet = groupIds.toSet()
-        val remaining = routes.filterNot { it in groupSet }.toMutableList()
-        val clampedTarget = targetIdx.coerceIn(0, routes.lastIndex)
-        // Map visual target slot back to insertion index in `remaining`
-        val targetRouteAtSlot = routes.getOrNull(clampedTarget)
-        val insertIdx = when {
-            clampedTarget >= routes.lastIndex -> remaining.size
-            clampedTarget <= 0 -> 0
-            targetRouteAtSlot != null && targetRouteAtSlot !in groupSet -> {
-                val baseIdx = remaining.indexOf(targetRouteAtSlot).coerceAtLeast(0)
-                if (clampedTarget > dragOriginIndex) (baseIdx + 1).coerceAtMost(remaining.size) else baseIdx
-            }
-            else -> clampedTarget.coerceIn(0, remaining.size)
-        }
-        remaining.addAll(insertIdx.coerceIn(0, remaining.size), groupIds)
-        if (remaining != routes) {
-            onUpdateCloudModelPool(pool.copy(routeIds = remaining))
+        val next = ModelPoolDragPhysics.computePreviewOrder(
+            routes = routes,
+            originRouteId = originRouteId,
+            selectedRoutes = selectedRoutes,
+            originIndex = dragOriginIndex,
+            targetSlotIndex = targetIdx
+        )
+        if (next != routes) {
+            onUpdateCloudModelPool(pool.copy(routeIds = next))
         }
     }
 
@@ -322,156 +353,220 @@ fun MultiModelPoolCard(
                 color = luma.textTertiary
             )
         } else {
-            val activeGroupDragCount = if (draggingRouteId != null && draggingRouteId in selectedRoutes && selectedRoutes.size >= 2) {
-                selectedRoutes.size
-            } else 1
+            val activeDragGroupIds = remember(routes, draggingRouteId, selectedRoutes) {
+                val origin = draggingRouteId
+                if (origin == null) emptyList()
+                else ModelPoolDragPhysics.resolveActiveGroup(routes, origin, selectedRoutes)
+            }
+            val activeGroupDragCount = activeDragGroupIds.size.coerceAtLeast(1)
+            val previewOrder = remember(routes, draggingRouteId, selectedRoutes, dragOriginIndex, dragTargetIndex) {
+                val origin = draggingRouteId
+                if (origin == null || dragOriginIndex < 0 || dragTargetIndex < 0) routes
+                else ModelPoolDragPhysics.computePreviewOrder(
+                    routes = routes,
+                    originRouteId = origin,
+                    selectedRoutes = selectedRoutes,
+                    originIndex = dragOriginIndex,
+                    targetSlotIndex = dragTargetIndex
+                )
+            }
+            val cardShape = remember { RoundedCornerShape(15.dp) }
+            // Strictly opaque blended surfaces eliminate RenderNode shadow bleed-through rectangles on drag & release
+            val opaqueRestBg = if (luma.isDark) Color(0xFF1A2233) else Color(0xFFF3F6FA)
+            val opaqueSelectedBg = lerp(opaqueRestBg, luma.champagne, if (luma.isDark) 0.16f else 0.12f)
+            val opaqueDraggingBg = if (luma.isDark) Color(0xFF232E45) else Color(0xFFFFFFFF)
+            val opaqueCompanionBg = lerp(opaqueDraggingBg, luma.champagne, if (luma.isDark) 0.12f else 0.08f)
+            val deckPeekStepPx = with(density) { 10.dp.toPx() }
+            val fallbackRowHeightPx = with(density) { 78.dp.toPx() }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 routes.forEachIndexed { idx, rId ->
-                    val info = resolveRouteDisplayInfo(rId, prefs)
-                    val resolvedProfile = CloudModelPoolScheduler.resolveRouteToProfile(rId, prefs.apiProfiles, pool)
-                    val isVision = pool.isVisionFor(rId, resolvedProfile)
-                    val usesQuota = pool.usesFor(rId)
-                    val isSelected = rId in selectedRoutes
-                    val isDraggingThis = draggingRouteId == rId
-                    val isCompanionSelected = draggingRouteId != null &&
-                        !isDraggingThis &&
-                        activeGroupDragCount >= 2 &&
-                        isSelected
+                    key(rId) {
+                        val info = resolveRouteDisplayInfo(rId, prefs)
+                        val resolvedProfile = CloudModelPoolScheduler.resolveRouteToProfile(rId, prefs.apiProfiles, pool)
+                        val isVision = pool.isVisionFor(rId, resolvedProfile)
+                        val usesQuota = pool.usesFor(rId)
+                        val isSelected = rId in selectedRoutes
+                        val isDraggingThis = draggingRouteId == rId
+                        val isCompanionSelected = draggingRouteId != null &&
+                            !isDraggingThis &&
+                            activeGroupDragCount >= 2 &&
+                            rId in activeDragGroupIds
 
-                    // Compute smooth spring displacement for non-dragged items making space
-                    val avgRowStepPx = (itemHeightsPx[rId] ?: with(density) { 78.dp.toPx() }) + spacingPx
-                    val targetShiftPx = when {
-                        isDraggingThis -> 0f
-                        draggingRouteId != null && dragOriginIndex >= 0 && dragTargetIndex >= 0 -> {
-                            when {
-                                dragOriginIndex < dragTargetIndex && idx in (dragOriginIndex + 1)..dragTargetIndex -> -avgRowStepPx
-                                dragOriginIndex > dragTargetIndex && idx in dragTargetIndex until dragOriginIndex -> avgRowStepPx
-                                else -> 0f
+                        val avgRowStepPx = (itemHeightsPx[rId] ?: fallbackRowHeightPx) + spacingPx
+                        val anchorRank = if (isCompanionSelected) activeDragGroupIds.indexOf(draggingRouteId) else 0
+                        val ownRank = if (isCompanionSelected) activeDragGroupIds.indexOf(rId) else 0
+                        val relRank = if (isCompanionSelected) (ownRank - anchorRank) else 0
+                        val rankDist = abs(relRank)
+
+                        // Compute exact target Y displacement:
+                        // - Companion selected cards magnetically glide onto the dragged card as a fanned physical deck!
+                        // - Non-selected cards smoothly part by the exact multi-slot group span from previewOrder!
+                        val targetShiftPx = when {
+                            isDraggingThis -> 0f
+                            isCompanionSelected -> {
+                                val anchorOriginY = itemTopYPx[draggingRouteId] ?: (dragOriginIndex * avgRowStepPx)
+                                val ownOriginY = itemTopYPx[rId] ?: (idx * avgRowStepPx)
+                                val deckPeekY = relRank.coerceIn(-3, 3) * deckPeekStepPx
+                                (anchorOriginY + dragDeltaY + deckPeekY) - ownOriginY
+                            }
+                            draggingRouteId != null && dragOriginIndex >= 0 && dragTargetIndex >= 0 -> {
+                                val targetIdx = previewOrder.indexOf(rId)
+                                if (targetIdx >= 0) (targetIdx - idx) * avgRowStepPx else 0f
+                            }
+                            else -> 0f
+                        }
+
+                        // Staggered spring stiffness for companion cards creates organic card-stack follow-through
+                        val shiftStiffness = if (isCompanionSelected) {
+                            (540f - rankDist * 80f).coerceAtLeast(280f)
+                        } else {
+                            480f
+                        }
+                        val animatedShiftY by animateFloatAsState(
+                            targetValue = targetShiftPx,
+                            animationSpec = spring(
+                                dampingRatio = if (isCompanionSelected) 0.78f else 0.80f,
+                                stiffness = shiftStiffness
+                            ),
+                            label = "pool_row_shift_$rId"
+                        )
+                        val animatedScale by animateFloatAsState(
+                            targetValue = when {
+                                isDraggingThis -> 1.032f
+                                isCompanionSelected -> (1.005f - rankDist * 0.025f).coerceAtLeast(0.92f)
+                                else -> 1f
+                            },
+                            animationSpec = spring(
+                                dampingRatio = 0.74f,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "pool_row_scale_$rId"
+                        )
+                        val animatedRotation by animateFloatAsState(
+                            targetValue = if (isCompanionSelected) {
+                                (relRank.coerceIn(-2, 2) * 1.15f)
+                            } else 0f,
+                            animationSpec = spring(
+                                dampingRatio = 0.75f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "pool_row_rot_$rId"
+                        )
+                        val animatedElevationPx by animateFloatAsState(
+                            targetValue = with(density) {
+                                when {
+                                    isDraggingThis -> 12.dp.toPx()
+                                    isCompanionSelected -> (6.dp.toPx() - rankDist * 1.2.dp.toPx()).coerceAtLeast(2.dp.toPx())
+                                    else -> 0f
+                                }
+                            },
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            ),
+                            label = "pool_row_elev_$rId"
+                        )
+                        val borderColor by animateColorAsState(
+                            targetValue = when {
+                                isDraggingThis -> luma.champagne
+                                isCompanionSelected -> luma.champagne.copy(alpha = 0.88f)
+                                isSelected -> luma.champagne.copy(alpha = 0.75f)
+                                else -> luma.glassBorderSubtle
+                            },
+                            label = "pool_row_border_$rId"
+                        )
+                        val bgColor by animateColorAsState(
+                            targetValue = when {
+                                isDraggingThis -> opaqueDraggingBg
+                                isCompanionSelected -> opaqueCompanionBg
+                                isSelected -> opaqueSelectedBg
+                                else -> opaqueRestBg
+                            },
+                            label = "pool_row_bg_$rId"
+                        )
+
+                        fun startDragSession() {
+                            draggingRouteId = rId
+                            dragOriginIndex = idx
+                            dragTargetIndex = idx
+                            dragDeltaY = 0f
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
+
+                        fun updateDragBy(dy: Float) {
+                            dragDeltaY += dy
+                            val stepPx = (itemHeightsPx[rId] ?: fallbackRowHeightPx) + spacingPx
+                            val deltaSlots = (dragDeltaY / stepPx.coerceAtLeast(48f)).let { ratio ->
+                                if (ratio >= 0f) (ratio + 0.42f).toInt() else (ratio - 0.42f).toInt()
+                            }
+                            val nextTarget = (dragOriginIndex + deltaSlots).coerceIn(0, routes.lastIndex)
+                            if (nextTarget != dragTargetIndex) {
+                                dragTargetIndex = nextTarget
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             }
                         }
-                        else -> 0f
-                    }
-                    val animatedShiftY by animateFloatAsState(
-                        targetValue = targetShiftPx,
-                        animationSpec = spring(
-                            dampingRatio = 0.76f,
-                            stiffness = 460f
-                        ),
-                        label = "pool_row_shift_$rId"
-                    )
-                    val animatedScale by animateFloatAsState(
-                        targetValue = when {
-                            isDraggingThis -> 1.035f
-                            isCompanionSelected -> 0.96f
-                            else -> 1f
-                        },
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioMediumBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
-                        label = "pool_row_scale_$rId"
-                    )
-                    val animatedAlpha by animateFloatAsState(
-                        targetValue = if (isCompanionSelected) 0.42f else 1f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                        label = "pool_row_alpha_$rId"
-                    )
-                    val animatedElevation by animateDpAsState(
-                        targetValue = if (isDraggingThis) 14.dp else 0.dp,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                        label = "pool_row_elev_$rId"
-                    )
-                    val borderColor by animateColorAsState(
-                        targetValue = when {
-                            isDraggingThis -> luma.champagne
-                            isSelected -> luma.champagne.copy(alpha = 0.78f)
-                            else -> luma.glassBorderSubtle
-                        },
-                        label = "pool_row_border_$rId"
-                    )
-                    val bgColor by animateColorAsState(
-                        targetValue = when {
-                            isDraggingThis -> luma.glassSurface
-                            isSelected -> luma.champagne.copy(alpha = 0.12f)
-                            else -> luma.subtleFill
-                        },
-                        label = "pool_row_bg_$rId"
-                    )
 
-                    fun startDragSession() {
-                        draggingRouteId = rId
-                        dragOriginIndex = idx
-                        dragTargetIndex = idx
-                        dragDeltaY = 0f
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    }
-
-                    fun updateDragBy(dy: Float) {
-                        dragDeltaY += dy
-                        val stepPx = (itemHeightsPx[rId] ?: with(density) { 78.dp.toPx() }) + spacingPx
-                        val deltaSlots = (dragDeltaY / stepPx.coerceAtLeast(48f)).let { ratio ->
-                            if (ratio >= 0f) (ratio + 0.45f).toInt() else (ratio - 0.45f).toInt()
-                        }
-                        val nextTarget = (dragOriginIndex + deltaSlots).coerceIn(0, routes.lastIndex)
-                        if (nextTarget != dragTargetIndex) {
-                            dragTargetIndex = nextTarget
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        }
-                    }
-
-                    fun finishDragSession(commit: Boolean) {
-                        val origin = draggingRouteId
-                        val target = dragTargetIndex
-                        draggingRouteId = null
-                        dragOriginIndex = -1
-                        dragTargetIndex = -1
-                        dragDeltaY = 0f
-                        if (commit && origin != null && target >= 0) {
-                            commitReorder(origin, target)
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .zIndex(if (isDraggingThis) 20f else 0f)
-                            .onGloballyPositioned { coords ->
-                                itemHeightsPx[rId] = coords.size.height.toFloat()
+                        fun finishDragSession(commit: Boolean) {
+                            val origin = draggingRouteId
+                            val target = dragTargetIndex
+                            draggingRouteId = null
+                            dragOriginIndex = -1
+                            dragTargetIndex = -1
+                            dragDeltaY = 0f
+                            if (commit && origin != null && target >= 0) {
+                                commitReorder(origin, target)
                             }
-                            .graphicsLayer {
-                                translationY = if (isDraggingThis) dragDeltaY else animatedShiftY
-                                scaleX = animatedScale
-                                scaleY = animatedScale
-                                alpha = animatedAlpha
-                            }
-                            .shadow(
-                                elevation = animatedElevation,
-                                shape = RoundedCornerShape(15.dp),
-                                ambientColor = luma.champagne.copy(alpha = 0.35f),
-                                spotColor = luma.champagne.copy(alpha = 0.45f)
-                            )
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(bgColor)
-                            .border(
-                                width = if (isDraggingThis || isSelected) 1.15.dp else 0.65.dp,
-                                color = borderColor,
-                                shape = RoundedCornerShape(15.dp)
-                            )
-                            .pointerInput(routes, selectedRoutes) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = { startDragSession() },
-                                    onDragEnd = { finishDragSession(commit = true) },
-                                    onDragCancel = { finishDragSession(commit = false) },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        updateDragBy(dragAmount.y)
+                        }
+
+                        val cardZIndex = when {
+                            isDraggingThis -> 30f
+                            isCompanionSelected -> (28f - rankDist.toFloat()).coerceAtLeast(10f)
+                            else -> 0f
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(cardZIndex)
+                                .onGloballyPositioned { coords ->
+                                    itemHeightsPx[rId] = coords.size.height.toFloat()
+                                    if (draggingRouteId == null) {
+                                        itemTopYPx[rId] = coords.positionInParent().y
                                     }
+                                }
+                                .graphicsLayer {
+                                    translationY = if (isDraggingThis) dragDeltaY else animatedShiftY
+                                    scaleX = animatedScale
+                                    scaleY = animatedScale
+                                    rotationZ = animatedRotation
+                                    // Elevation only rendered when cleanly > 0.5px on an opaque clipped layer -> zero inner rectangle!
+                                    shadowElevation = if (animatedElevationPx > 0.5f) animatedElevationPx else 0f
+                                    shape = cardShape
+                                    clip = true
+                                    ambientShadowColor = luma.champagne.copy(alpha = 0.28f)
+                                    spotShadowColor = luma.champagne.copy(alpha = 0.36f)
+                                }
+                                .background(bgColor, cardShape)
+                                .border(
+                                    width = if (isDraggingThis || isSelected) 1.15.dp else 0.65.dp,
+                                    color = borderColor,
+                                    shape = cardShape
                                 )
-                            }
-                            .padding(horizontal = 10.dp, vertical = 9.dp)
-                            .testTag("pool_item_card_$idx")
-                    ) {
+                                .pointerInput(routes, selectedRoutes) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startDragSession() },
+                                        onDragEnd = { finishDragSession(commit = true) },
+                                        onDragCancel = { finishDragSession(commit = false) },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            updateDragBy(dragAmount.y)
+                                        }
+                                    )
+                                }
+                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                .testTag("pool_item_card_$idx")
+                        ) {
                         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -740,6 +835,7 @@ fun MultiModelPoolCard(
                                 }
                             }
                         }
+                    }
                     }
                 }
             }

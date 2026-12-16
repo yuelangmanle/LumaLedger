@@ -469,7 +469,7 @@ fun ApiSyncEmbeddedPane(
                         onValueChange = { endpointUrl = it },
                         label = if (protocol == ApiSyncProtocol.WEBDAV_FILE) "WebDAV 文件 HTTPS 地址" else "REST 同步接口 HTTPS 地址",
                         placeholder = if (protocol == ApiSyncProtocol.WEBDAV_FILE) {
-                            "https://dav.example.com/dav/LumaLedger/sync.json"
+                            "https://dav.example.com/dav/ww.folio/sync.json"
                         } else {
                             "https://sync.example.com/api/v1/luma-sync"
                         },

@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   release-apk:
-    name: Build & Publish LumaLedger APK
+    name: Build & Publish ww.folio APK
     runs-on: ubuntu-latest
 
     steps:
@@ -136,7 +136,7 @@ jobs:
       - name: Run Core, OCR & Sync Unit Tests before release
         if: steps.meta.outputs.should_release == 'true'
         run: |
-          TEST_CMD="./gradlew :app:testDebugUnitTest --tests com.example.CoreLogicUnitTest --tests com.example.V29UpgradeTest --tests com.example.V33UpgradeTest --tests com.example.V40UpgradeTest --tests com.example.sync.SyncV5OverhaulTest --tests com.example.sync.DualPhoneSyncEngineTest --stacktrace"
+          TEST_CMD="./gradlew :app:testDebugUnitTest --tests com.example.CoreLogicUnitTest --tests com.example.V29UpgradeTest --tests com.example.V33UpgradeTest --tests com.example.V40UpgradeTest --tests com.example.V53AdvisorAndStatsTest --tests com.example.sync.SyncV5OverhaulTest --tests com.example.sync.DualPhoneSyncEngineTest --stacktrace"
           $TEST_CMD || (echo "First test run failed (possibly transient Maven/Robolectric download), retrying once..." && sleep 5 && $TEST_CMD)
 
       - name: Build APK (Release if keystore configured, else installable Debug APK)
@@ -150,15 +150,15 @@ jobs:
           mkdir -p dist
           if [ "$HAS_RELEASE_KEYSTORE" = "true" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             ./gradlew :app:assembleRelease --stacktrace
-            cp app/build/outputs/apk/release/app-release.apk "dist/LumaLedger-${TAG}.apk"
+            cp app/build/outputs/apk/release/app-release.apk "dist/ww.folio-${TAG}.apk"
             echo "BUILD_VARIANT=release" >> "$GITHUB_ENV"
           else
             ./gradlew :app:assembleDebug --stacktrace
-            cp app/build/outputs/apk/debug/app-debug.apk "dist/LumaLedger-${TAG}.apk"
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/ww.folio-${TAG}.apk"
             echo "BUILD_VARIANT=debug" >> "$GITHUB_ENV"
           fi
 
-          (cd dist && sha256sum "LumaLedger-${TAG}.apk" > SHA256SUMS.txt)
+          (cd dist && sha256sum "ww.folio-${TAG}.apk" > SHA256SUMS.txt)
           ls -lh dist
 
       - name: Publish GitHub Release
@@ -167,10 +167,10 @@ jobs:
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           target_commitish: ${{ github.sha }}
-          name: "光羽记账 LumaLedger ${{ env.RELEASE_TAG }}"
+          name: "文文拾光 ww.folio ${{ env.RELEASE_TAG }}"
           generate_release_notes: true
           draft: false
           prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           files: |
-            dist/LumaLedger-${{ env.RELEASE_TAG }}.apk
+            dist/ww.folio-${{ env.RELEASE_TAG }}.apk
             dist/SHA256SUMS.txt

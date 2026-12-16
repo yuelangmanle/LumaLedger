@@ -179,6 +179,9 @@ interface FinanceDao {
     @Update
     suspend fun updateSavingsChallenge(challenge: SavingsChallengeEntity)
 
+    @Delete
+    suspend fun deleteSavingsChallenge(challenge: SavingsChallengeEntity)
+
     // Pending Auto Records
     @Query("SELECT * FROM pending_auto_records ORDER BY createdAt DESC")
     fun observePendingAutoRecords(): Flow<List<PendingAutoRecordEntity>>

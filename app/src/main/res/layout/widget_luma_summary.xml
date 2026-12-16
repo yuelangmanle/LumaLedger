@@ -20,7 +20,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="光羽记账"
+            android:text="文文拾光"
             android:textColor="#FFD4B98C"
             android:textSize="12sp"
             android:textStyle="bold" />

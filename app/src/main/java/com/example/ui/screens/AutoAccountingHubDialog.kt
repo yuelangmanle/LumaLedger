@@ -143,7 +143,7 @@ fun AutoAccountingHubDialog(
                                 listenerEnabled -> "已授权"
                                 else -> "待开启"
                             },
-                            subtitle = "点击前往系统通知使用权开启「光羽记账」",
+                            subtitle = "点击前往系统通知使用权开启「文文拾光」",
                             isHealthy = listenerEnabled,
                             icon = LumaIcons.NotificationsActive,
                             modifier = Modifier
@@ -440,7 +440,7 @@ fun AutoAccountingHubDialog(
                         }
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "效率技巧：长按手机桌面可添加「光羽记账桌面小组件」，实时预览本周期收支并 1 键直达记账、AI 速记与全局手势画板。",
+                            text = "效率技巧：长按手机桌面可添加「文文拾光桌面小组件」，实时预览本周期收支并 1 键直达记账、AI 速记与全局手势画板。",
                             style = MaterialTheme.typography.labelSmall,
                             color = luma.textTertiary
                         )

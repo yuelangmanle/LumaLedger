@@ -702,7 +702,7 @@ object NotificationHelper {
             isPositive -> "#22C55E"
             else -> "#E5C898"
         }
-        val cleanTitle = title.trim().take(14).ifBlank { "光羽记账" }
+        val cleanTitle = title.trim().take(14).ifBlank { "文文拾光" }
         val cleanSub = subtitle.trim().take(22)
         val cleanAmt = amountText.trim().take(14)
         val cleanBadge = statusBadge.trim().take(8)

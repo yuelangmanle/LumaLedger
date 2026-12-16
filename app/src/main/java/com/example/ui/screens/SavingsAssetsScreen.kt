@@ -63,6 +63,10 @@ import com.example.data.FinanceCatalog
 import com.example.data.RecurringRuleEntity
 import com.example.data.SavingsChallengeEntity
 import com.example.data.SavingsGoalEntity
+import com.example.domain.ChallengePresetKind
+import com.example.domain.SavingsFundingConfig
+import com.example.domain.SavingsFundingMode
+import com.example.domain.SavingsFundingResolver
 import com.example.ui.components.LumaAnimatedProgressBar
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaCompactGlassActionPill
@@ -72,27 +76,47 @@ import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaGlassChip
 import com.example.ui.components.LumaGlassDialog
 import com.example.ui.components.LumaIcons
-import com.example.ui.components.LumaLiquidJarCanvas
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
 import com.example.ui.components.RollingMoneyText
+import com.example.ui.components.SavingsCelebrationEvent
+import com.example.ui.components.SavingsCelebrationOverlay
+import com.example.ui.components.SavingsVaultHeroCard
 import com.example.ui.components.formatMoney
+import com.example.ui.sheets.ChallengeStepConfirmDialog
+import com.example.ui.sheets.CreateChallengeDialog
+import com.example.ui.sheets.GoalEditorDialog
+import com.example.ui.sheets.GoalTransferDialog
+import com.example.ui.sheets.SavingsFundingRuleDialog
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
 import com.example.ui.theme.LumaMoneySmallStyle
 import com.example.viewmodel.FinanceDashboardState
 import java.util.Locale
 
+private data class PendingChallengeStepAction(
+    val challenge: SavingsChallengeEntity,
+    val stepIndex: Int,
+    val amount: Double,
+    val isCurrentlyCompleted: Boolean
+)
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SavingsAssetsScreen(
     state: FinanceDashboardState,
-    onAddGoal: (String, Double, Long, String) -> Unit,
-    onDepositGoal: (SavingsGoalEntity, Double) -> Unit,
+    onAddGoal: (String, Double, Long, String, Long, Long) -> Unit,
+    onUpdateGoal: (SavingsGoalEntity, Long, Long) -> Unit,
+    onTransferGoal: (SavingsGoalEntity, Double, Boolean, SavingsFundingMode, Long?, Long?, Boolean) -> Unit,
     onDeleteGoal: (SavingsGoalEntity) -> Unit,
-    onToggleChallengeStep: (SavingsChallengeEntity, Int) -> Unit,
+    onUpdateFundingConfig: (SavingsFundingConfig) -> Unit,
+    onCreateDedicatedSavingsAccount: () -> Unit,
+    onToggleChallengeStep: (SavingsChallengeEntity, Int, SavingsFundingMode?, Long?, Long?) -> Unit,
+    onAddCustomChallenge: (String, ChallengePresetKind, Int, Int) -> Unit,
+    onResetChallenge: (SavingsChallengeEntity) -> Unit,
+    onDeleteChallenge: (SavingsChallengeEntity) -> Unit,
     onSaveBudget: (String, Double, Boolean) -> Unit,
     onDeleteBudget: (BudgetEntity) -> Unit,
     onAddRecurring: (String, String, Double, String, Long, Int, Boolean) -> Unit,
@@ -106,14 +130,33 @@ fun SavingsAssetsScreen(
     val luma = LocalLumaColors.current
     var sectionIdx by remember { mutableIntStateOf(0) } // 0: 资产账户, 1: 预算与周期, 2: 心愿与挑战
 
-    // Dialog states
+    // Dialog & animation states
     var showAddGoalDialog by remember { mutableStateOf(false) }
-    var depositingGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var editingGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var transferringGoal by remember { mutableStateOf<Pair<SavingsGoalEntity, Boolean>?>(null) } // goal to initialWithdraw
+    var pendingDeleteGoal by remember { mutableStateOf<SavingsGoalEntity?>(null) }
+    var showFundingRuleDialog by remember { mutableStateOf(false) }
+    var showCreateChallengeDialog by remember { mutableStateOf(false) }
+    var pendingChallengeStep by remember { mutableStateOf<PendingChallengeStepAction?>(null) }
+    var pendingResetChallenge by remember { mutableStateOf<SavingsChallengeEntity?>(null) }
+    var pendingDeleteChallenge by remember { mutableStateOf<SavingsChallengeEntity?>(null) }
+    var celebrationEvent by remember { mutableStateOf<SavingsCelebrationEvent?>(null) }
+    var jarSplashMap by remember { mutableStateOf<Map<Long, Int>>(emptyMap()) }
+
     var showBudgetDialog by remember { mutableStateOf(false) }
     var showRecurringDialog by remember { mutableStateOf(false) }
     var showAddAccountDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
     var pendingDeleteAccount by remember { mutableStateOf<AccountEntity?>(null) }
+
+    val fundingConfig = state.prefs.savingsFundingConfig
+    val defaultSavingsRoute = remember(fundingConfig, state.accounts, state.prefs.lastUsedAccountId) {
+        SavingsFundingResolver.resolve(
+            config = fundingConfig,
+            accounts = state.accounts,
+            lastUsedAccountId = state.prefs.lastUsedAccountId
+        )
+    }
 
     val currentBudgets = remember(state.budgets, state.selectedLedgerId, state.monthKey) {
         val lId = state.selectedLedger?.id ?: 1L
@@ -121,6 +164,7 @@ fun SavingsAssetsScreen(
     }
 
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -145,7 +189,25 @@ fun SavingsAssetsScreen(
         when (sectionIdx) {
             // ============ 2. 心愿储蓄罐 + 趣味存钱挑战 ============
             2 -> {
-                item {
+                item(key = "vault_hero") {
+                    val totalGoalSaved = state.savingsGoals.sumOf { it.currentAmount }
+                    val totalGoalTarget = state.savingsGoals.sumOf { it.targetAmount }
+                    val totalChallengeSaved = state.savingsChallenges.sumOf { it.totalSaved }
+                    val achievedCount = state.savingsGoals.count { it.achieved }
+                    SavingsVaultHeroCard(
+                        totalGoalSaved = totalGoalSaved,
+                        totalGoalTarget = totalGoalTarget,
+                        totalChallengeSaved = totalChallengeSaved,
+                        achievedGoalsCount = achievedCount,
+                        totalGoalsCount = state.savingsGoals.size,
+                        resolvedRoute = defaultSavingsRoute,
+                        challengeAutoBook = fundingConfig.challengeAutoBook,
+                        privacyMask = state.prefs.privacyMask,
+                        onEditFundingRule = { showFundingRuleDialog = true }
+                    )
+                }
+
+                item(key = "goals_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -162,138 +224,103 @@ fun SavingsAssetsScreen(
                         LumaCompactGlassActionPill(
                             text = "新建心愿",
                             icon = Icons.Rounded.Add,
+                            filled = true,
                             onClick = { showAddGoalDialog = true }
                         )
                     }
                 }
 
-                items(state.savingsGoals, key = { "goal_${it.id}" }) { goal ->
-                    val ratio = if (goal.targetAmount > 0) (goal.currentAmount / goal.targetAmount).toFloat() else 0f
-                    val jarColor = Color(goal.accentHex)
-                    LumaGlassCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            LumaLiquidJarCanvas(
-                                progress = ratio,
-                                liquidColor = jarColor,
-                                modifier = Modifier.size(width = 76.dp, height = 96.dp)
+                if (state.savingsGoals.isEmpty()) {
+                    item(key = "goals_empty") {
+                        LumaGlassCard {
+                            Text("还没有心愿储蓄罐", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                text = "为旅行、数码装备或应急备用金创建一个琉璃储蓄罐，存入时自动从指定账户划转并联动余额。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = luma.textSecondary
                             )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(goal.title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                                    IconButton(
-                                        onClick = { onDeleteGoal(goal) },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(LumaIcons.DeleteOutline, contentDescription = "删除", tint = luma.textTertiary, modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                                if (goal.note.isNotBlank()) {
-                                    Text(goal.note, style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = "${formatMoney(goal.currentAmount, state.prefs.privacyMask)} / ${formatMoney(goal.targetAmount, state.prefs.privacyMask)}",
-                                    style = LumaMoneySmallStyle,
-                                    color = jarColor
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    LumaCompactGlassActionPill(
-                                        text = "存入一笔",
-                                        icon = Icons.Rounded.Add,
-                                        filled = true,
-                                        onClick = { depositingGoal = goal }
-                                    )
-                                    if (goal.achieved) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(luma.incomeGreen.copy(alpha = 0.16f))
-                                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                        ) {
-                                            Text("已达成", style = MaterialTheme.typography.labelSmall, color = luma.incomeGreen, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                }
-                            }
                         }
+                    }
+                } else {
+                    items(state.savingsGoals, key = { "goal_${it.id}" }) { goal ->
+                        val goalRoute = remember(fundingConfig, state.accounts, state.prefs.lastUsedAccountId, goal.id) {
+                            SavingsFundingResolver.resolve(
+                                config = fundingConfig,
+                                accounts = state.accounts,
+                                lastUsedAccountId = state.prefs.lastUsedAccountId,
+                                goalId = goal.id
+                            )
+                        }
+                        WishJarCard(
+                            goal = goal,
+                            resolvedRoute = goalRoute,
+                            splashNonce = jarSplashMap[goal.id] ?: 0,
+                            privacyMask = state.prefs.privacyMask,
+                            onDepositClick = { transferringGoal = goal to false },
+                            onWithdrawClick = { transferringGoal = goal to true },
+                            onEditClick = { editingGoal = goal },
+                            onDeleteClick = { pendingDeleteGoal = goal }
+                        )
                     }
                 }
 
-                item {
+                item(key = "challenges_header") {
                     Spacer(Modifier.height(4.dp))
-                    Text("趣味存钱挑战", style = MaterialTheme.typography.titleLarge, color = luma.textPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "趣味存钱挑战",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = luma.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        LumaCompactGlassActionPill(
+                            text = "新建挑战",
+                            icon = Icons.Rounded.Add,
+                            onClick = { showCreateChallengeDialog = true }
+                        )
+                    }
                 }
 
                 items(state.savingsChallenges, key = { "chal_${it.id}" }) { challenge ->
-                    val amounts = remember(challenge.stepAmountsCsv) {
-                        challenge.stepAmountsCsv.split(",").mapNotNull { it.toDoubleOrNull() }
-                    }
-                    val completed = remember(challenge.completedStepsCsv) {
-                        challenge.completedStepsCsv.split(",").mapNotNull { it.toIntOrNull() }.toSet()
-                    }
-                    LumaGlassCard {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(challenge.title, style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                                Text(challenge.subtitle, style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                Text(
-                                    text = formatMoney(challenge.totalSaved, state.prefs.privacyMask),
-                                    style = LumaMoneySmallStyle,
-                                    color = luma.incomeGreen
+                    SavingsChallengeCard(
+                        challenge = challenge,
+                        resolvedRoute = defaultSavingsRoute,
+                        privacyMask = state.prefs.privacyMask,
+                        onStepTap = { idx, amt, isCurrentlyCompleted ->
+                            if (!isCurrentlyCompleted && fundingConfig.challengeAutoBook) {
+                                onToggleChallengeStep(
+                                    challenge,
+                                    idx,
+                                    defaultSavingsRoute.effectiveMode,
+                                    defaultSavingsRoute.sourceAccount?.id,
+                                    defaultSavingsRoute.targetAccount?.id
                                 )
-                                Text(
-                                    text = "${completed.size}/${challenge.totalSteps} 格",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = luma.textTertiary
+                                celebrationEvent = SavingsCelebrationEvent(
+                                    nonce = System.currentTimeMillis(),
+                                    amount = amt,
+                                    label = "${challenge.title} · 第${idx + 1}格 (${defaultSavingsRoute.flowBadgeText})",
+                                    isMilestone = false,
+                                    accentHex = 0xFF287050L
+                                )
+                            } else {
+                                pendingChallengeStep = PendingChallengeStepAction(
+                                    challenge = challenge,
+                                    stepIndex = idx,
+                                    amount = amt,
+                                    isCurrentlyCompleted = isCurrentlyCompleted
                                 )
                             }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            amounts.take(24).forEachIndexed { idx, amt ->
-                                val done = idx in completed
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 48.dp, height = 34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (done) luma.incomeGreen else luma.subtleFill)
-                                        .clickable { onToggleChallengeStep(challenge, idx) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (done) {
-                                        Icon(Icons.Rounded.Check, contentDescription = "已完成", tint = Color.White, modifier = Modifier.size(16.dp))
-                                    } else {
-                                        Text(
-                                            text = "¥${amt.toInt()}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = luma.textSecondary
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                        },
+                        onResetClick = { pendingResetChallenge = challenge },
+                        onDeleteClick = { pendingDeleteChallenge = challenge }
+                    )
                 }
             }
 
@@ -654,107 +681,164 @@ fun SavingsAssetsScreen(
         }
     }
 
-    // --- Unified Apple Liquid Glass Level-2 Dialogs ---
-    if (showAddGoalDialog) {
-        var title by remember { mutableStateOf("") }
-        var target by remember { mutableStateOf("") }
-        var note by remember { mutableStateOf("") }
-        LumaGlassDialog(
-            title = "新建心愿储蓄罐",
-            eyebrow = "SAVINGS GOAL",
-            subtitle = "设定专属攒钱目标，支持分次注入并追踪进度",
-            icon = LumaIcons.Savings,
-            onDismiss = { showAddGoalDialog = false },
-            actions = {
-                LumaFrostedButton(
-                    text = "取消",
-                    onClick = { showAddGoalDialog = false },
-                    modifier = Modifier.weight(1f)
-                )
-                LumaPrimaryButton(
-                    text = "创建心愿",
-                    enabled = title.isNotBlank() && (target.toDoubleOrNull() ?: 0.0) > 0,
-                    onClick = {
-                        val amt = target.toDoubleOrNull() ?: 0.0
-                        if (title.isNotBlank() && amt > 0) {
-                            onAddGoal(title, amt, listOf(0xFF3A6B6E, 0xFF9A7B4F, 0xFF4A6580, 0xFF287050).random(), note)
-                            showAddGoalDialog = false
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        ) {
-            LumaTextField(
-                value = title,
-                onValueChange = { title = it },
-                label = "心愿名称",
-                placeholder = "例如：换新笔记本 / 京都旅行"
-            )
-            LumaTextField(
-                value = target,
-                onValueChange = { target = it },
-                label = "目标金额 (¥)",
-                placeholder = "例如：8000",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-            )
-            LumaTextField(
-                value = note,
-                onValueChange = { note = it },
-                label = "备注（可选）",
-                placeholder = "给自己写一句激励的话"
-            )
-        }
+    SavingsCelebrationOverlay(event = celebrationEvent)
     }
 
-    depositingGoal?.let { goal ->
-        var amountStr by remember { mutableStateOf("200") }
-        LumaGlassDialog(
-            title = "向「${goal.title}」存入资金",
-            eyebrow = "DEPOSIT",
-            subtitle = "当前已攒 ${formatMoney(goal.currentAmount, state.prefs.privacyMask)} / 目标 ${formatMoney(goal.targetAmount, state.prefs.privacyMask)}",
-            icon = LumaIcons.Savings,
-            iconTint = Color(goal.accentHex),
-            onDismiss = { depositingGoal = null },
-            actions = {
-                LumaFrostedButton(
-                    text = "取消",
-                    onClick = { depositingGoal = null },
-                    modifier = Modifier.weight(1f)
-                )
-                LumaPrimaryButton(
-                    text = "确认存入",
-                    enabled = (amountStr.toDoubleOrNull() ?: 0.0) > 0,
-                    onClick = {
-                        val amt = amountStr.toDoubleOrNull() ?: 0.0
-                        if (amt > 0) {
-                            onDepositGoal(goal, amt)
-                            depositingGoal = null
-                        }
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        ) {
-            LumaTextField(
-                value = amountStr,
-                onValueChange = { amountStr = it },
-                label = "存入金额 (¥)",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf("100", "200", "500", "1000").forEach { preset ->
-                    LumaGlassChip(
-                        text = "+¥$preset",
-                        selected = amountStr == preset,
-                        onClick = { amountStr = preset }
+    // --- Unified Apple Liquid Glass Level-2 Dialogs ---
+    if (showAddGoalDialog || editingGoal != null) {
+        val currentEdit = editingGoal
+        GoalEditorDialog(
+            existingGoal = currentEdit,
+            accounts = state.accounts,
+            fundingConfig = fundingConfig,
+            lastUsedAccountId = state.prefs.lastUsedAccountId,
+            onCreateDedicatedAccount = onCreateDedicatedSavingsAccount,
+            onSave = { title, target, hex, note, srcId, dstId ->
+                if (currentEdit == null) {
+                    onAddGoal(title, target, hex, note, srcId, dstId)
+                } else {
+                    onUpdateGoal(
+                        currentEdit.copy(
+                            title = title,
+                            targetAmount = target,
+                            accentHex = hex,
+                            note = note
+                        ),
+                        srcId,
+                        dstId
                     )
                 }
+                showAddGoalDialog = false
+                editingGoal = null
+            },
+            onDismiss = {
+                showAddGoalDialog = false
+                editingGoal = null
             }
-        }
+        )
+    }
+
+    transferringGoal?.let { (goal, initialWithdraw) ->
+        GoalTransferDialog(
+            goal = goal,
+            initialWithdraw = initialWithdraw,
+            accounts = state.accounts,
+            fundingConfig = fundingConfig,
+            lastUsedAccountId = state.prefs.lastUsedAccountId,
+            privacyMask = state.prefs.privacyMask,
+            onCreateDedicatedAccount = onCreateDedicatedSavingsAccount,
+            onConfirm = { amt, isWithdraw, mode, srcId, dstId, rememberDefault ->
+                onTransferGoal(goal, amt, isWithdraw, mode, srcId, dstId, rememberDefault)
+                if (!isWithdraw) {
+                    jarSplashMap = jarSplashMap + (goal.id to ((jarSplashMap[goal.id] ?: 0) + 1))
+                    val willAchieve = !goal.achieved && (goal.currentAmount + amt) >= goal.targetAmount && goal.targetAmount > 0.0
+                    val srcName = state.accounts.firstOrNull { it.id == srcId }?.name
+                    val dstName = state.accounts.firstOrNull { it.id == dstId }?.name
+                    val routeLabel = when (mode) {
+                        SavingsFundingMode.TRANSFER -> if (srcName != null && dstName != null) "$srcName → $dstName" else goal.title
+                        SavingsFundingMode.EXPENSE -> if (srcName != null) "从 $srcName 扣款" else goal.title
+                        SavingsFundingMode.BOOKKEEPING_ONLY -> "已注入「${goal.title}」"
+                    }
+                    celebrationEvent = SavingsCelebrationEvent(
+                        nonce = System.currentTimeMillis(),
+                        amount = amt,
+                        label = routeLabel,
+                        isMilestone = willAchieve,
+                        accentHex = goal.accentHex
+                    )
+                }
+                transferringGoal = null
+            },
+            onDismiss = { transferringGoal = null }
+        )
+    }
+
+    if (showFundingRuleDialog) {
+        SavingsFundingRuleDialog(
+            accounts = state.accounts,
+            fundingConfig = fundingConfig,
+            lastUsedAccountId = state.prefs.lastUsedAccountId,
+            onCreateDedicatedAccount = onCreateDedicatedSavingsAccount,
+            onSave = onUpdateFundingConfig,
+            onDismiss = { showFundingRuleDialog = false }
+        )
+    }
+
+    if (showCreateChallengeDialog) {
+        CreateChallengeDialog(
+            onCreate = onAddCustomChallenge,
+            onDismiss = { showCreateChallengeDialog = false }
+        )
+    }
+
+    pendingChallengeStep?.let { action ->
+        ChallengeStepConfirmDialog(
+            challenge = action.challenge,
+            stepIndex = action.stepIndex,
+            stepAmount = action.amount,
+            isCurrentlyCompleted = action.isCurrentlyCompleted,
+            accounts = state.accounts,
+            fundingConfig = fundingConfig,
+            lastUsedAccountId = state.prefs.lastUsedAccountId,
+            privacyMask = state.prefs.privacyMask,
+            onCreateDedicatedAccount = onCreateDedicatedSavingsAccount,
+            onConfirm = { mode, srcId, dstId ->
+                onToggleChallengeStep(action.challenge, action.stepIndex, mode, srcId, dstId)
+                if (!action.isCurrentlyCompleted) {
+                    celebrationEvent = SavingsCelebrationEvent(
+                        nonce = System.currentTimeMillis(),
+                        amount = action.amount,
+                        label = "${action.challenge.title} · 第${action.stepIndex + 1}格",
+                        isMilestone = false,
+                        accentHex = 0xFF287050L
+                    )
+                }
+                pendingChallengeStep = null
+            },
+            onDismiss = { pendingChallengeStep = null }
+        )
+    }
+
+    pendingDeleteGoal?.let { goal ->
+        LumaConfirmDialog(
+            title = "删除心愿「${goal.title}」？",
+            message = "仅删除该心愿储蓄罐卡片，已记入账本的真实账户互转与余额变动不会丢失。",
+            confirmText = "确认删除",
+            isDestructive = true,
+            onConfirm = {
+                onDeleteGoal(goal)
+                pendingDeleteGoal = null
+            },
+            onDismiss = { pendingDeleteGoal = null }
+        )
+    }
+
+    pendingResetChallenge?.let { ch ->
+        LumaConfirmDialog(
+            title = "重置挑战「${ch.title}」进度？",
+            message = "将清空所有已勾选的格子以便开启新一轮挑战（历史已产生的账单记录将保留，不会删除）。",
+            confirmText = "确认重置",
+            isDestructive = true,
+            onConfirm = {
+                onResetChallenge(ch)
+                pendingResetChallenge = null
+            },
+            onDismiss = { pendingResetChallenge = null }
+        )
+    }
+
+    pendingDeleteChallenge?.let { ch ->
+        LumaConfirmDialog(
+            title = "删除挑战「${ch.title}」？",
+            message = "删除后挑战卡片将被移除，历史已记入账户的转账流水不受影响。",
+            confirmText = "确认删除",
+            isDestructive = true,
+            onConfirm = {
+                onDeleteChallenge(ch)
+                pendingDeleteChallenge = null
+            },
+            onDismiss = { pendingDeleteChallenge = null }
+        )
     }
 
     if (showBudgetDialog) {
