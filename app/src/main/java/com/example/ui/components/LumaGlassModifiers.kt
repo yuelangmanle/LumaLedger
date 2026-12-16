@@ -230,13 +230,21 @@ fun Modifier.lumaLiquidGlass(
             val meniscusStart = Offset(w * 0.14f, h - strokePx * 1.05f)
             val meniscusEnd = Offset(w * 0.86f, h - strokePx * 1.05f)
 
+            val isCircularShape = shape == androidx.compose.foundation.shape.CircleShape || (
+                outline is androidx.compose.ui.graphics.Outline.Rounded &&
+                    kotlin.math.abs(w - h) <= 4f &&
+                    outline.roundRect.topLeftCornerRadius.x >= minOf(w, h) * 0.45f
+                )
+
             onDrawWithContent {
                 drawRect(brush = crystalBandBrush)
                 drawCircle(brush = domeBrush, center = sheenCenter, radius = sheenRadius)
                 drawContent()
                 drawOutline(outline = outline, brush = innerBevelBrush, style = Stroke(width = innerStrokePx))
-                drawLine(brush = topRidgeBrush, start = topRidgeStart, end = topRidgeEnd, strokeWidth = ridgeStrokePx)
-                drawLine(brush = meniscusBrush, start = meniscusStart, end = meniscusEnd, strokeWidth = meniscusStrokePx)
+                if (!isCircularShape) {
+                    drawLine(brush = topRidgeBrush, start = topRidgeStart, end = topRidgeEnd, strokeWidth = ridgeStrokePx)
+                    drawLine(brush = meniscusBrush, start = meniscusStart, end = meniscusEnd, strokeWidth = meniscusStrokePx)
+                }
                 drawOutline(outline = outline, brush = rimBrush, style = Stroke(width = strokePx))
             }
         }

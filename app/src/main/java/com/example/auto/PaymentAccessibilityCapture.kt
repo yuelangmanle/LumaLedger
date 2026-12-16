@@ -1225,6 +1225,26 @@ class PaymentAccessibilityService : AccessibilityService() {
 
                 // Stage 1: Spatial accessibility node tree (5ms, zero screenshot!)
                 val spatialNodes = collectSpatialNodesSafely()
+                val existingAccounts = runCatching {
+                    AppDatabase.getInstance(applicationContext).financeDao().getAccountsOnce()
+                }.getOrDefault(emptyList())
+
+                // Fast check: Is the user actively capturing an Account / Wallet / Bank Balance overview screen?
+                val stage1Balances = com.example.ai.AccountBalanceScreenParser.parseAccountBalanceScreen(
+                    lines = spatialNodes.map { it.text },
+                    packageName = fgPkg,
+                    existingAccounts = existingAccounts
+                )
+                if (stage1Balances.isNotEmpty() && stage1Balances.first().confidence >= 0.80f) {
+                    NotificationHelper.dismissParsingProgressIsland(applicationContext)
+                    presentAccountBalanceSyncIsland(
+                        detectedList = stage1Balances,
+                        accounts = existingAccounts,
+                        stageLabel = "控件树余额直读"
+                    )
+                    return@launch
+                }
+
                 val stage1 = PaymentScreenNodeParser.parseUserTriggeredScreen(
                     packageName = fgPkg,
                     spatialLines = spatialNodes,
@@ -1264,6 +1284,27 @@ class PaymentAccessibilityService : AccessibilityService() {
                             customRules = prefs.customRules
                         )
                         capturedOcrText = ocr.rawOcrText
+
+                        // Stage 2 Balance Check: detect account balance pages rendered as custom Canvas/WebView/Flutter
+                        val ocrBalanceLines = (ocr.rawOcrText.lines() + spatialNodes.map { it.text })
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                        val ocrBalances = com.example.ai.AccountBalanceScreenParser.parseAccountBalanceScreen(
+                            lines = ocrBalanceLines,
+                            packageName = fgPkg,
+                            existingAccounts = existingAccounts
+                        )
+                        if (ocrBalances.isNotEmpty() && ocrBalances.first().confidence >= 0.80f) {
+                            retainedBitmap?.let { runCatching { if (!it.isRecycled) it.recycle() } }
+                            NotificationHelper.dismissParsingProgressIsland(applicationContext)
+                            presentAccountBalanceSyncIsland(
+                                detectedList = ocrBalances,
+                                accounts = existingAccounts,
+                                stageLabel = "截屏余额 OCR"
+                            )
+                            return@launch
+                        }
+
                         val topDraft = ocr.drafts.firstOrNull { !it.isRefundedOrder } ?: ocr.drafts.firstOrNull()
                         if (topDraft != null && topDraft.amount > 0.0) {
                             val ocrMerchant = PaymentScreenNodeParser.sanitizeMerchantName(topDraft.note)
@@ -1336,7 +1377,7 @@ class PaymentAccessibilityService : AccessibilityService() {
                 if (matchedRaw == null) {
                     retainedBitmap?.let { runCatching { if (!it.isRecycled) it.recycle() } }
                     edgeOverlayManager?.dismissIsland()
-                    showBriefToast("当前页面未检测到明确实付金额，可手动打开光羽记一笔")
+                    showBriefToast("当前页面未检测到明确金额或账户余额，可手动打开文文拾光记一笔")
                     NotificationCaptureDiagnostics.record(
                         pkg = "$fgPkg(手势补记)",
                         snippet = "未识别到实付金额",
@@ -1641,6 +1682,58 @@ class PaymentAccessibilityService : AccessibilityService() {
                 }
             )
         }
+    }
+
+    private fun presentAccountBalanceSyncIsland(
+        detectedList: List<com.example.ai.DetectedAccountBalance>,
+        accounts: List<com.example.data.AccountEntity>,
+        stageLabel: String
+    ) {
+        val overlay = edgeOverlayManager
+        if (overlay == null) {
+            showBriefToast("已识别到 ${detectedList.first().detectedName} 余额 ¥${String.format(Locale.US, "%.2f", detectedList.first().balance)}")
+            return
+        }
+        overlay.showAccountBalanceSyncIsland(
+            detectedList = detectedList,
+            accounts = accounts,
+            stageLabel = stageLabel,
+            onReconcile = { targetAccountId, fallbackName, isLiability, newBalance, recordDiffAsOtherTx ->
+                serviceScope.launch {
+                    runCatching {
+                        val store = LocalSecureStore(applicationContext)
+                        val db = AppDatabase.getInstance(applicationContext)
+                        val repo = FinanceRepository(db, store)
+                        val (updatedAcc, adjTx) = repo.reconcileAccountBalance(
+                            accountId = targetAccountId,
+                            fallbackAccountName = fallbackName,
+                            isLiability = isLiability,
+                            newBalance = newBalance,
+                            recordDifferenceAsOtherTx = recordDiffAsOtherTx,
+                            sourceLabel = "灵动岛校准"
+                        )
+                        val balStr = String.format(Locale.US, "¥%.2f", updatedAcc.balance)
+                        val summary = if (adjTx != null) {
+                            val kind = if (adjTx.type == "EXPENSE") "其他支出" else "其他收入"
+                            "已同步「${updatedAcc.name}」为 $balStr，并补记$kind ¥${String.format(Locale.US, "%.2f", adjTx.amountCny)}"
+                        } else {
+                            "已直接校准「${updatedAcc.name}」余额为 $balStr（不计入本月收支）"
+                        }
+                        showBriefToast(summary)
+                        NotificationCaptureDiagnostics.record(
+                            pkg = "余额校准($stageLabel)",
+                            snippet = "${updatedAcc.name} → $balStr",
+                            outcome = if (adjTx != null) "差额记其他并同步" else "仅校准余额",
+                            matched = true
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Account balance reconciliation failed: ${err.message}")
+                        showBriefToast("账户余额同步失败，请稍后重试")
+                    }
+                }
+            },
+            onDismiss = { }
+        )
     }
 
     private suspend fun enqueueAndNotifyFallback(record: ParsedNotificationRecord) {

@@ -664,6 +664,82 @@ class FinanceRepository(
         dao.updateAccount(account.copy(balance = MoneyMath.roundCents(newBalance)))
     }
 
+    /**
+     * Reconciles a detected real-world account balance into [accountId] (or creates a new account if
+     * [accountId] == null) using one of two explicit accounting modes:
+     * - [recordDifferenceAsOtherTx] == false: directly updates `AccountEntity.balance` with zero
+     *   synthetic transaction (monthly expense/income stats remain unchanged).
+     * - [recordDifferenceAsOtherTx] == true: computes exact delta (handling asset vs liability signs)
+     *   and atomically creates a real `EXPENSE` (`other_exp`) or `INCOME` (`other_inc`) transaction
+     *   that moves the account balance cleanly to [newBalance] so cashflow & balance stay 100% aligned.
+     */
+    suspend fun reconcileAccountBalance(
+        accountId: Long?,
+        fallbackAccountName: String,
+        isLiability: Boolean,
+        newBalance: Double,
+        recordDifferenceAsOtherTx: Boolean,
+        sourceLabel: String = "主动识别校准"
+    ): Pair<AccountEntity, TransactionEntity?> {
+        ensureSeedData()
+        val roundedTarget = MoneyMath.roundCents(newBalance)
+        val existing = accountId?.let { dao.getAccountById(it) }
+        if (existing == null) {
+            val createdId = createAccount(
+                name = fallbackAccountName.trim().ifBlank { "识别账户" },
+                type = if (isLiability) "CREDIT" else "BANK",
+                balance = roundedTarget,
+                accentHex = if (isLiability) 0xFFB84437 else 0xFF3C5F80,
+                iconKey = if (isLiability) "credit" else "bank",
+                isLiability = isLiability
+            )
+            val created = dao.getAccountById(createdId) ?: AccountEntity(
+                id = createdId,
+                name = fallbackAccountName.trim().ifBlank { "识别账户" },
+                type = if (isLiability) "CREDIT" else "BANK",
+                balance = roundedTarget,
+                accentHex = if (isLiability) 0xFFB84437 else 0xFF3C5F80,
+                iconKey = if (isLiability) "credit" else "bank",
+                isLiability = isLiability
+            )
+            return created to null
+        }
+
+        val plan = com.example.ai.AccountBalanceScreenParser.buildReconciliationPlan(
+            oldBalance = existing.balance,
+            newBalance = roundedTarget,
+            isLiability = existing.isLiability,
+            accountName = existing.name
+        )
+
+        if (!recordDifferenceAsOtherTx || plan.adjustmentTxType == null || plan.adjustmentAmount < 0.01) {
+            val updated = existing.copy(balance = roundedTarget)
+            dao.updateAccount(updated)
+            return updated to null
+        }
+
+        val defaultLedger = dao.getLedgersOnce().firstOrNull { it.isDefault }
+            ?: dao.getLedgersOnce().firstOrNull()
+        val ledgerId = defaultLedger?.id ?: 1L
+        val tx = TransactionEntity(
+            ledgerId = ledgerId,
+            accountId = existing.id,
+            type = plan.adjustmentTxType,
+            amountCny = plan.adjustmentAmount,
+            originalAmount = plan.adjustmentAmount,
+            currencyCode = "CNY",
+            exchangeRate = 1.0,
+            categoryId = plan.adjustmentCategoryId ?: if (plan.adjustmentTxType == "INCOME") "other_inc" else "other_exp",
+            note = "余额校准差额 · ${existing.name}",
+            timestamp = System.currentTimeMillis(),
+            entrySource = "BALANCE_SYNC",
+            tagsCsv = "余额校准,$sourceLabel"
+        )
+        val (savedTx, _) = addTransaction(tx)
+        val refreshed = dao.getAccountById(existing.id) ?: existing.copy(balance = roundedTarget)
+        return refreshed to savedTx
+    }
+
     suspend fun deleteAccount(account: AccountEntity): Boolean {
         return db.withTransaction {
             val all = dao.getAccountsOnce()

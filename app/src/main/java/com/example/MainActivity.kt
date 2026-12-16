@@ -149,6 +149,8 @@ class MainActivity : FragmentActivity() {
             val dualPhoneSyncOpen by viewModel.dualPhoneSyncOpen.collectAsStateWithLifecycle()
             val apiSyncState by viewModel.apiSyncState.collectAsStateWithLifecycle()
             val apiSyncOpen by viewModel.apiSyncOpen.collectAsStateWithLifecycle()
+            val pendingSharedImages by viewModel.pendingSharedImages.collectAsStateWithLifecycle()
+            val pendingSharedBalances by viewModel.pendingSharedBalances.collectAsStateWithLifecycle()
 
             val scope = rememberCoroutineScope()
             var apiHubOpen by remember { mutableStateOf(false) }
@@ -245,7 +247,8 @@ class MainActivity : FragmentActivity() {
                         ledgerPreferencesOpen || gestureStudioOpen || changelogOpen ||
                         dualPhoneSyncOpen || apiSyncOpen
                     val anyModalOpen = quickEntryVisible || updateDialogOpen ||
-                        pendingApilotImport != null || anyFullScreenOpen
+                        pendingApilotImport != null || pendingSharedImages.isNotEmpty() ||
+                        pendingSharedBalances.isNotEmpty() || anyFullScreenOpen
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -354,6 +357,7 @@ class MainActivity : FragmentActivity() {
                                                 onTogglePinSession = viewModel::togglePinAdvisorSession,
                                                 onDeleteSession = viewModel::deleteAdvisorSession,
                                                 onChangeContextScope = viewModel::setAdvisorContextScope,
+                                                onToggleLocalRuleMode = { enabled -> viewModel.toggleAdvisorLocalRuleMode(enabled) },
                                                 onCopyMessageToast = { msg -> viewModel.showToast(msg) },
                                                 onOpenApiHub = { apiHubOpen = true },
                                                 onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) },
@@ -635,7 +639,9 @@ class MainActivity : FragmentActivity() {
                                 onAddCustomTags = viewModel::addCustomTags,
                                 onParseNaturalText = viewModel::parseNaturalLanguage,
                                 onParseLocalTextOnly = viewModel::parseNaturalLanguageLocalOnly,
-                                onParseReceiptUris = viewModel::parseReceiptUris,
+                                onParseReceiptUris = { uris, caption, forceAi ->
+                                    viewModel.parseReceiptUris(uris, caption, forceAi)
+                                },
                                 onCancelActiveParse = viewModel::cancelActiveParse,
                                 onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
                                 onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
@@ -649,6 +655,33 @@ class MainActivity : FragmentActivity() {
                                 onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
                                 onSetScenarioRoute = viewModel::setScenarioRouting,
                                 wrapInDialogSheet = false
+                            )
+                        }
+
+                        // System Screenshot Share Fast Engine Picker Sheet
+                        LumaBottomSheetOverlay(
+                            visible = pendingSharedImages.isNotEmpty(),
+                            onDismiss = viewModel::dismissPendingSharedImages
+                        ) {
+                            com.example.ui.sheets.ShareImageDispatchSheet(
+                                uris = pendingSharedImages,
+                                configuredRouteLabel = dashboard.activeRouteLabel(com.example.ai.AiScenario.RECEIPT_OCR),
+                                onSelectMode = viewModel::dispatchSharedImagesWithMode,
+                                onDetectAccountBalance = viewModel::scanSharedImagesForAccountBalances,
+                                onDismiss = viewModel::dismissPendingSharedImages
+                            )
+                        }
+
+                        // Shared Screenshot Account Balance Reconciliation Sheet
+                        LumaBottomSheetOverlay(
+                            visible = pendingSharedBalances.isNotEmpty(),
+                            onDismiss = viewModel::dismissPendingSharedBalances
+                        ) {
+                            com.example.ui.sheets.AccountBalanceReconcileSheet(
+                                detectedList = pendingSharedBalances,
+                                accounts = dashboard.accounts,
+                                onReconcile = viewModel::reconcileSharedAccountBalance,
+                                onDismiss = viewModel::dismissPendingSharedBalances
                             )
                         }
                     }
@@ -741,6 +774,20 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        if (action == Intent.ACTION_SEND_MULTIPLE && mime.startsWith("image/")) {
+            val uris: List<Uri> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            }
+            val resolved = uris.ifEmpty { extractUrisFromClipData(intent) }
+            if (resolved.isNotEmpty()) {
+                viewModel.stageIncomingShareImages(resolved)
+            }
+            return
+        }
+
         if (action != Intent.ACTION_SEND) return
         when {
             mime.startsWith("text/") -> {
@@ -762,10 +809,19 @@ class MainActivity : FragmentActivity() {
                 } else {
                     @Suppress("DEPRECATION")
                     intent.getParcelableExtra(Intent.EXTRA_STREAM)
-                }
+                } ?: extractUrisFromClipData(intent).firstOrNull()
                 if (uri != null) {
-                    viewModel.handleIncomingShareImage(uri)
+                    viewModel.stageIncomingShareImages(listOf(uri))
                 }
+            }
+        }
+    }
+
+    private fun extractUrisFromClipData(intent: Intent): List<Uri> {
+        val clip = intent.clipData ?: return emptyList()
+        return buildList {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { add(it) }
             }
         }
     }

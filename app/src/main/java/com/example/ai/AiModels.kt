@@ -358,10 +358,26 @@ data class AiChatMessage(
     val timestamp: Long = System.currentTimeMillis()
 )
 
-enum class AdvisorContextScope(val label: String, val shortHint: String) {
-    CURRENT_CYCLE("本周期", "注入当前周期明细摘要与预算"),
-    FULL_YEAR("全年总览", "注入本年度收支趋势与分类结构"),
-    MINIMAL("轻量隐私", "仅注入收支汇总与储蓄率");
+enum class AdvisorContextScope(
+    val label: String,
+    val shortHint: String,
+    val detailDescription: String
+) {
+    CURRENT_CYCLE(
+        label = "本周期",
+        shortHint = "注入当前周期明细摘要与预算",
+        detailDescription = "同步当前账单周期收支摘要、分类预算与主要支出明细，适合精准复盘本月。"
+    ),
+    FULL_YEAR(
+        label = "全年总览",
+        shortHint = "注入本年度收支趋势与分类结构",
+        detailDescription = "同步本年度各月趋势、全年分类结构与心愿储蓄进度，适合中长期财务规划。"
+    ),
+    MINIMAL(
+        label = "轻量隐私",
+        shortHint = "仅注入收支汇总与储蓄率",
+        detailDescription = "隐私脱敏模式：仅发送收支总额、储蓄率与分类占比，自动隐去所有商户名、备注及单笔流水。"
+    );
 
     companion object {
         fun fromName(raw: String?): AdvisorContextScope =

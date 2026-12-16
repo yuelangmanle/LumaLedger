@@ -1786,6 +1786,340 @@ class CrossAppEdgeOverlayManager(
         }
     }
 
+    /**
+     * Dedicated Account Balance Reconciliation Super Island.
+     * Triggered when active capture (volume keys / edge strip / QS tile) recognizes an account & balance
+     * screen (WeChat Wallet, Alipay, 余额宝, 花呗, or Bank app).
+     * Offers two crystal-clear choices:
+     * 1. 「仅改余额」: directly updates AccountEntity.balance with zero synthetic expense/income.
+     * 2. 「差额记其他」: computes exact delta and books an `other_exp` or `other_inc` transaction while
+     *    atomically syncing the account balance so cashflow statistics & account totals stay 100% aligned.
+     */
+    fun showAccountBalanceSyncIsland(
+        detectedList: List<com.example.ai.DetectedAccountBalance>,
+        accounts: List<com.example.data.AccountEntity>,
+        stageLabel: String,
+        onReconcile: (
+            targetAccountId: Long?,
+            fallbackAccountName: String,
+            isLiability: Boolean,
+            newBalance: Double,
+            recordDiffAsOtherTx: Boolean
+        ) -> Unit,
+        onDismiss: () -> Unit
+    ) {
+        if (detectedList.isEmpty()) return
+        mainHandler.post {
+            dismissIslandInternal()
+            val dm = context.resources.displayMetrics
+            var detectedIndex = 0
+            var activeDetected = detectedList[0]
+
+            // Target account index: 0..accounts.lastIndex = existing account; accounts.size = create new account
+            var selectedAccountIdx = accounts.indexOfFirst { it.id == activeDetected.matchedAccountId }
+                .takeIf { it >= 0 } ?: if (accounts.isNotEmpty()) 0 else 0
+
+            val islandBg = Color.parseColor("#FA08090C")
+            val islandBorder = Color.parseColor("#4A60A5FA")
+            val textPrimary = Color.parseColor("#F8F6F2")
+            val textSecondary = Color.parseColor("#9BA2B0")
+
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(28).toFloat()
+                    setColor(islandBg)
+                    setStroke(dp(1), islandBorder)
+                }
+                elevation = dp(22).toFloat()
+            }
+
+            val cardWidth = (dm.widthPixels - dp(20)).coerceAtMost(dp(406))
+            val windowParams = buildIslandWindowParams(cardWidth, resolveExpandedIslandTopY())
+
+            // Header row: Badge + Title + Detected Amount
+            val topRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val iconBadge = ImageView(context).apply {
+                setImageResource(R.mipmap.ic_launcher)
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#2460A5FA"))
+                }
+                clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(10) }
+            }
+            val metaCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val titleView = TextView(context).apply {
+                setTextColor(textPrimary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val subView = TextView(context).apply {
+                setTextColor(textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setPadding(0, dp(2), 0, 0)
+            }
+            metaCol.addView(titleView)
+            metaCol.addView(subView)
+
+            val balanceView = TextView(context).apply {
+                setTextColor(Color.parseColor("#93C5FD"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 19.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                fontFeatureSettings = "tnum"
+                setPadding(dp(8), 0, 0, 0)
+            }
+            topRow.addView(iconBadge)
+            topRow.addView(metaCol)
+            topRow.addView(balanceView)
+            card.addView(topRow)
+
+            // Account Switcher + Detected Switcher Row
+            val selectorRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            }
+
+            val accountTargetPill = TextView(context).apply {
+                setTextColor(Color.parseColor("#E5C898"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.parseColor("#22E5C898"))
+                    setStroke(dp(1), Color.parseColor("#44E5C898"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+            }
+            selectorRow.addView(accountTargetPill)
+
+            val detectedSwitchPill = TextView(context).apply {
+                visibility = if (detectedList.size > 1) View.VISIBLE else View.GONE
+                setTextColor(Color.parseColor("#93C5FD"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.parseColor("#1A60A5FA"))
+                    setStroke(dp(1), Color.parseColor("#3A60A5FA"))
+                }
+            }
+            selectorRow.addView(detectedSwitchPill)
+            card.addView(selectorRow)
+
+            // Diff Explanation Banner
+            val diffBanner = TextView(context).apply {
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+                setPadding(dp(11), dp(8), dp(11), dp(8))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.parseColor("#16FFFFFF"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(9) }
+            }
+            card.addView(diffBanner)
+
+            // Action Buttons Row: 忽略 | 仅改余额 | 差额记「其他」
+            val actionsRow = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(11) }
+            }
+
+            val ignoreBtn = TextView(context).apply {
+                text = "忽略"
+                gravity = Gravity.CENTER
+                setTextColor(textSecondary)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setPadding(dp(12), dp(9), dp(12), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor("#18FFFFFF"))
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(6) }
+            }
+
+            val directBtn = TextView(context).apply {
+                text = "仅改余额"
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#E5C898"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+                setPadding(dp(11), dp(9), dp(11), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor("#24E5C898"))
+                    setStroke(dp(1), Color.parseColor("#55E5C898"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                }
+            }
+
+            val txDiffBtn = TextView(context).apply {
+                gravity = Gravity.CENTER
+                setTextColor(Color.parseColor("#0A0B0E"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(11), dp(9), dp(11), dp(9))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(16).toFloat()
+                    setColor(Color.parseColor("#E5C898"))
+                }
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f)
+            }
+
+            actionsRow.addView(ignoreBtn)
+            actionsRow.addView(directBtn)
+            actionsRow.addView(txDiffBtn)
+            card.addView(actionsRow)
+
+            fun refreshUi() {
+                val targetAcc = accounts.getOrNull(selectedAccountIdx)
+                titleView.text = "识别到账户余额 · ${activeDetected.detectedName}"
+                subView.text = "${activeDetected.sourceLabel} · $stageLabel · 轻触切换目标账户"
+                balanceView.text = String.format(Locale.US, "¥%.2f", activeDetected.balance)
+
+                if (detectedList.size > 1) {
+                    detectedSwitchPill.text = "换账户 (${detectedIndex + 1}/${detectedList.size}) ⇄"
+                }
+
+                if (targetAcc == null) {
+                    accountTargetPill.text = "+ 新建账户「${activeDetected.detectedName}」▾"
+                    diffBanner.text = "账本中尚未匹配到该账户。点击「新建并同步」将自动创建该账户并录入初始余额，不计入本月支出。"
+                    directBtn.text = "新建并同步"
+                    txDiffBtn.visibility = View.GONE
+                } else {
+                    accountTargetPill.text = "目标：${targetAcc.name}（现 ¥${String.format(Locale.US, "%.2f", targetAcc.balance)}）▾"
+                    val plan = com.example.ai.AccountBalanceScreenParser.buildReconciliationPlan(
+                        oldBalance = targetAcc.balance,
+                        newBalance = activeDetected.balance,
+                        isLiability = targetAcc.isLiability,
+                        accountName = targetAcc.name
+                    )
+                    if (plan.adjustmentTxType == null) {
+                        diffBanner.text = "✓ 当前余额与识别数字完全一致（¥${String.format(Locale.US, "%.2f", plan.newBalance)}），无需变动。"
+                        directBtn.text = "保持不变"
+                        txDiffBtn.visibility = View.GONE
+                    } else {
+                        val signStr = if (plan.balanceDelta > 0) "+" else "-"
+                        val diffLabel = "$signStr¥${String.format(Locale.US, "%.2f", plan.adjustmentAmount)}"
+                        val txKind = if (plan.adjustmentTxType == "EXPENSE") "其他支出" else "其他收入"
+                        diffBanner.text = "差额 $diffLabel：\n• 仅改余额：不计入本月收支统计\n• 差额记「$txKind」：同步记账并让收支与余额 100% 对齐"
+                        directBtn.text = "仅改余额"
+                        txDiffBtn.visibility = View.VISIBLE
+                        txDiffBtn.text = "记$txKind ¥${String.format(Locale.US, "%.2f", plan.adjustmentAmount)}"
+                    }
+                }
+            }
+
+            accountTargetPill.setOnClickListener { view ->
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                val totalSlots = accounts.size + 1 // last slot = create new account
+                selectedAccountIdx = (selectedAccountIdx + 1) % totalSlots
+                refreshUi()
+            }
+
+            detectedSwitchPill.setOnClickListener { view ->
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                detectedIndex = (detectedIndex + 1) % detectedList.size
+                activeDetected = detectedList[detectedIndex]
+                selectedAccountIdx = accounts.indexOfFirst { it.id == activeDetected.matchedAccountId }
+                    .takeIf { it >= 0 } ?: 0
+                refreshUi()
+            }
+
+            ignoreBtn.setOnClickListener { view ->
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                animateIslandExit(card) {
+                    dismissIslandInternal()
+                    onDismiss()
+                }
+            }
+
+            directBtn.setOnClickListener { view ->
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                val targetAcc = accounts.getOrNull(selectedAccountIdx)
+                animateIslandExit(card) {
+                    dismissIslandInternal()
+                    onReconcile(
+                        targetAcc?.id,
+                        activeDetected.detectedName,
+                        targetAcc?.isLiability ?: activeDetected.isLiability,
+                        activeDetected.balance,
+                        false
+                    )
+                }
+            }
+
+            txDiffBtn.setOnClickListener { view ->
+                view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                val targetAcc = accounts.getOrNull(selectedAccountIdx)
+                animateIslandExit(card) {
+                    dismissIslandInternal()
+                    onReconcile(
+                        targetAcc?.id,
+                        activeDetected.detectedName,
+                        targetAcc?.isLiability ?: activeDetected.isLiability,
+                        activeDetected.balance,
+                        true
+                    )
+                }
+            }
+
+            refreshUi()
+            attachSwipeUpToDismiss(card) { onDismiss() }
+
+            runCatching {
+                windowManager.addView(card, windowParams)
+                islandView = card
+                animateIslandEnter(card, isCompact = false)
+                val dismissTask = Runnable {
+                    animateIslandExit(card) {
+                        dismissIslandInternal()
+                        onDismiss()
+                    }
+                }
+                autoDismissIslandRunnable = dismissTask
+                mainHandler.postDelayed(dismissTask, 24_000L)
+            }.onFailure { err ->
+                Log.e(TAG, "showAccountBalanceSyncIsland failed: ${err.message}", err)
+                onDismiss()
+            }
+        }
+    }
+
     fun destroy() {
         mainHandler.post {
             removeEdgeStripInternal()

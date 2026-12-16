@@ -59,6 +59,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.auto.NotificationCaptureDiagnostics
 import com.example.auto.NotificationHelper
+import com.example.auto.OemIslandBrand
+import com.example.auto.OemLiveIslandAdapter
 import com.example.ui.components.LumaAmbientBackdrop
 import com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect
 import com.example.ui.components.LumaFrostedButton
@@ -106,6 +108,7 @@ fun AutoAccountingHubDialog(
         mutableStateOf(com.example.auto.LumaKeepAliveService.isPreferenceEnabled(context))
     }
     val captureEvents by NotificationCaptureDiagnostics.events.collectAsStateWithLifecycle()
+    val oemIslandCap = remember(context, resumeTick) { OemLiveIslandAdapter.detectCapability(context) }
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -248,6 +251,131 @@ fun AutoAccountingHubDialog(
                                     android.widget.Toast.makeText(context, "已请求系统重新绑定通知监听服务", android.widget.Toast.LENGTH_SHORT).show()
                                 },
                                 modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+
+                // 1d. Multi-OEM Dynamic Island / Fluid Cloud / Atomic Island / Magic Capsule / Flyme Live Card
+                item {
+                    LumaGlassCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = "多厂商灵动岛 / 实况胶囊适配",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = luma.textPrimary
+                                )
+                                Text(
+                                    text = "当前设备：${oemIslandCap.brand.displayName} · ${oemIslandCap.romVersionHint}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.champagne,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        (if (oemIslandCap.hasNativeSystemProtocol) luma.incomeGreen else luma.champagne)
+                                            .copy(alpha = 0.14f)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = oemIslandCap.badgeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (oemIslandCap.hasNativeSystemProtocol) luma.incomeGreen else luma.champagne,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = oemIslandCap.protocolSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = oemIslandCap.setupHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textTertiary
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(
+                                OemIslandBrand.XIAOMI_HYPEROS,
+                                OemIslandBrand.OPPO_COLOROS,
+                                OemIslandBrand.VIVO_ORIGINOS,
+                                OemIslandBrand.HONOR_MAGICOS,
+                                OemIslandBrand.MEIZU_FLYME,
+                                OemIslandBrand.ANDROID_16_GENERIC
+                            ).forEach { b ->
+                                val isCurrent = oemIslandCap.brand == b
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(
+                                            if (isCurrent) luma.fabContainer else luma.subtleFill
+                                        )
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = if (isCurrent) "● ${b.shortChipLabel}" else b.shortChipLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isCurrent) luma.fabContent else luma.textSecondary,
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            LumaFrostedButton(
+                                text = "测试本机灵动岛",
+                                horizontalPadding = 8.dp,
+                                onClick = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                    val sent = NotificationHelper.showRealSuperIslandScenarioDemo(context, 0)
+                                    val msg = if (sent) {
+                                        "已推送「${oemIslandCap.brand.islandName}」实况演示"
+                                    } else {
+                                        "请先授予通知权限后再测试灵动岛"
+                                    }
+                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("btn_test_oem_live_island")
+                            )
+                            LumaFrostedButton(
+                                text = "预算进度胶囊演示",
+                                horizontalPadding = 8.dp,
+                                onClick = {
+                                    val sent = NotificationHelper.showRealSuperIslandScenarioDemo(context, 3)
+                                    val msg = if (sent) {
+                                        "已推送预算进度实况胶囊"
+                                    } else {
+                                        "请先授予通知权限"
+                                    }
+                                    android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("btn_test_oem_budget_island")
                             )
                         }
                     }

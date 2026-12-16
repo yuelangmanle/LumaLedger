@@ -269,8 +269,8 @@ fun ProfileHubScreen(
                 HubNavigationRow(
                     icon = LumaIcons.Gesture,
                     iconTint = luma.champagne,
-                    title = "小米超级岛、保活与跨应用补记",
-                    subtitle = "原生超级岛 / 实况胶囊 · 侧边热区与音量键补记 · 游戏屏蔽${if (gCfg.smartBlockGamesAndVideo) "已开" else "已关"}",
+                    title = "多厂商灵动岛、保活与跨应用补记",
+                    subtitle = "小米/OPPO/vivo/荣耀/魅族实况胶囊 · 余额校准与音量键补记 · 游戏屏蔽${if (gCfg.smartBlockGamesAndVideo) "已开" else "已关"}",
                     badgeText = islandCap.badgeLabel,
                     badgeColor = if (islandCap.canRenderSuperIsland) luma.incomeGreen else luma.champagne,
                     onClick = onOpenGestureStudio,

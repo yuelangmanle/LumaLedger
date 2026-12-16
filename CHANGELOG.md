@@ -2,6 +2,19 @@
 
 All notable changes to **文文拾光 (ww.folio)** (formerly 光羽记账 / LumaLedger) are documented in this file.
 
+## [5.4.0] - Build 31 (2026-12)
+
+### AI Advisor Polish & 0ms Smart Local Engine, Active Account Balance Island Reconciliation, System Screenshot Share Target & Multi-OEM Dynamic Island Adaptation
+- **AI Financial Advisor Polish & 0ms Local Rule Engine (`AiAdvisorScreen.kt` / `LocalFinancialAdvisorEngine.kt` / `LumaGlassModifiers.kt` / `AiModels.kt` / `LumaViewModel.kt`)**:
+  - Eliminated the large keyboard gap above the IME in `AiAdvisorScreen` by collapsing dock bottom clearance when the soft keyboard opens; fixed the bottom white glare crescent on circular glass header buttons and the clipped history count badge.
+  - Added clear human-readable data scope explanations beneath **本周期 / 全年总览 / 轻量隐私**, redesigned the 5-row vertical stack into an airy 2×2 Bento Glass Grid + featured savings roadmap strip, and added a 1-tap **⚡ 本地速算** mode powered by `LocalFinancialAdvisorEngine` outputting Markdown + GFM tables offline in 0ms.
+- **Active Account Balance Recognition & Super Island Reconciliation (`AccountBalanceScreenParser.kt` / `FinanceRepository.kt` / `CrossAppEdgeOverlayManager.kt` / `PaymentAccessibilityCapture.kt`)**:
+  - Extended active capture triggers (volume chord, double-press, edge strip, QS tile) to recognize WeChat Wallet/零钱通, Alipay/余额宝/花呗, and major bank balance screens (strictly rejecting payment receipts and password pages) and pop an interactive balance calibration Super Island offering **仅改余额** (direct balance update) or **差额记「其他」** (atomic `other_exp`/`other_inc` adjustment transaction keeping cashflow and balance 100% aligned for both assets and liabilities).
+- **System Screenshot Share Target with Fast Engine Choice (`AndroidManifest.xml` / `strings.xml` / `ShareImageDispatchSheet.kt` / `AiRepository.kt` / `MainActivity.kt`)**:
+  - Registered **文文拾光 · 识图记账** for `ACTION_SEND` & `ACTION_SEND_MULTIPLE` (`image/*` + `clipData` fallback) so Android floating screenshot previews share directly into a 1-tap engine selector (**按预设路由识别** | **极速离线识别** | **云端视觉精析** | **识别为账户余额截图校准**).
+- **Multi-OEM Dynamic Island / Live Notification Adaptation (`OemLiveIslandAdapter.kt` / `NotificationHelper.kt` / `AutoAccountingHubDialog.kt`)**:
+  - Added native live-capsule protocol support for **OPPO / OnePlus / realme ColorOS 流体云**, **vivo / iQOO OriginOS 原子岛**, **Honor MagicOS 灵动胶囊**, and **Meizu Flyme 实况通知** alongside Xiaomi HyperOS Super Island and Android 16 Live Updates, complete with device auto-detection and 1-tap demo testing in the Auto Accounting Hub.
+
 ## [5.3.0] - Build 30 (2026-12)
 
 ### Brand Renewal to 文文拾光 (`ww.folio`) + Seamless Custom Icon, Donut Chart Duplicate-Slice Fix, AI Advisor Markdown Tables & Multi-Session Memory, and Model Pool Physical Deck Drag Overhaul

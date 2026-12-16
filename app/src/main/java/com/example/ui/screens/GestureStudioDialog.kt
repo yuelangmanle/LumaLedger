@@ -409,9 +409,9 @@ fun GestureStudioDialog(
             ) {
                 item {
                     LumaModalHeader(
-                        eyebrow = "SUPER ISLAND & CAPTURE",
-                        title = "小米超级岛、保活与跨应用补记",
-                        subtitle = "澎湃 OS 3/4 超级岛原生接入 · 3 种常用原地补记 · 无障碍防掉线",
+                        eyebrow = "MULTI-OEM ISLAND & CAPTURE",
+                        title = "多厂商灵动岛、保活与跨应用补记",
+                        subtitle = "适配小米超级岛 / 流体云 / 原子岛 / 荣耀灵动胶囊 / 魅族实况 · 支持余额页识别校准",
                         onDismiss = onDismiss
                     )
                 }

@@ -222,6 +222,7 @@ data class AiUiState(
     val advisorSessions: List<AdvisorChatSession> = emptyList(),
     val activeAdvisorSessionId: String = "",
     val advisorContextScope: AdvisorContextScope = AdvisorContextScope.CURRENT_CYCLE,
+    val advisorLocalRuleMode: Boolean = false,
     val isAdvisorStreaming: Boolean = false,
     val advisorError: String? = null,
     val isParsing: Boolean = false,
@@ -266,6 +267,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _pendingApilotImport = MutableStateFlow<com.example.ai.PendingApilotImport?>(null)
     val pendingApilotImport: StateFlow<com.example.ai.PendingApilotImport?> = _pendingApilotImport.asStateFlow()
+
+    private val _pendingSharedImages = MutableStateFlow<List<Uri>>(emptyList())
+    val pendingSharedImages: StateFlow<List<Uri>> = _pendingSharedImages.asStateFlow()
+
+    private val _pendingSharedBalances = MutableStateFlow<List<com.example.ai.DetectedAccountBalance>>(emptyList())
+    val pendingSharedBalances: StateFlow<List<com.example.ai.DetectedAccountBalance>> = _pendingSharedBalances.asStateFlow()
 
     val dualPhoneSyncCoordinator: DualPhoneSyncCoordinator = DualPhoneSyncCoordinator(
         context = application.applicationContext,
@@ -873,11 +880,114 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleIncomingShareImage(uri: Uri) {
+        stageIncomingShareImages(listOf(uri))
+    }
+
+    fun stageIncomingShareImages(uris: List<Uri>) {
+        val valid = uris.distinct()
+        if (valid.isEmpty()) return
         _activeTab.value = MainTab.LEDGER
-        _incomingSharedImageUri.value = uri
+        _pendingSharedBalances.value = emptyList()
+        _pendingSharedImages.value = valid
+    }
+
+    fun dismissPendingSharedImages() {
+        _pendingSharedImages.value = emptyList()
+    }
+
+    fun dismissPendingSharedBalances() {
+        _pendingSharedBalances.value = emptyList()
+    }
+
+    fun dispatchSharedImagesWithMode(mode: com.example.ai.ReceiptRecognitionMode) {
+        val uris = _pendingSharedImages.value
+        if (uris.isEmpty()) return
+        _pendingSharedImages.value = emptyList()
+        _incomingSharedImageUri.value = uris.first()
         _quickEntryTab.value = QuickEntryTab.AI_SINGLE
         _quickEntryVisible.value = true
-        parseReceiptUri(uri, "来自系统分享的付款截图")
+        parseReceiptUris(
+            uris = uris,
+            captionHint = "来自系统截图分享",
+            forceAi = mode == com.example.ai.ReceiptRecognitionMode.CLOUD_VISION,
+            mode = mode
+        )
+    }
+
+    fun scanSharedImagesForAccountBalances() {
+        val uris = _pendingSharedImages.value
+        if (uris.isEmpty()) return
+        _pendingSharedImages.value = emptyList()
+        showToast("正在识别截图中的账户与余额…")
+        viewModelScope.launch {
+            runCatching {
+                val prefs = dashboard.value.prefs
+                val accounts = dashboard.value.accounts
+                val allLines = mutableListOf<String>()
+                for (uri in uris.take(3)) {
+                    val bmp = withContext(Dispatchers.IO) { decodeBitmapFromUri(uri) }
+                    val ocr = try {
+                        com.example.ai.OnDeviceReceiptOcrEngine.recognizeAndExtract(
+                            bitmap = bmp,
+                            captionHint = "账户余额截图",
+                            learnedRules = prefs.learnedRules,
+                            customRules = prefs.customRules
+                        )
+                    } finally {
+                        runCatching { if (!bmp.isRecycled) bmp.recycle() }
+                    }
+                    allLines.addAll(ocr.rawOcrText.lines())
+                }
+                val detected = com.example.ai.AccountBalanceScreenParser.parseAccountBalanceScreen(
+                    lines = allLines,
+                    packageName = "",
+                    existingAccounts = accounts
+                )
+                if (detected.isEmpty()) {
+                    showToast("未检测到明确的账户余额页，已为你转入普通识图记账", isWarning = true)
+                    _incomingSharedImageUri.value = uris.first()
+                    _quickEntryTab.value = QuickEntryTab.AI_SINGLE
+                    _quickEntryVisible.value = true
+                    parseReceiptUris(uris, "来自系统截图分享")
+                } else {
+                    _pendingSharedBalances.value = detected
+                }
+            }.onFailure {
+                showToast("余额截图读取失败，请重试", isWarning = true)
+            }
+        }
+    }
+
+    fun reconcileSharedAccountBalance(
+        targetAccountId: Long?,
+        fallbackAccountName: String,
+        isLiability: Boolean,
+        newBalance: Double,
+        recordDiffAsOtherTx: Boolean
+    ) {
+        _pendingSharedBalances.value = emptyList()
+        viewModelScope.launch {
+            runCatching {
+                val (updatedAcc, adjTx) = financeRepo.reconcileAccountBalance(
+                    accountId = targetAccountId,
+                    fallbackAccountName = fallbackAccountName,
+                    isLiability = isLiability,
+                    newBalance = newBalance,
+                    recordDifferenceAsOtherTx = recordDiffAsOtherTx,
+                    sourceLabel = "截图余额校准"
+                )
+                val balStr = String.format(Locale.US, "¥%.2f", updatedAcc.balance)
+                if (adjTx != null) {
+                    val kind = if (adjTx.type == "EXPENSE") "其他支出" else "其他收入"
+                    showToast("已同步「${updatedAcc.name}」为 $balStr，并补记$kind ¥${String.format(Locale.US, "%.2f", adjTx.amountCny)}")
+                } else {
+                    showToast("已直接校准「${updatedAcc.name}」余额为 $balStr（不计入本月收支）")
+                }
+                LumaSummaryWidgetProvider.requestRefresh(getApplication())
+            }.onFailure {
+                showToast("余额校准失败，请重试", isWarning = true)
+            }
+        }
     }
 
     fun handleGestureTriggered(trigger: GestureTrigger, clipboardText: String?) {
@@ -2726,6 +2836,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun toggleAdvisorLocalRuleMode(enabled: Boolean? = null) {
+        val next = enabled ?: !_aiState.value.advisorLocalRuleMode
+        _aiState.update { it.copy(advisorLocalRuleMode = next, advisorError = null) }
+        showToast(if (next) "已切至「极速本地规则」· 0ms 离线直出表格分析" else "已切回 AI 云端/本地模型深度对话")
+    }
+
     fun stopAdvisorStreaming() {
         if (!_aiState.value.isAdvisorStreaming) return
         advisorJob?.cancel()
@@ -2837,6 +2953,43 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         persistAdvisorStateAsync(targetSessionId, nextSessions)
 
         val state = dashboard.value
+
+        // Fast 0ms deterministic local financial analyst mode (no remote API call)
+        if (snapshot.advisorLocalRuleMode) {
+            val localReply = com.example.ai.LocalFinancialAdvisorEngine.generateReply(
+                userPrompt = clean,
+                state = state,
+                scope = targetScope
+            )
+            val finishedAt = System.currentTimeMillis()
+            var sessionsToSave: List<AdvisorChatSession> = emptyList()
+            _aiState.update { ui ->
+                val finalMsgs = ui.messages.map { msg ->
+                    if (msg.id == replyId) msg.copy(
+                        text = localReply,
+                        engineLabel = "本地智能规则引擎 · 0ms 离线直出",
+                        isPlaceholderSample = false
+                    ) else msg
+                }
+                sessionsToSave = sortAdvisorSessions(
+                    ui.advisorSessions.map { s ->
+                        if (s.id == targetSessionId) s.copy(
+                            messages = finalMsgs,
+                            updatedAt = finishedAt
+                        ) else s
+                    }
+                )
+                ui.copy(
+                    isAdvisorStreaming = false,
+                    messages = finalMsgs,
+                    advisorSessions = sessionsToSave,
+                    advisorError = null
+                )
+            }
+            persistAdvisorStateAsync(targetSessionId, sessionsToSave)
+            return
+        }
+
         val summary = buildLedgerSummaryContext(state, targetScope)
 
         advisorJob = viewModelScope.launch {
@@ -3091,11 +3244,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun parseReceiptUri(uri: Uri, captionHint: String = "", forceAi: Boolean = false) {
-        parseReceiptUris(listOf(uri), captionHint, forceAi)
+    fun parseReceiptUri(
+        uri: Uri,
+        captionHint: String = "",
+        forceAi: Boolean = false,
+        mode: com.example.ai.ReceiptRecognitionMode = com.example.ai.ReceiptRecognitionMode.CONFIGURED_ROUTE
+    ) {
+        parseReceiptUris(listOf(uri), captionHint, forceAi, mode)
     }
 
-    fun parseReceiptUris(uris: List<Uri>, captionHint: String = "", forceAi: Boolean = false) {
+    fun parseReceiptUris(
+        uris: List<Uri>,
+        captionHint: String = "",
+        forceAi: Boolean = false,
+        mode: com.example.ai.ReceiptRecognitionMode = com.example.ai.ReceiptRecognitionMode.CONFIGURED_ROUTE
+    ) {
         if (uris.isEmpty()) {
             showToast("请先选择小票或支付截图", isWarning = true)
             return
@@ -3103,7 +3266,11 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         activeParseJob?.cancel()
         val reqId = parseRequestSeq.incrementAndGet()
         val state = dashboard.value
-        val engineHint = state.activeRouteLabel(AiScenario.RECEIPT_OCR)
+        val engineHint = when (mode) {
+            com.example.ai.ReceiptRecognitionMode.FAST_OFFLINE -> "极速离线 OCR"
+            com.example.ai.ReceiptRecognitionMode.CLOUD_VISION -> "云端视觉精析"
+            com.example.ai.ReceiptRecognitionMode.CONFIGURED_ROUTE -> state.activeRouteLabel(AiScenario.RECEIPT_OCR)
+        }
         val startMs = System.currentTimeMillis()
         _aiState.update {
             it.copy(
@@ -3129,7 +3296,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     for (uri in uris) {
                         val bitmap = withContext(Dispatchers.IO) { decodeBitmapFromUri(uri) }
                         val res = try {
-                            aiRepo.parseReceiptImage(bitmap, captionHint, dashboard.value.prefs, forceAi = forceAi)
+                            aiRepo.parseReceiptImage(bitmap, captionHint, dashboard.value.prefs, forceAi = forceAi, mode = mode)
                         } finally {
                             runCatching { if (!bitmap.isRecycled) bitmap.recycle() }
                         }

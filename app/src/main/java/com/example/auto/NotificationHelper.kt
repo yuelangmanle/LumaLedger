@@ -32,31 +32,35 @@ data class HyperOsIslandCapability(
     val hasSuperIslandFeature: Boolean,
     val canShowSystemFocus: Boolean,
     val supportsAndroid16LiveUpdates: Boolean = false,
-    val canPostPromotedUpdates: Boolean = false
+    val canPostPromotedUpdates: Boolean = false,
+    val oemCapability: OemIslandCapability? = null
 ) {
     val isHyperOs4OrLater: Boolean
         get() = protocolVersion >= 4 || (isXiaomiDevice && hasSuperIslandFeature && supportsAndroid16LiveUpdates)
 
     val canRenderSuperIsland: Boolean
-        get() = canShowSystemFocus || canPostPromotedUpdates
+        get() = canShowSystemFocus || canPostPromotedUpdates || (oemCapability?.hasNativeSystemProtocol == true)
 
     val badgeLabel: String
         get() = when {
             canShowSystemFocus && isHyperOs4OrLater -> "澎湃 OS 4 超级岛已放行"
             canShowSystemFocus -> "系统超级岛已放行"
-            canPostPromotedUpdates && isHyperOs4OrLater -> "OS 4 实况胶囊 + 光羽岛"
+            canPostPromotedUpdates && isHyperOs4OrLater -> "OS 4 实况胶囊 + 拾光岛"
+            isHyperOs4OrLater -> "澎湃 OS 4 · 拾光双轨岛"
+            isXiaomiDevice -> "澎湃超级岛适配"
+            oemCapability != null -> oemCapability.badgeLabel
             canPostPromotedUpdates -> "Android 16 实况胶囊就绪"
-            isHyperOs4OrLater -> "澎湃 OS 4 · 光羽双轨岛"
-            isXiaomiDevice -> "光羽原生级灵动岛"
             else -> "灵动胶囊就绪"
         }
 
     val statusSummary: String
         get() = when {
+            !isXiaomiDevice && oemCapability != null ->
+                "${oemCapability.protocolSummary} ${oemCapability.setupHint}"
             !isXiaomiDevice && canPostPromotedUpdates ->
-                "已启用 Android 16 实况胶囊（Live Updates）+ 光羽内置挖孔灵动岛双轨渲染"
+                "已启用 Android 16 实况胶囊（Live Updates）+ 拾光内置挖孔灵动岛双轨渲染"
             !isXiaomiDevice ->
-                "非小米澎湃设备 · 自动启用光羽内置挖孔灵动岛胶囊"
+                "已自动适配主流厂商实况胶囊与拾光内置挖孔灵动岛"
             canShowSystemFocus && isHyperOs4OrLater ->
                 "澎湃 OS 4 超级岛已就绪（协议 v${protocolVersion.coerceAtLeast(4)} · 支持三岛并存与原生焦点卡片）"
             canShowSystemFocus && (protocolVersion >= 3 || hasSuperIslandFeature) ->
@@ -64,9 +68,9 @@ data class HyperOsIslandCapability(
             canShowSystemFocus && protocolVersion >= 2 ->
                 "澎湃 OS 2 焦点通知已就绪（协议 v$protocolVersion · 焦点权限已授权）"
             isHyperOs4OrLater && canPostPromotedUpdates ->
-                "已识别澎湃 OS 4（协议 v${protocolVersion.coerceAtLeast(3)} · 焦点协议仍需小米企业白名单；已同步启用 Android 16 实况胶囊 + 光羽内置挖孔超级岛三轨兜底）"
+                "已识别澎湃 OS 4（协议 v${protocolVersion.coerceAtLeast(3)} · 焦点协议仍需小米企业白名单；已同步启用 Android 16 实况胶囊 + 拾光内置挖孔超级岛三轨兜底）"
             isHyperOs4OrLater ->
-                "已识别澎湃 OS 4 超级岛（协议 v${protocolVersion.coerceAtLeast(3)} · 小米官方焦点接口仍限制企业白名单，已自动双轨接管光羽挖孔超级岛并附带 OS 4 / Android 16 实况参数）"
+                "已识别澎湃 OS 4 超级岛（协议 v${protocolVersion.coerceAtLeast(3)} · 小米官方焦点接口仍限制企业白名单，已自动双轨接管拾光挖孔超级岛并附带 OS 4 / Android 16 实况参数）"
             protocolVersion >= 3 || hasSuperIslandFeature ->
                 "已识别澎湃 OS 3 超级岛（协议 v$protocolVersion · 未入小米企业白名单，已自动双轨接管内置超级岛）"
             protocolVersion >= 1 ->
@@ -95,10 +99,10 @@ object NotificationHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_AUTO_RECORD,
-                "光羽全平台自动记账与超级岛",
+                "文文拾光自动记账与多厂商灵动岛",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "监测到微信、支付宝、银行、电商或手势补记消费时，推送澎湃 OS 4 超级岛 / Android 16 实况胶囊或 1 秒确认卡片"
+                description = "监测到微信、支付宝、银行、电商或手势补记消费时，推送小米超级岛 / ColorOS 流体云 / OriginOS 原子岛 / 荣耀灵动胶囊 / Flyme 实况通知 / Android 16 实况胶囊"
             }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)
@@ -163,13 +167,15 @@ object NotificationHelper {
             false
         }
 
+        val oemCapability = OemLiveIslandAdapter.detectCapability(context)
         return HyperOsIslandCapability(
             isXiaomiDevice = isXiaomi,
             protocolVersion = protocolVersion,
             hasSuperIslandFeature = hasIslandProp || protocolVersion >= 3,
             canShowSystemFocus = canShowFocus,
             supportsAndroid16LiveUpdates = supportsA16,
-            canPostPromotedUpdates = canPostPromoted
+            canPostPromotedUpdates = canPostPromoted,
+            oemCapability = oemCapability
         )
     }
 
@@ -197,27 +203,48 @@ object NotificationHelper {
         progressPercent: Int? = null,
         indeterminateProgress: Boolean = false
     ): Notification {
+        val oemCap = OemLiveIslandAdapter.detectCapability(context)
+        val cleanChip = shortCriticalChipText.trim().take(12)
+        val oemExtras = OemLiveIslandAdapter.buildOemLiveExtras(
+            brand = oemCap.brand,
+            title = title,
+            subtitle = body,
+            chipText = cleanChip.ifBlank { title.take(10) },
+            accentColorHex = when {
+                progressPercent != null && progressPercent >= 95 -> "#DC2626"
+                progressPercent != null && progressPercent >= 80 -> "#D97706"
+                shortCriticalChipText.startsWith("+") -> "#15803D"
+                else -> "#1E293B"
+            },
+            operation = OemLiveIslandAdapter.OP_CREATE,
+            clickIntent = openPending,
+            progressPercent = progressPercent
+        )
+
         val mergedExtras = Bundle().apply {
+            if (!oemExtras.isEmpty) {
+                putAll(oemExtras)
+            }
             if (!hyperExtras.isEmpty) {
                 putAll(hyperExtras)
             }
             if (ongoingForIsland) {
                 putBoolean(EXTRA_REQUEST_PROMOTED_ONGOING, true)
             }
-            val cleanChip = shortCriticalChipText.trim().take(12)
             if (cleanChip.isNotEmpty()) {
                 putString(EXTRA_SHORT_CRITICAL_TEXT, cleanChip)
             }
         }
 
-        // Native Notification.Builder path on Android 8+ so API 36 promoted live-update setters
-        // and Xiaomi HyperOS Bundle Parcelables (`miui.focus.pics`, `miui.focus.actions`) pass through cleanly.
+        // Native Notification.Builder path on Android 8+ so API 36 promoted live-update setters,
+        // Xiaomi HyperOS Bundle Parcelables, and OPPO/vivo/Honor/Meizu live capsule extras pass through cleanly.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             return runCatching {
                 val nb = Notification.Builder(context, CHANNEL_AUTO_RECORD)
                     .setSmallIcon(R.mipmap.ic_launcher)
                     .setContentTitle(title)
                     .setContentText(body)
+                    .setTicker(if (cleanChip.isNotBlank()) "文文拾光 $cleanChip" else title)
                     .setStyle(Notification.BigTextStyle().bigText(body))
                     .setAutoCancel(true)
                     .setOnlyAlertOnce(true)

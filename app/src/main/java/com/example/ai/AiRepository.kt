@@ -61,8 +61,15 @@ interface AiRepository {
         bitmap: Bitmap,
         captionHint: String,
         prefs: UserPreferencesState,
-        forceAi: Boolean = false
+        forceAi: Boolean = false,
+        mode: ReceiptRecognitionMode = ReceiptRecognitionMode.CONFIGURED_ROUTE
     ): AiParseResult
+}
+
+enum class ReceiptRecognitionMode(val label: String) {
+    FAST_OFFLINE("极速离线识别"),
+    CLOUD_VISION("云端视觉精析"),
+    CONFIGURED_ROUTE("按预设路由识别")
 }
 
 sealed interface AdvisorStreamEvent {
@@ -920,7 +927,8 @@ class LumaAiRepository(
         bitmap: Bitmap,
         captionHint: String,
         prefs: UserPreferencesState,
-        forceAi: Boolean
+        forceAi: Boolean,
+        mode: ReceiptRecognitionMode
     ): AiParseResult {
         val startMs = System.currentTimeMillis()
         val learnedRules = prefs.learnedRules
@@ -938,11 +946,13 @@ class LumaAiRepository(
 
         val ocrGrounding = ocrResult?.rawText?.take(1400).orEmpty()
 
-        // 3-Tier Smart Vision Routing:
-        // - Tier 1: Cloud Vision LLM (high-res image + 2D OCR grounding) when enabled or routed to Cloud
-        // - Tier 2: Hybrid 2D-OCR + Cloud Text LLM (DeepSeek / Qwen-Plus / Kimi) when user only has a text Cloud API
-        // - Tier 3: Instant Offline 2D Spatial OCR when toggle is OFF or no Cloud API is configured
-        val shouldPreferCloud = forceAi || prefs.receiptCloudVisionFallbackEnabled
+        // 3-Tier Smart Vision Routing with explicit user override support (Screenshot Share Quick Picker):
+        // - FAST_OFFLINE: force 0-network local PP-OCRv5 / 2D Spatial OCR
+        // - CLOUD_VISION: force Cloud Vision / Multi-Model Pool
+        // - CONFIGURED_ROUTE: follow ScenarioRouting.RECEIPT_OCR + smart fallback
+        val effectiveForceAi = forceAi || mode == ReceiptRecognitionMode.CLOUD_VISION
+        val shouldPreferCloud = mode != ReceiptRecognitionMode.FAST_OFFLINE &&
+            (effectiveForceAi || prefs.receiptCloudVisionFallbackEnabled)
         val fallbackVisionProfile = if (shouldPreferCloud) resolveBestFallbackCloudVisionProfile(prefs) else null
         val fallbackTextProfile = if (shouldPreferCloud && fallbackVisionProfile == null && ocrGrounding.length >= 6) {
             resolveBestFallbackCloudTextProfile(prefs)
@@ -950,10 +960,17 @@ class LumaAiRepository(
 
         var useHybridTextOnlyLlm = false
         val effectiveRoute: ResolvedRoute = when {
+            mode == ReceiptRecognitionMode.FAST_OFFLINE -> ResolvedRoute.MlKitOfflineOcr
+            mode == ReceiptRecognitionMode.CLOUD_VISION && initialRoute == ResolvedRoute.MlKitOfflineOcr && fallbackVisionProfile != null -> {
+                ResolvedRoute.CloudProfile(fallbackVisionProfile)
+            }
+            mode == ReceiptRecognitionMode.CLOUD_VISION && initialRoute == ResolvedRoute.MlKitOfflineOcr && fallbackTextProfile != null -> {
+                useHybridTextOnlyLlm = true
+                ResolvedRoute.CloudProfile(fallbackTextProfile)
+            }
             initialRoute is ResolvedRoute.CloudProfile -> {
                 val p = initialRoute.profile
                 if (p.engineType == AiEngineType.CUSTOM_CLOUD_API && !p.modelSupportsVision(p.modelName)) {
-                    // User routed RECEIPT_OCR to a text-only cloud model (e.g. DeepSeek-V3) -> run Hybrid 2D-OCR + Cloud LLM!
                     useHybridTextOnlyLlm = true
                 }
                 initialRoute

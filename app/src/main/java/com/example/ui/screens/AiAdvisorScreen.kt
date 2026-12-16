@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -16,10 +21,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,12 +61,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.ai.AdvisorContextScope
 import com.example.ai.AiScenario
 import com.example.data.FinanceCatalog
@@ -68,6 +78,7 @@ import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaMarkdownText
 import com.example.ui.components.ModelRoutePickerDialog
 import com.example.ui.components.formatMoney
+import com.example.ui.components.lumaImeBottomPadding
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.components.lumaTactilePress
 import com.example.ui.components.resolveRouteDisplayInfo
@@ -78,9 +89,11 @@ import com.example.viewmodel.AiUiState
 import com.example.viewmodel.FinanceDashboardState
 import java.util.Locale
 
-private data class AdvisorQuickTool(
+private data class AdvisorBentoTool(
     val title: String,
     val subtitle: String,
+    val icon: ImageVector,
+    val accentKind: Int, // 0=champagne, 1=green, 2=amber, 3=coral
     val prompt: String? = null,
     val isPurchaseCheck: Boolean = false
 )
@@ -98,6 +111,7 @@ fun AiAdvisorScreen(
     onTogglePinSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
     onChangeContextScope: (AdvisorContextScope) -> Unit,
+    onToggleLocalRuleMode: (Boolean) -> Unit,
     onCopyMessageToast: (String) -> Unit,
     onOpenApiHub: () -> Unit,
     onOpenBatchOrganizer: () -> Unit,
@@ -105,6 +119,14 @@ fun AiAdvisorScreen(
 ) {
     val luma = LocalLumaColors.current
     val clipboard = LocalClipboardManager.current
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+    val inputBarBottomPad by animateDpAsState(
+        targetValue = if (isImeVisible) 8.dp else 92.dp,
+        animationSpec = tween(170),
+        label = "advisor_input_bottom_pad"
+    )
+
     var inputText by remember { mutableStateOf("") }
     var modelPickerOpen by remember { mutableStateOf(false) }
     var sessionSheetOpen by remember { mutableStateOf(false) }
@@ -118,6 +140,7 @@ fun AiAdvisorScreen(
 
     val activeTitle = aiState.activeAdvisorSession?.title ?: "新财务对话"
     val memoryRounds = remember(aiState.messages) { aiState.messages.count { it.isUser } }
+    val localMode = aiState.advisorLocalRuleMode
 
     // Live Financial Health Snapshot numbers
     val savingsRatePct = remember(state.monthlyIncome, state.monthlyBalance) {
@@ -135,32 +158,35 @@ fun AiAdvisorScreen(
             ?: "暂无"
     }
 
-    val quickTools = remember {
+    val bentoTools = remember {
         listOf(
-            AdvisorQuickTool(
+            AdvisorBentoTool(
                 title = "收支对照表",
-                subtitle = "结构拆解 · 表格呈现",
+                subtitle = "分类结构 · 削减目标",
+                icon = LumaIcons.PieChart,
+                accentKind = 0,
                 prompt = "请根据我的真实账本数据，用 Markdown 表格输出一份【收支结构与优化对照表】，包含 Top 支出分类、金额、占比、健康度评级和可执行削减目标，并附 3 条具体行动建议。"
             ),
-            AdvisorQuickTool(
+            AdvisorBentoTool(
                 title = "买前冷静评估",
-                subtitle = "值不值得买 · 现金流测算",
+                subtitle = "现金流 · 值不值得买",
+                icon = LumaIcons.ShoppingBag,
+                accentKind = 3,
                 isPurchaseCheck = true
             ),
-            AdvisorQuickTool(
-                title = "下月预算分配表",
-                subtitle = "按习惯定制 · 精准限额",
+            AdvisorBentoTool(
+                title = "下月预算方案",
+                subtitle = "习惯定制 · 日均限额",
+                icon = LumaIcons.AccountBalanceWallet,
+                accentKind = 1,
                 prompt = "请结合我近期的消费结构和结余目标，用 Markdown 表格帮我制定一份【下周期分类预算分配方案】（含必须支出/弹性支出/储蓄目标、建议金额、日均限额与执行要点）。"
             ),
-            AdvisorQuickTool(
+            AdvisorBentoTool(
                 title = "隐形漏财体检",
-                subtitle = "奶茶外卖订阅 · 高频小额",
+                subtitle = "饮品外卖 · 高频小单",
+                icon = LumaIcons.Speed,
+                accentKind = 2,
                 prompt = "请重点排查我高频消费标签和中小额支出，帮我找出容易被忽略的“拿铁因子/隐形漏财项”，用 Markdown 表格测算如果优化后每月与每年能多存多少钱。"
-            ),
-            AdvisorQuickTool(
-                title = "存钱达标测算",
-                subtitle = "心愿罐进度 · 里程碑计划",
-                prompt = "请结合我当前的储蓄率、净结余和心愿罐目标，用 Markdown 表格制定【存钱达标路线图】，测算保守/平衡/加速三档方案各自的达成周期与每月储蓄额。"
             )
         )
     }
@@ -175,9 +201,9 @@ fun AiAdvisorScreen(
         modifier = Modifier
             .fillMaxSize()
             .statusBarsPadding()
-            .imePadding()
+            .lumaImeBottomPadding()
     ) {
-        // Top Header: Title + Session Switcher + New Chat + API Hub
+        // Top Header: Title + 3 Clean Circular Glass Buttons (no bottom white glare, unclipped badge)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -220,7 +246,7 @@ fun AiAdvisorScreen(
                     }
                 }
                 Text(
-                    text = if (aiState.advisorSessions.isEmpty()) "支持表格分析 · 多轮上下文记忆" else "当前：$activeTitle",
+                    text = if (aiState.advisorSessions.isEmpty()) "支持表格分析 · 离线规则与 AI 双引擎" else "当前：$activeTitle",
                     style = MaterialTheme.typography.bodySmall,
                     color = luma.textSecondary,
                     maxLines = 1,
@@ -232,98 +258,34 @@ fun AiAdvisorScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                IconButton(
-                    onClick = onStartNewSession,
-                    modifier = Modifier.testTag("advisor_new_session_btn")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .lumaLiquidGlass(
-                                shape = CircleShape,
-                                elevation = 2.dp,
-                                tintAlpha = if (luma.isDark) 0.54f else 0.80f,
-                                borderWidth = 0.7.dp
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "新开对话",
-                            tint = luma.champagne,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
+                AdvisorHeaderCircleButton(
+                    icon = Icons.Rounded.Add,
+                    contentDescription = "新开对话",
+                    tint = luma.champagne,
+                    testTag = "advisor_new_session_btn",
+                    onClick = onStartNewSession
+                )
 
-                IconButton(
-                    onClick = { sessionSheetOpen = true },
-                    modifier = Modifier.testTag("advisor_sessions_btn")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .lumaLiquidGlass(
-                                shape = CircleShape,
-                                elevation = 2.dp,
-                                tintAlpha = if (luma.isDark) 0.54f else 0.80f,
-                                borderWidth = 0.7.dp
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LumaIcons.FormatListBulleted,
-                            contentDescription = "历史会话管理",
-                            tint = luma.textPrimary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        if (aiState.advisorSessions.isNotEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(15.dp)
-                                    .clip(CircleShape)
-                                    .background(luma.champagne),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = aiState.advisorSessions.size.coerceAtMost(99).toString(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = luma.fabContent,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                }
+                AdvisorHeaderCircleButton(
+                    icon = LumaIcons.FormatListBulleted,
+                    contentDescription = "历史会话管理",
+                    tint = luma.textPrimary,
+                    badgeCount = aiState.advisorSessions.size,
+                    testTag = "advisor_sessions_btn",
+                    onClick = { sessionSheetOpen = true }
+                )
 
-                IconButton(
-                    onClick = onOpenApiHub,
-                    modifier = Modifier.testTag("advisor_api_hub_btn")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .lumaLiquidGlass(
-                                shape = CircleShape,
-                                elevation = 2.dp,
-                                tintAlpha = if (luma.isDark) 0.54f else 0.80f,
-                                borderWidth = 0.7.dp
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LumaIcons.Tune,
-                            contentDescription = "AI 引擎中心",
-                            tint = luma.textPrimary,
-                            modifier = Modifier.size(17.dp)
-                        )
-                    }
-                }
+                AdvisorHeaderCircleButton(
+                    icon = LumaIcons.Tune,
+                    contentDescription = "AI 引擎中心",
+                    tint = luma.textPrimary,
+                    testTag = "advisor_api_hub_btn",
+                    onClick = onOpenApiHub
+                )
             }
         }
 
-        // Compact Engine + Context Scope + Financial Health Strip
+        // Compact Engine + Local Rule Instant Switch + Context Scope + Clear Scope Explanation
         LumaGlassCard(
             modifier = Modifier
                 .fillMaxWidth()
@@ -342,11 +304,14 @@ fun AiAdvisorScreen(
                             .weight(1f)
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { modelPickerOpen = true }
+                            .clickable {
+                                if (localMode) onToggleLocalRuleMode(false) else modelPickerOpen = true
+                            }
                             .padding(end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        val badgeTint = if (localMode) luma.incomeGreen else luma.champagne
                         Box(
                             modifier = Modifier
                                 .size(30.dp)
@@ -354,23 +319,23 @@ fun AiAdvisorScreen(
                                 .background(
                                     Brush.linearGradient(
                                         listOf(
-                                            luma.champagne.copy(alpha = 0.24f),
-                                            luma.champagne.copy(alpha = 0.08f)
+                                            badgeTint.copy(alpha = 0.24f),
+                                            badgeTint.copy(alpha = 0.08f)
                                         )
                                     )
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = LumaIcons.AutoAwesome,
+                                imageVector = if (localMode) LumaIcons.Speed else LumaIcons.AutoAwesome,
                                 contentDescription = null,
-                                tint = luma.champagne,
+                                tint = badgeTint,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = routeInfo.modelLabel,
+                                text = if (localMode) "本地智能规则 · 0ms 直出" else routeInfo.modelLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = luma.textPrimary,
@@ -378,35 +343,71 @@ fun AiAdvisorScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${routeInfo.providerTag} · 点此切换模型",
+                                text = if (localMode) "纯离线计算表格 · 点此切回 AI" else "${routeInfo.providerTag} · 点此切换模型",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = luma.champagne,
+                                color = badgeTint,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(luma.champagne.copy(alpha = 0.14f))
-                            .border(0.65.dp, luma.champagne.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenBatchOrganizer)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "一段话整理",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = luma.champagne,
-                            fontWeight = FontWeight.SemiBold
+                        // 1-Tap Quick Switch: 极速本地规则 vs AI 模型
+                        val localBtnBg by animateColorAsState(
+                            targetValue = if (localMode) luma.incomeGreen.copy(alpha = if (luma.isDark) 0.24f else 0.16f)
+                            else luma.subtleFill,
+                            animationSpec = tween(180),
+                            label = "local_rule_btn_bg"
                         )
+                        val localBtnBorder by animateColorAsState(
+                            targetValue = if (localMode) luma.incomeGreen.copy(alpha = 0.55f) else luma.glassBorderSubtle,
+                            animationSpec = tween(180),
+                            label = "local_rule_btn_border"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .testTag("advisor_local_rule_toggle")
+                                .minimumInteractiveComponentSize()
+                                .lumaTactilePress(onClick = { onToggleLocalRuleMode(!localMode) })
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(localBtnBg)
+                                .border(0.8.dp, localBtnBorder, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (localMode) "⚡ 本地规则中" else "⚡ 本地速算",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (localMode) luma.incomeGreen else luma.textSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(luma.champagne.copy(alpha = 0.14f))
+                                .border(0.65.dp, luma.champagne.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                                .clickable(onClick = onOpenBatchOrganizer)
+                                .padding(horizontal = 9.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "一段话整理",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.champagne,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
 
-                // Live Financial Health Snapshot + Context Scope Selector
+                // Live Financial Health Snapshot
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -423,6 +424,7 @@ fun AiAdvisorScreen(
                     )
                 }
 
+                // Data Scope Selector Chips
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -459,12 +461,47 @@ fun AiAdvisorScreen(
                         }
                     }
                 }
+
+                // Clear Dynamic Data-Scope Declaration (explicitly explains 轻量隐私 vs 本周期 vs 全年总览)
+                AnimatedContent(
+                    targetState = aiState.advisorContextScope,
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    label = "advisor_scope_desc"
+                ) { scope ->
+                    val isPrivacy = scope == AdvisorContextScope.MINIMAL
+                    val tint = if (isPrivacy) luma.incomeGreen else luma.textSecondary
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (isPrivacy) luma.incomeGreen.copy(alpha = if (luma.isDark) 0.12f else 0.08f)
+                                else luma.subtleFill.copy(alpha = 0.72f)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(if (isPrivacy) luma.incomeGreen else luma.champagne)
+                        )
+                        Text(
+                            text = scope.detailDescription,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tint,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
             }
         }
 
         Spacer(Modifier.height(10.dp))
 
-        // Chat Stream or Practical Financial Tool Showcase
+        // Chat Stream or Refined Airy 2x2 Bento Financial Toolbox
         LazyColumn(
             state = listState,
             modifier = Modifier
@@ -474,55 +511,164 @@ fun AiAdvisorScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (aiState.messages.isEmpty()) {
-                item(key = "advisor_welcome_tools") {
+                item(key = "advisor_welcome_bento") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "一键财务工具箱 · 支持 Markdown 表格分析",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = luma.textSecondary,
-                            fontWeight = FontWeight.Medium
-                        )
-                        quickTools.forEach { tool ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "快捷财务工具",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.textSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (localMode) "⚡ 点击即秒出离线表格" else "支持 Markdown 表格 · 多轮记忆",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (localMode) luma.incomeGreen else luma.textTertiary
+                            )
+                        }
+
+                        // 2x2 Airy Bento Glass Grid (visually balanced, breathable, 1-tap efficient)
+                        bentoTools.chunked(2).forEach { rowTools ->
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .lumaTactilePress(onClick = {
-                                        if (tool.isPurchaseCheck) {
-                                            purchaseDialogOpen = true
-                                        } else if (tool.prompt != null) {
-                                            onSendPrompt(tool.prompt)
-                                        }
-                                    })
-                                    .lumaLiquidGlass(
-                                        shape = RoundedCornerShape(16.dp),
-                                        elevation = 2.dp,
-                                        tintAlpha = if (luma.isDark) 0.50f else 0.78f,
-                                        borderWidth = 0.75.dp
-                                    )
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                rowTools.forEach { tool ->
+                                    val accent = when (tool.accentKind) {
+                                        1 -> luma.incomeGreen
+                                        2 -> luma.warningAmber
+                                        3 -> luma.expenseCoral
+                                        else -> luma.champagne
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .lumaTactilePress(onClick = {
+                                                if (tool.isPurchaseCheck) {
+                                                    purchaseDialogOpen = true
+                                                } else if (tool.prompt != null) {
+                                                    onSendPrompt(tool.prompt)
+                                                }
+                                            })
+                                            .lumaLiquidGlass(
+                                                shape = RoundedCornerShape(20.dp),
+                                                elevation = 2.dp,
+                                                tintAlpha = if (luma.isDark) 0.50f else 0.78f,
+                                                borderWidth = 0.75.dp
+                                            )
+                                            .padding(13.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(accent.copy(alpha = if (luma.isDark) 0.18f else 0.13f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = tool.icon,
+                                                    contentDescription = null,
+                                                    tint = accent,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = if (tool.isPurchaseCheck) "测算" else "生成",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = accent,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = tool.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = luma.textPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = tool.subtitle,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = luma.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Compact Featured Action Pill for Savings Goal Roadmap + Quick Local Instant Audit
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .lumaTactilePress(onClick = {
+                                    onSendPrompt("请结合我当前的储蓄率、净结余和心愿罐目标，用 Markdown 表格制定【存钱达标路线图】，测算保守/平衡/加速三档方案各自的达成周期与每月储蓄额。")
+                                })
+                                .lumaLiquidGlass(
+                                    shape = RoundedCornerShape(18.dp),
+                                    elevation = 2.dp,
+                                    tintAlpha = if (luma.isDark) 0.48f else 0.76f,
+                                    borderWidth = 0.75.dp
+                                )
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(luma.champagne.copy(alpha = 0.16f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = LumaIcons.Savings,
+                                        contentDescription = null,
+                                        tint = luma.champagne,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Column {
                                     Text(
-                                        text = tool.title,
+                                        text = "心愿存钱达标测算",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         color = luma.textPrimary
                                     )
                                     Text(
-                                        text = tool.subtitle,
+                                        text = "按储蓄率自动生成保守 / 平衡 / 加速路线图",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = luma.textSecondary
+                                        color = luma.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = if (tool.isPurchaseCheck) "测算 →" else "生成 →",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = luma.champagne,
-                                    fontWeight = FontWeight.SemiBold
-                                )
                             }
+                            Text(
+                                text = "测算 →",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.champagne,
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
                     }
                 }
@@ -639,7 +785,7 @@ fun AiAdvisorScreen(
             }
         }
 
-        // Compact Follow-up Tool Strip when already chatting (easy access to Buy-Decision & Table views)
+        // Compact Follow-up Tool Strip when already chatting
         if (aiState.messages.isNotEmpty() && !aiState.isAdvisorStreaming) {
             Row(
                 modifier = Modifier
@@ -651,7 +797,8 @@ fun AiAdvisorScreen(
                 listOf(
                     "买前冷静评估" to null,
                     "用表格总结" to "请把刚才的重点分析整理成一张精炼的 Markdown 表格，方便我直接对照执行。",
-                    "给3条省钱行动" to "结合刚才的讨论，给我 3 条下周就能落地、量化到具体金额的行动步骤。"
+                    "给3条省钱行动" to "结合刚才的讨论，给我 3 条下周就能落地、量化到具体金额的行动步骤。",
+                    "账户资产一览" to "请帮我汇总当前所有账户余额、负债情况和净资产健康度。"
                 ).forEach { (label, prompt) ->
                     Box(
                         modifier = Modifier
@@ -674,12 +821,12 @@ fun AiAdvisorScreen(
             }
         }
 
-        // Liquid Glass Input Bar (Send morphs into Stop button during streaming)
+        // Liquid Glass Input Bar — dynamically collapses bottom padding to 8.dp when IME opens (zero gap!)
         val canSend = inputText.isNotBlank() && !aiState.isAdvisorStreaming
         val actionBg by animateColorAsState(
             targetValue = when {
                 aiState.isAdvisorStreaming -> luma.expenseCoral
-                canSend -> luma.fabContainer
+                canSend -> if (localMode) luma.incomeGreen else luma.fabContainer
                 else -> luma.subtleFill
             },
             animationSpec = tween(220),
@@ -688,7 +835,7 @@ fun AiAdvisorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 104.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = inputBarBottomPad)
                 .lumaLiquidGlass(
                     shape = RoundedCornerShape(28.dp),
                     elevation = 10.dp,
@@ -704,7 +851,11 @@ fun AiAdvisorScreen(
                 onValueChange = { inputText = it },
                 placeholder = {
                     Text(
-                        text = if (memoryRounds > 0) "继续追问，顾问记得前文…" else "问问顾问：收支对照表、预算或买前评估…",
+                        text = when {
+                            localMode -> "⚡ 本地规则速算：问餐饮、买前评估、漏财或预算…"
+                            memoryRounds > 0 -> "继续追问，顾问记得前文…"
+                            else -> "问问顾问：收支对照表、预算或买前评估…"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = luma.textTertiary,
                         maxLines = 1,
@@ -751,7 +902,8 @@ fun AiAdvisorScreen(
                 Icon(
                     imageVector = if (aiState.isAdvisorStreaming) LumaIcons.Close else Icons.AutoMirrored.Rounded.Send,
                     contentDescription = if (aiState.isAdvisorStreaming) "停止生成" else "发送问题",
-                    tint = if (aiState.isAdvisorStreaming) Color.White else if (canSend) luma.fabContent else luma.textTertiary,
+                    tint = if (aiState.isAdvisorStreaming || (localMode && canSend)) Color.White
+                    else if (canSend) luma.fabContent else luma.textTertiary,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -795,6 +947,76 @@ fun AiAdvisorScreen(
             onSubmitPrompt = onSendPrompt,
             onDismiss = { purchaseDialogOpen = false }
         )
+    }
+}
+
+/**
+ * Cleanly aligned 48dp touch-target circular glass header action button with an optional
+ * sibling count badge rendered OUTSIDE the circular glass clip so the badge is never cut or split.
+ */
+@Composable
+private fun AdvisorHeaderCircleButton(
+    icon: ImageVector,
+    contentDescription: String,
+    tint: Color,
+    testTag: String,
+    badgeCount: Int = 0,
+    onClick: () -> Unit
+) {
+    val luma = LocalLumaColors.current
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.testTag(testTag)
+    ) {
+        Box(
+            modifier = Modifier.size(44.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .lumaLiquidGlass(
+                        shape = CircleShape,
+                        elevation = 2.dp,
+                        tintAlpha = if (luma.isDark) 0.56f else 0.84f,
+                        borderWidth = 0.8.dp
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = tint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (badgeCount > 0) {
+                val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = (-1).dp, y = 1.dp)
+                        .clip(CircleShape)
+                        .background(luma.champagne)
+                        .border(1.5.dp, if (luma.isDark) Color(0xFF161B26) else Color.White, CircleShape)
+                        .padding(horizontal = if (badgeText.length > 1) 4.dp else 0.dp)
+                        .size(width = if (badgeText.length > 1) 22.dp else 17.dp, height = 17.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            lineHeight = 10.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = luma.fabContent,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 

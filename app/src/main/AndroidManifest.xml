@@ -181,9 +181,10 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Share payment screenshot directly into LumaLedger -->
-            <intent-filter>
+            <!-- Share single or multiple screenshots directly from Android floating screenshot preview or gallery -->
+            <intent-filter android:label="@string/share_screenshot_label">
                 <action android:name="android.intent.action.SEND" />
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
             </intent-filter>
