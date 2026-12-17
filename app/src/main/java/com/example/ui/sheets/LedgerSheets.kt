@@ -645,7 +645,8 @@ fun RefundOffsetDialog(
     accounts: List<AccountEntity>,
     privacyMask: Boolean,
     onConfirmRefund: (refundAmountCny: Double, receiveAccountId: Long, note: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onConfirmRefundWithCollapse: ((refundAmountCny: Double, receiveAccountId: Long, note: String, collapseIfFullShortTerm: Boolean) -> Unit)? = null
 ) {
     val luma = LocalLumaColors.current
     val remainingRefundable = MoneyMath.roundCents((expenseTx.amountCny - expenseTx.refundedAmountCny).coerceAtLeast(0.0))
@@ -656,6 +657,17 @@ fun RefundOffsetDialog(
         mutableLongStateOf(expenseTx.accountId)
     }
     var noteStr by remember(expenseTx.id) { mutableStateOf("退款冲抵 · ${expenseTx.note.ifBlank { FinanceCatalog.findCategory(expenseTx.categoryId).name }}") }
+
+    val parsedAmt = MoneyMath.roundCents(amountStr.toDoubleOrNull() ?: 0.0)
+    val eligibleShortTermFull = remember(expenseTx.id, parsedAmt, selectedAccId) {
+        com.example.data.FinanceRepository.shouldCollapseShortTermFullRefund(
+            expense = expenseTx,
+            refundAmountCny = parsedAmt,
+            receiveAccountId = selectedAccId,
+            refundTimestampMs = System.currentTimeMillis()
+        )
+    }
+    var collapseShortTerm by remember(expenseTx.id) { mutableStateOf(true) }
 
     val refundProgressLabel = if (expenseTx.refundedAmountCny > 0.0) {
         "已退 ${formatMoney(expenseTx.refundedAmountCny, privacyMask)} · 还可退 ${formatMoney(remainingRefundable, privacyMask)}"
@@ -677,11 +689,15 @@ fun RefundOffsetDialog(
                 modifier = Modifier.weight(1f)
             )
             LumaPrimaryButton(
-                text = "确认冲抵",
+                text = if (eligibleShortTermFull && collapseShortTerm) "直接抵消原账" else "确认冲抵",
                 onClick = {
                     val amt = MoneyMath.roundCents(amountStr.toDoubleOrNull() ?: 0.0)
                     if (amt > 0.0 && amt <= remainingRefundable + 0.001) {
-                        onConfirmRefund(amt, selectedAccId, noteStr)
+                        if (onConfirmRefundWithCollapse != null) {
+                            onConfirmRefundWithCollapse(amt, selectedAccId, noteStr, collapseShortTerm)
+                        } else {
+                            onConfirmRefund(amt, selectedAccId, noteStr)
+                        }
                         onDismiss()
                     }
                 },
@@ -692,7 +708,7 @@ fun RefundOffsetDialog(
         }
     ) {
         Text(
-            text = "支持退回任意自定义账户或分批退到多个账户，系统自动累计冲抵原消费净支出，不虚增收入。",
+            text = "短期全额原路退款可直接抵消原消费记录并回滚余额；部分退款或退至其他账户则按冲抵流水留痕，不虚增收入。",
             style = MaterialTheme.typography.bodySmall,
             color = luma.textSecondary
         )
@@ -715,11 +731,48 @@ fun RefundOffsetDialog(
                 )
             }
         }
-        LumaTextField(
-            value = noteStr,
-            onValueChange = { noteStr = it },
-            label = "退款说明"
-        )
+        if (eligibleShortTermFull) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(luma.incomeGreen.copy(alpha = if (collapseShortTerm) 0.14f else 0.06f))
+                    .border(
+                        width = 0.8.dp,
+                        color = if (collapseShortTerm) luma.incomeGreen.copy(alpha = 0.45f) else luma.glassBorderSubtle,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .clickable { collapseShortTerm = !collapseShortTerm }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "全额原路退款直接抵消（清理原消费）",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (collapseShortTerm) luma.incomeGreen else luma.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "72 小时内同一件消费全额退回原账户，直接消除流水、避免账本一买一退杂乱",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.textSecondary
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = collapseShortTerm,
+                    onCheckedChange = { collapseShortTerm = it }
+                )
+            }
+        }
+        if (!eligibleShortTermFull || !collapseShortTerm) {
+            LumaTextField(
+                value = noteStr,
+                onValueChange = { noteStr = it },
+                label = "退款说明"
+            )
+        }
     }
 }
 

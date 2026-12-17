@@ -128,7 +128,8 @@ fun TransactionMemorySection(
     attachments: List<TransactionMediaAttachment>,
     onAttachmentsChange: (next: List<TransactionMediaAttachment>, removed: List<TransactionMediaAttachment>) -> Unit,
     bridge: MemoryVaultUiBridge,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenFullscreen: (() -> Unit)? = null
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
@@ -138,6 +139,7 @@ fun TransactionMemorySection(
     var isBusyIngesting by remember { mutableStateOf(false) }
     var pendingCaptureFile by remember { mutableStateOf<File?>(null) }
     var pendingCaptureIsVideo by remember { mutableStateOf(false) }
+    var cameraStudioVideoMode by remember { mutableStateOf<Boolean?>(null) }
     var lightboxInitialId by remember { mutableStateOf<String?>(null) }
     val latestAttachments by rememberUpdatedState(attachments)
 
@@ -225,7 +227,7 @@ fun TransactionMemorySection(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            launchCameraAction(pendingCaptureIsVideo)
+            cameraStudioVideoMode = pendingCaptureIsVideo
         } else {
             bridge.onShowWarningToast("未授予相机权限，无法直接拍摄，你仍可从相册导入")
         }
@@ -254,7 +256,7 @@ fun TransactionMemorySection(
         val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         if (hasPerm) {
-            launchCameraAction(isVideo)
+            cameraStudioVideoMode = isVideo
         } else {
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
         }
@@ -322,28 +324,60 @@ fun TransactionMemorySection(
                     )
                 }
             }
-            if (attachments.isNotEmpty() || isBusyIngesting) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(luma.champagne.copy(alpha = 0.14f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    if (isBusyIngesting) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(10.dp),
-                            strokeWidth = 1.6.dp,
-                            color = luma.champagne
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (attachments.isNotEmpty() || isBusyIngesting) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(luma.champagne.copy(alpha = 0.14f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        if (isBusyIngesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(10.dp),
+                                strokeWidth = 1.6.dp,
+                                color = luma.champagne
+                            )
+                        }
+                        Text(
+                            text = if (isBusyIngesting) "转存中…" else "${attachments.size} 份记忆",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.champagne,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
-                    Text(
-                        text = if (isBusyIngesting) "转存中…" else "${attachments.size} 份记忆",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.champagne,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                }
+                if (onOpenFullscreen != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(luma.glassSurface)
+                            .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                            .clickable(onClick = onOpenFullscreen)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("memory_open_fullscreen_btn")
+                    ) {
+                        Icon(
+                            imageVector = LumaIcons.OpenInFull,
+                            contentDescription = "全屏随笔",
+                            tint = luma.sapphire,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "全屏随笔",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.sapphire,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
             }
         }
@@ -500,31 +534,33 @@ fun TransactionMemorySection(
             }
         }
 
-        // Vault Location & Isolation Footer
+        // Vault Location & Isolation Footer (high-contrast frosted capsule)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .background(luma.subtleFill.copy(alpha = 0.65f))
-                .padding(horizontal = 10.dp, vertical = 7.dp),
+                .background(luma.glassSurface)
+                .border(0.8.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                .padding(horizontal = 11.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Icon(
                     imageVector = LumaIcons.FolderShield,
                     contentDescription = null,
                     tint = luma.incomeGreen,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(16.dp)
                 )
                 Text(
                     text = bridge.vaultLocationDesc,
                     style = MaterialTheme.typography.labelSmall,
-                    color = luma.textSecondary,
+                    color = luma.textPrimary,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -535,14 +571,36 @@ fun TransactionMemorySection(
                 color = luma.champagne,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .clip(RoundedCornerShape(8.dp))
                     .clickable { treePickerLauncher.launch(null) }
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
             )
         }
     }
 
-    // Full-screen HDR / Motion Photo / Video Lightbox
+    // Configurable In-App CameraX Studio (Photo / Live Motion Photo / 720P-4K / HLG & HDR10 Video)
+    cameraStudioVideoMode?.let { startWithVideo ->
+        LumaCameraStudioDialog(
+            initialVideoMode = startWithVideo,
+            tempDir = bridge.mediaVaultManager.captureTempDir(),
+            onCapturedFile = { capturedFile, isVid ->
+                isBusyIngesting = true
+                try {
+                    bridge.onIngestCapturedTempFile(capturedFile, isVid)?.let { att ->
+                        onAttachmentsChange(latestAttachments + att, emptyList())
+                    }
+                } finally {
+                    isBusyIngesting = false
+                }
+            },
+            onFallbackSystemCamera = { isVid -> launchCameraAction(isVid) },
+            onShowToast = { msg, _ -> bridge.onShowWarningToast(msg) },
+            onDismiss = { cameraStudioVideoMode = null }
+        )
+    }
+
+    // Full-screen HDR / Dolby Vision / Motion Photo / Video Lightbox
     lightboxInitialId?.let { activeId ->
         MediaLightboxViewer(
             visualAttachments = visualAttachments,
@@ -774,8 +832,12 @@ private fun VaultVisualThumbnailCard(
                 if (attachment.isMotionPhoto) {
                     TinyMediaOverlayPill(text = "LIVE", bg = Color.Black.copy(alpha = 0.65f), fg = Color.White)
                 }
-                if (attachment.hasHdrGainmap) {
-                    TinyMediaOverlayPill(text = "HDR", bg = luma.champagne.copy(alpha = 0.90f), fg = Color.White)
+                if (attachment.hasNativeHdr) {
+                    TinyMediaOverlayPill(
+                        text = attachment.hdrBadgeLabel.ifBlank { "HDR" },
+                        bg = if (attachment.isDolbyVision) Color(0xFF7B4DFF).copy(alpha = 0.92f) else luma.champagne.copy(alpha = 0.92f),
+                        fg = Color.White
+                    )
                 }
                 if (attachment.isVideo && attachment.durationMs > 0L) {
                     TinyMediaOverlayPill(

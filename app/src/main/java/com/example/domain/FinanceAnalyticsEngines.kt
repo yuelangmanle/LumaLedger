@@ -383,6 +383,14 @@ data class TagStat(
     val topCategoryId: String
 )
 
+data class TimeTrendPoint(
+    val key: String,
+    val axisLabel: String,
+    val fullLabel: String,
+    val amount: Double,
+    val txCount: Int
+)
+
 object HabitAnalyticsEngine {
 
     private class CentsCountAcc(var cents: Long = 0L, var count: Int = 0)
@@ -391,6 +399,94 @@ object HabitAnalyticsEngine {
         "EXPENSE" -> tx.netExpenseCny
         "INCOME" -> if (tx.type == "INCOME") tx.amountCny else 0.0
         else -> 0.0
+    }
+
+    /**
+     * Computes chronological time-series trend buckets:
+     * - Year mode ([isYearMode] == true): 12 monthly buckets (`1月`..`12月`) in [selectedYear].
+     * - Cycle mode ([isYearMode] == false): daily buckets spanning [cycle.startMillis..cycle.endMillis].
+     * Optionally scoped to a specific [categoryIdFilter] (using canonical category id mapping)
+     * so users can inspect how any single category fluctuates over time!
+     */
+    fun computeTimeTrendSeries(
+        periodTxs: List<TransactionEntity>,
+        targetType: String,
+        isYearMode: Boolean,
+        cycle: BillingCycleRange,
+        selectedYear: Int,
+        categoryIdFilter: String? = null
+    ): List<TimeTrendPoint> {
+        val scoped = periodTxs.filter { tx ->
+            if (tx.type != targetType) return@filter false
+            if (categoryIdFilter != null && canonicalCategoryId(tx, targetType) != categoryIdFilter) {
+                return@filter false
+            }
+            flowAmount(tx, targetType) > 0.0
+        }
+
+        val cal = Calendar.getInstance()
+        if (isYearMode) {
+            val monthCents = LongArray(12)
+            val monthCounts = IntArray(12)
+            for (tx in scoped) {
+                cal.timeInMillis = tx.timestamp
+                if (cal.get(Calendar.YEAR) != selectedYear) continue
+                val mIdx = cal.get(Calendar.MONTH).coerceIn(0, 11)
+                monthCents[mIdx] += MoneyMath.toCents(flowAmount(tx, targetType))
+                monthCounts[mIdx]++
+            }
+            return List(12) { mIdx ->
+                val monthNum = mIdx + 1
+                TimeTrendPoint(
+                    key = "${selectedYear}-${monthNum}",
+                    axisLabel = "${monthNum}月",
+                    fullLabel = "${selectedYear}年${monthNum}月",
+                    amount = MoneyMath.fromCents(monthCents[mIdx]),
+                    txCount = monthCounts[mIdx]
+                )
+            }
+        }
+
+        val byDay = HashMap<Long, CentsCountAcc>(cycle.totalDays + 2)
+        for (tx in scoped) {
+            val dayFloor = BillingCycleRange.dayStartMillisWith(cal, tx.timestamp)
+            val cents = MoneyMath.toCents(flowAmount(tx, targetType))
+            val acc = byDay[dayFloor]
+            if (acc == null) {
+                byDay[dayFloor] = CentsCountAcc(cents, 1)
+            } else {
+                acc.cents += cents
+                acc.count++
+            }
+        }
+
+        cal.timeInMillis = cycle.startMillis
+        cal.set(Calendar.HOUR_OF_DAY, 0)
+        cal.set(Calendar.MINUTE, 0)
+        cal.set(Calendar.SECOND, 0)
+        cal.set(Calendar.MILLISECOND, 0)
+
+        val totalDays = cycle.totalDays.coerceIn(1, 32)
+        return List(totalDays) { idx ->
+            if (idx > 0) {
+                cal.add(Calendar.DAY_OF_MONTH, 1)
+                cal.set(Calendar.HOUR_OF_DAY, 0)
+                cal.set(Calendar.MINUTE, 0)
+                cal.set(Calendar.SECOND, 0)
+                cal.set(Calendar.MILLISECOND, 0)
+            }
+            val dayFloor = cal.timeInMillis
+            val m = cal.get(Calendar.MONTH) + 1
+            val d = cal.get(Calendar.DAY_OF_MONTH)
+            val entry = byDay[dayFloor]
+            TimeTrendPoint(
+                key = "${m}-${d}",
+                axisLabel = if (d == 1 || idx == 0) "${m}/${d}" else "${d}日",
+                fullLabel = "${m}月${d}日",
+                amount = entry?.let { MoneyMath.fromCents(it.cents) } ?: 0.0,
+                txCount = entry?.count ?: 0
+            )
+        }
     }
 
     fun computePercentDelta(current: Double, baseline: Double): Double? {

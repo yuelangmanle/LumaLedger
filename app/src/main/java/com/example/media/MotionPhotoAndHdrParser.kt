@@ -4,9 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -290,12 +293,144 @@ object MotionPhotoParser {
     }
 }
 
+object HdrMetadataDetector {
+
+    /**
+     * Pure cross-OEM HDR photo detector operating on header XMP/EXIF/MPF bytes + API 34 gainmap signal.
+     * Recognizes Google/Android Ultra HDR (ISO 21496-1 / hdrgm), Apple HDRGainMap, Xiaomi MiHDR,
+     * OPPO/OnePlus OplusHDR, Samsung SEFT HDR, vivo/iQOO & Honor HDR metadata.
+     */
+    fun detectPhotoHdrFormatFromHeader(headerAscii: String, hasApi34Gainmap: Boolean = false): String {
+        if (hasApi34Gainmap) return "ULTRA_HDR"
+        if (headerAscii.contains("hdrgm:GainMap", ignoreCase = true) ||
+            headerAscii.contains("HDRGainMap", ignoreCase = true) ||
+            headerAscii.contains("urn:iso:std:iso:ts:21496", ignoreCase = true) ||
+            headerAscii.contains("tmapGainMap", ignoreCase = true)
+        ) {
+            return "ULTRA_HDR"
+        }
+        val oemMarkers = listOf(
+            "MiHDR", "XM_HDR", "xiaomi:hdr", "com.xiaomi.hdr",
+            "OplusHDR", "oppo:hdr", "oplus:hdr",
+            "vivo:hdr", "Samsung_HDR", "honor:hdr", "huawei:hdr",
+            "Item:Semantic=\"GainMap\"", "Semantic=\"GainMap\""
+        )
+        if (oemMarkers.any { headerAscii.contains(it, ignoreCase = true) }) {
+            return "OEM_HDR"
+        }
+        return ""
+    }
+
+    /**
+     * Pure HDR Video / Dolby Vision classifier across MediaExtractor MIME, ColorTransfer, and codec hints.
+     */
+    fun classifyVideoHdrFormat(
+        mime: String?,
+        colorTransfer: Int,
+        codecsHint: String? = null,
+        hasHdr10PlusMeta: Boolean = false
+    ): String {
+        val m = mime.orEmpty().lowercase()
+        val c = codecsHint.orEmpty().lowercase()
+        if (m.contains("dolby-vision") || c.contains("dvhe") || c.contains("dvh1") || c.contains("dolby")) {
+            return "DOLBY_VISION"
+        }
+        if (hasHdr10PlusMeta || c.contains("hdr10+") || c.contains("st2094")) {
+            return "HDR10_PLUS"
+        }
+        if (colorTransfer == 6) { // MediaFormat.COLOR_TRANSFER_ST2084
+            return "HDR10"
+        }
+        if (colorTransfer == 7) { // MediaFormat.COLOR_TRANSFER_HLG
+            return "HLG"
+        }
+        return ""
+    }
+}
+
+/**
+ * Standard Google Motion Photo v2 XMP muxer for CameraX Live Capture and Motion Photo re-muxing after compression.
+ */
+object MotionPhotoMuxer {
+    fun muxJpegWithMotionVideo(jpegFile: File, mp4File: File, destFile: File): Long {
+        if (!jpegFile.exists() || !mp4File.exists() || mp4File.length() <= 1024L) return -1L
+        val jpegBytes = jpegFile.readBytes()
+        val mp4Bytes = mp4File.readBytes()
+        if (jpegBytes.size < 4 || jpegBytes[0] != 0xFF.toByte() || jpegBytes[1] != 0xD8.toByte()) {
+            return -1L
+        }
+
+        val xmpBody = buildMotionPhotoXmp(mp4Bytes.size.toLong())
+        val xmpNamespace = "http://ns.adobe.com/xap/1.0/\u0000".toByteArray(StandardCharsets.US_ASCII)
+        val xmpPayload = xmpNamespace + xmpBody.toByteArray(StandardCharsets.UTF_8)
+        val segmentLen = xmpPayload.size + 2
+        if (segmentLen > 65530) return -1L
+
+        val out = ByteArrayOutputStream(jpegBytes.size + segmentLen + 4 + mp4Bytes.size)
+        // Write SOI
+        out.write(0xFF)
+        out.write(0xD8)
+        // Write APP1 XMP segment
+        out.write(0xFF)
+        out.write(0xE1)
+        out.write((segmentLen shr 8) and 0xFF)
+        out.write(segmentLen and 0xFF)
+        out.write(xmpPayload)
+        // Write rest of JPEG (skip SOI 2 bytes)
+        out.write(jpegBytes, 2, jpegBytes.size - 2)
+        val mp4Offset = out.size().toLong()
+        // Append MP4 trailer
+        out.write(mp4Bytes)
+
+        val merged = out.toByteArray()
+        FileOutputStream(destFile).use { fos ->
+            fos.write(merged)
+            fos.flush()
+        }
+        return mp4Offset
+    }
+
+    private fun buildMotionPhotoXmp(videoLengthBytes: Long): String {
+        return """
+            <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+            <x:xmpmeta xmlns:x="adobe:ns:meta/">
+             <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+              <rdf:Description rdf:about=""
+               xmlns:Camera="http://ns.google.com/photos/1.0/camera/"
+               xmlns:GCamera="http://ns.google.com/photos/1.0/camera/"
+               xmlns:Container="http://ns.google.com/photos/1.0/container/"
+               xmlns:Item="http://ns.google.com/photos/1.0/container/item/"
+               GCamera:MotionPhoto="1"
+               GCamera:MotionPhotoVersion="1"
+               GCamera:MicroVideo="1"
+               GCamera:MicroVideoVersion="1"
+               GCamera:MicroVideoOffset="$videoLengthBytes">
+               <Container:Directory>
+                <rdf:Seq>
+                 <rdf:li rdf:parseType="Resource">
+                  <Container:Item Item:Mime="image/jpeg" Item:Semantic="Primary"/>
+                 </rdf:li>
+                 <rdf:li rdf:parseType="Resource">
+                  <Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="$videoLengthBytes"/>
+                 </rdf:li>
+                </rdf:Seq>
+               </Container:Directory>
+              </rdf:Description>
+             </rdf:RDF>
+            </x:xmpmeta>
+            <?xpacket end="w"?>
+        """.trimIndent()
+    }
+}
+
 data class MediaProbeMetadata(
     val width: Int = 0,
     val height: Int = 0,
     val durationMs: Long = 0L,
     val hasHdrGainmap: Boolean = false,
-    val motionVideoOffsetBytes: Long = -1L
+    val motionVideoOffsetBytes: Long = -1L,
+    val hdrFormat: String = "",
+    val colorTransfer: Int = 0
 )
 
 object MediaProbeHelper {
@@ -307,7 +442,7 @@ object MediaProbeHelper {
         val height = opts.outHeight.coerceAtLeast(0)
         val motionOffset = MotionPhotoParser.detectVideoStartOffset(file)
 
-        val hasGainmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+        val api34Gainmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             runCatching {
                 val src = ImageDecoder.createSource(file)
                 val decoded = ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
@@ -325,20 +460,18 @@ object MediaProbeHelper {
                 decoded.recycle()
                 gain
             }.getOrDefault(false)
-        } else {
-            // Check XMP hdrgm namespace marker on pre-API34 devices for visual badge
-            runCatching {
-                FileInputStream(file).use { fis ->
-                    val buf = ByteArray(min(file.length(), 196 * 1024L).toInt())
-                    val n = fis.read(buf)
-                    if (n > 0) {
-                        val ascii = String(buf, 0, n, StandardCharsets.ISO_8859_1)
-                        ascii.contains("hdrgm:GainMap", ignoreCase = true) ||
-                            ascii.contains("HDRGainMap", ignoreCase = true)
-                    } else false
-                }
-            }.getOrDefault(false)
-        }
+        } else false
+
+        val headerAscii = runCatching {
+            FileInputStream(file).use { fis ->
+                val buf = ByteArray(min(file.length(), 256 * 1024L).toInt())
+                val n = fis.read(buf)
+                if (n > 0) String(buf, 0, n, StandardCharsets.ISO_8859_1) else ""
+            }
+        }.getOrDefault("")
+
+        val hdrFormat = HdrMetadataDetector.detectPhotoHdrFormatFromHeader(headerAscii, api34Gainmap)
+        val hasNativeHdr = hdrFormat.isNotBlank()
 
         val durationMs = if (motionOffset > 0L) {
             runCatching {
@@ -357,34 +490,93 @@ object MediaProbeHelper {
             width = width,
             height = height,
             durationMs = durationMs,
-            hasHdrGainmap = hasGainmap,
-            motionVideoOffsetBytes = motionOffset
+            hasHdrGainmap = hasNativeHdr,
+            motionVideoOffsetBytes = motionOffset,
+            hdrFormat = hdrFormat
         )
     }
 
     fun probeVideoFile(file: File): MediaProbeMetadata {
         val retriever = MediaMetadataRetriever()
-        return try {
+        var w = 0
+        var h = 0
+        var duration = 0L
+        var colorTransfer = 0
+        var mime: String? = null
+        var codecsHint: String? = null
+        var hasHdr10Plus = false
+
+        try {
             retriever.setDataSource(file.absolutePath)
-            val duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
-            val colorTransfer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER)?.toIntOrNull() ?: 0
-            } else 0
-            // MediaFormat.COLOR_TRANSFER_HLG == 7, COLOR_TRANSFER_ST2084 == 6
-            val isHdrVideo = colorTransfer == 6 || colorTransfer == 7
-            MediaProbeMetadata(
-                width = w,
-                height = h,
-                durationMs = duration,
-                hasHdrGainmap = isHdrVideo
-            )
+            duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                colorTransfer = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER)?.toIntOrNull() ?: 0
+            }
         } catch (_: Exception) {
-            MediaProbeMetadata()
         } finally {
             runCatching { retriever.release() }
         }
+
+        // Inspect tracks cleanly with MediaExtractor to identify Dolby Vision, HDR10+, HDR10, HLG
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val trackMime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (trackMime.startsWith("video/", ignoreCase = true) || trackMime.contains("dolby-vision", ignoreCase = true)) {
+                    mime = trackMime
+                    if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                        colorTransfer = format.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && format.containsKey("hdr10-plus-info")) {
+                        hasHdr10Plus = true
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && format.containsKey(MediaFormat.KEY_CODECS_STRING)) {
+                        codecsHint = format.getString(MediaFormat.KEY_CODECS_STRING)
+                    }
+                    if (trackMime.contains("dolby-vision", ignoreCase = true)) {
+                        break
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { extractor.release() }
+        }
+
+        // Also scan initial container header bytes for Dolby Vision boxes (`dvcC`/`dvvC`/`dvhe`/`dvh1`) if extractor reported generic mime
+        if (mime == null || !mime.contains("dolby-vision", ignoreCase = true)) {
+            val containerAscii = runCatching {
+                FileInputStream(file).use { fis ->
+                    val buf = ByteArray(min(file.length(), 128 * 1024L).toInt())
+                    val n = fis.read(buf)
+                    if (n > 0) String(buf, 0, n, StandardCharsets.ISO_8859_1) else ""
+                }
+            }.getOrDefault("")
+            if (containerAscii.contains("dvhe") || containerAscii.contains("dvh1") ||
+                containerAscii.contains("dvcC") || containerAscii.contains("dvvC")
+            ) {
+                codecsHint = "${codecsHint.orEmpty()} dvhe"
+            }
+        }
+
+        val hdrFormat = HdrMetadataDetector.classifyVideoHdrFormat(
+            mime = mime,
+            colorTransfer = colorTransfer,
+            codecsHint = codecsHint,
+            hasHdr10PlusMeta = hasHdr10Plus
+        )
+        return MediaProbeMetadata(
+            width = w,
+            height = h,
+            durationMs = duration,
+            hasHdrGainmap = hdrFormat.isNotBlank(),
+            hdrFormat = hdrFormat,
+            colorTransfer = colorTransfer
+        )
     }
 
     fun probeAudioFile(file: File): MediaProbeMetadata {

@@ -1597,6 +1597,68 @@ object LumaIcons {
             }
         )
     }
+    val OpenInFull: ImageVector by lazy {
+        strokeIcon("OpenInFull", 1.95f) {
+            moveTo(14.5f, 4.5f); lineTo(19.5f, 4.5f); lineTo(19.5f, 9.5f)
+            moveTo(19.2f, 4.8f); lineTo(13.6f, 10.4f)
+            moveTo(9.5f, 19.5f); lineTo(4.5f, 19.5f); lineTo(4.5f, 14.5f)
+            moveTo(4.8f, 19.2f); lineTo(10.4f, 13.6f)
+        }
+    }
+    val CloseFullscreen: ImageVector by lazy {
+        strokeIcon("CloseFullscreen", 1.95f) {
+            moveTo(18.5f, 9.5f); lineTo(14.5f, 9.5f); lineTo(14.5f, 5.5f)
+            moveTo(14.8f, 9.2f); lineTo(19.5f, 4.5f)
+            moveTo(5.5f, 14.5f); lineTo(9.5f, 14.5f); lineTo(9.5f, 18.5f)
+            moveTo(9.2f, 14.8f); lineTo(4.5f, 19.5f)
+        }
+    }
+    val Compress: ImageVector by lazy {
+        duotoneIcon(
+            name = "Compress",
+            fillPath = {
+                roundRectPath(4.5f, 9.8f, 19.5f, 14.2f, 1.5f)
+            },
+            strokePath = {
+                moveTo(5f, 10f); lineTo(19f, 10f)
+                moveTo(5f, 14f); lineTo(19f, 14f)
+                moveTo(12f, 3.6f); lineTo(12f, 9f)
+                moveTo(9.5f, 6.6f); lineTo(12f, 9.2f); lineTo(14.5f, 6.6f)
+                moveTo(12f, 20.4f); lineTo(12f, 15f)
+                moveTo(9.5f, 17.4f); lineTo(12f, 14.8f); lineTo(14.5f, 17.4f)
+            }
+        )
+    }
+    val FlashOn: ImageVector by lazy {
+        duotoneIcon(
+            name = "FlashOn",
+            fillPath = {
+                moveTo(13.2f, 3.5f); lineTo(6.6f, 13f); lineTo(11.6f, 13f)
+                lineTo(10.6f, 20.5f); lineTo(17.4f, 11f); lineTo(12.4f, 11f); close()
+            },
+            strokePath = {
+                moveTo(13.2f, 3.5f); lineTo(6.6f, 13f); lineTo(11.6f, 13f)
+                lineTo(10.6f, 20.5f); lineTo(17.4f, 11f); lineTo(12.4f, 11f); close()
+            }
+        )
+    }
+    val FlashOff: ImageVector by lazy {
+        strokeIcon("FlashOff") {
+            moveTo(4.2f, 4.2f); lineTo(19.8f, 19.8f)
+            moveTo(13.2f, 3.5f); lineTo(10.4f, 7.6f)
+            moveTo(8.2f, 10.8f); lineTo(6.6f, 13f); lineTo(11.6f, 13f); lineTo(10.8f, 19.6f)
+            moveTo(14.2f, 15.2f); lineTo(17.4f, 11f); lineTo(13.6f, 11f)
+        }
+    }
+    val FlipCamera: ImageVector by lazy {
+        strokeIcon("FlipCamera") {
+            moveTo(5.8f, 9.2f); arcTo(7f, 7f, 0f, false, true, 17.8f, 7.6f)
+            moveTo(18.2f, 4.8f); lineTo(18f, 7.9f); lineTo(14.9f, 7.6f)
+            moveTo(18.2f, 14.8f); arcTo(7f, 7f, 0f, false, true, 6.2f, 16.4f)
+            moveTo(5.8f, 19.2f); lineTo(6f, 16.1f); lineTo(9.1f, 16.4f)
+            circlePath(12f, 12f, 2.2f)
+        }
+    }
 
     /**
      * 37 curated icons available for built-in and custom user categories.

@@ -91,7 +91,8 @@ fun ProfileHubScreen(
     onRestoreBackup: (Uri) -> Unit,
     vaultLocationDesc: String = "",
     isMigratingMediaVault: Boolean = false,
-    onChangeVaultTreeUri: (Uri?) -> Unit = {}
+    onChangeVaultTreeUri: (Uri?) -> Unit = {},
+    onOpenFileManager: () -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
@@ -470,6 +471,20 @@ fun ProfileHubScreen(
                         )
                     }
                 }
+                Spacer(Modifier.height(10.dp))
+                val mediaCount = remember(state.allTransactions) {
+                    state.allTransactions.sumOf { tx ->
+                        if (tx.mediaAttachmentsJson.isBlank()) 0 else tx.parsedMediaAttachments.size
+                    }
+                }
+                LumaPrimaryButton(
+                    text = if (mediaCount > 0) "打开记忆媒体文件管理（$mediaCount 份）" else "打开记忆媒体文件管理",
+                    icon = LumaIcons.PhotoLibrary,
+                    onClick = onOpenFileManager,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_media_file_manager_btn")
+                )
             }
         }
 

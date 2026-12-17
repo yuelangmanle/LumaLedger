@@ -51,6 +51,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -148,6 +149,7 @@ fun LedgerScreen(
     onDeleteQuickTemplate: (QuickTemplateEntity) -> Unit,
     onDeleteTx: (TransactionEntity) -> Unit,
     onRefundOffset: (TransactionEntity, Double, Long, String) -> Unit,
+    onRefundOffsetWithCollapse: ((TransactionEntity, Double, Long, String, Boolean) -> Unit)? = null,
     onBulkUpdateCategory: (Set<Long>, String) -> Unit,
     onBulkMoveAccount: (Set<Long>, Long) -> Unit,
     onBulkAddTags: (Set<Long>, List<String>) -> Unit,
@@ -1194,7 +1196,7 @@ fun LedgerScreen(
         )
     }
 
-    // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal (Liquid Glass)
+    // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal (Liquid Glass + Fullscreen Expandable)
     inspectingTx?.let { rawTx ->
         val tx = remember(rawTx.id, state.allTransactions) {
             state.allTransactions.firstOrNull { it.id == rawTx.id } ?: rawTx
@@ -1206,22 +1208,49 @@ fun LedgerScreen(
         var detailAttachments by remember(tx.id, tx.mediaAttachmentsJson) {
             mutableStateOf(tx.parsedMediaAttachments)
         }
+        var isInspectFullscreen by remember(tx.id) { mutableStateOf(false) }
         val hasUnsavedJournal = detailJournalBody.trim() != tx.journalBody.trim()
         val dismissInspectWithSave: () -> Unit = {
             if (hasUnsavedJournal) {
                 onUpdateTransactionMemory(tx, detailJournalBody, detailAttachments, emptyList())
             }
+            isInspectFullscreen = false
             inspectingTx = null
         }
 
-        LumaGlassDialog(
-            title = tx.note.ifBlank { cat.name },
-            eyebrow = "TRANSACTION DETAIL · ${cat.name}",
-            subtitle = "账户：$accName · ${entrySourceLabel(tx.entrySource)}",
-            icon = cat.icon,
-            iconTint = cat.color,
-            onDismiss = dismissInspectWithSave
-        ) {
+        val detailInnerContent: @Composable () -> Unit = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(luma.glassSurface)
+                        .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                        .clickable { isInspectFullscreen = !isInspectFullscreen }
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("tx_detail_fullscreen_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (isInspectFullscreen) LumaIcons.CloseFullscreen else LumaIcons.OpenInFull,
+                        contentDescription = if (isInspectFullscreen) "收起全屏" else "全屏展开",
+                        tint = luma.sapphire,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = if (isInspectFullscreen) "收起弹窗" else "全屏展开",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.sapphire,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1318,7 +1347,10 @@ fun LedgerScreen(
                         detailAttachments = next
                         onUpdateTransactionMemory(tx, detailJournalBody, next, removed)
                     },
-                    bridge = memoryBridge
+                    bridge = memoryBridge,
+                    onOpenFullscreen = if (!isInspectFullscreen) {
+                        { isInspectFullscreen = true }
+                    } else null
                 )
                 if (hasUnsavedJournal) {
                     LumaPrimaryButton(
@@ -1404,6 +1436,98 @@ fun LedgerScreen(
                 )
             }
         }
+
+        if (isInspectFullscreen) {
+            androidx.compose.ui.window.Dialog(
+                onDismissRequest = dismissInspectWithSave,
+                properties = androidx.compose.ui.window.DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false
+                )
+            ) {
+                com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect()
+                BackHandler { isInspectFullscreen = false }
+                com.example.ui.components.LumaAmbientBackdrop {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .statusBarsPadding()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(luma.glassSurface)
+                                    .border(0.8.dp, luma.glassBorderSubtle, CircleShape)
+                                    .clickable { dismissInspectWithSave() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = LumaIcons.Close,
+                                    contentDescription = "关闭详情",
+                                    tint = luma.textPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = tx.note.ifBlank { cat.name },
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = luma.textPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${cat.name} · $accName · ${entrySourceLabel(tx.entrySource)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .weight(1f),
+                            contentPadding = PaddingValues(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 4.dp,
+                                bottom = navBottomPadding + 32.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item {
+                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    detailInnerContent()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            LumaGlassDialog(
+                title = tx.note.ifBlank { cat.name },
+                eyebrow = "TRANSACTION DETAIL · ${cat.name}",
+                subtitle = "账户：$accName · ${entrySourceLabel(tx.entrySource)}",
+                icon = cat.icon,
+                iconTint = cat.color,
+                onDismiss = dismissInspectWithSave
+            ) {
+                detailInnerContent()
+            }
+        }
     }
 
     // Auxiliary Heavy-User Modals & Sheets
@@ -1478,6 +1602,9 @@ fun LedgerScreen(
             accounts = state.accounts,
             privacyMask = state.prefs.privacyMask,
             onConfirmRefund = { amt, accId, noteStr -> onRefundOffset(expTx, amt, accId, noteStr) },
+            onConfirmRefundWithCollapse = onRefundOffsetWithCollapse?.let { cb ->
+                { amt, accId, noteStr, collapse -> cb(expTx, amt, accId, noteStr, collapse) }
+            },
             onDismiss = { refundTargetTx = null }
         )
     }

@@ -32,7 +32,9 @@ data class TransactionMediaAttachment(
     val hasHdrGainmap: Boolean = false,
     val motionVideoOffsetBytes: Long = -1L,
     val sizeBytes: Long = 0L,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val hdrFormat: String = "",
+    val colorTransfer: Int = 0
 ) {
     val isMotionPhoto: Boolean
         get() = kind == MediaKind.MOTION_PHOTO && motionVideoOffsetBytes > 0L
@@ -45,6 +47,23 @@ data class TransactionMediaAttachment(
 
     val isVisualMedia: Boolean
         get() = kind == MediaKind.PHOTO || kind == MediaKind.MOTION_PHOTO || kind == MediaKind.VIDEO
+
+    val hasNativeHdr: Boolean
+        get() = hasHdrGainmap || hdrFormat.isNotBlank()
+
+    val isDolbyVision: Boolean
+        get() = hdrFormat.equals("DOLBY_VISION", ignoreCase = true)
+
+    val hdrBadgeLabel: String
+        get() = when (hdrFormat.uppercase(Locale.US)) {
+            "DOLBY_VISION" -> "杜比视界"
+            "HDR10_PLUS" -> "HDR10+"
+            "HDR10" -> "HDR10"
+            "HLG" -> "HLG HDR"
+            "ULTRA_HDR" -> "Ultra HDR"
+            "OEM_HDR" -> "原生 HDR"
+            else -> if (hasHdrGainmap) "原生 HDR" else ""
+        }
 
     fun formattedDuration(): String {
         val totalSeconds = (durationMs / 1000L).coerceAtLeast(0L)
@@ -67,6 +86,8 @@ data class TransactionMediaAttachment(
         put("motionVideoOffsetBytes", motionVideoOffsetBytes)
         put("sizeBytes", sizeBytes)
         put("createdAt", createdAt)
+        put("hdrFormat", hdrFormat)
+        put("colorTransfer", colorTransfer)
     }
 
     companion object {
@@ -87,7 +108,9 @@ data class TransactionMediaAttachment(
                 hasHdrGainmap = obj.optBoolean("hasHdrGainmap", false),
                 motionVideoOffsetBytes = obj.optLong("motionVideoOffsetBytes", -1L),
                 sizeBytes = obj.optLong("sizeBytes", 0L),
-                createdAt = obj.optLong("createdAt", 0L)
+                createdAt = obj.optLong("createdAt", 0L),
+                hdrFormat = obj.optString("hdrFormat", ""),
+                colorTransfer = obj.optInt("colorTransfer", 0)
             )
         }
     }

@@ -278,6 +278,25 @@ class FinanceRepository(
         return count
     }
 
+    suspend fun replaceCompressedAttachments(
+        updatedById: Map<String, com.example.media.TransactionMediaAttachment>
+    ): Int {
+        if (updatedById.isEmpty()) return 0
+        return db.withTransaction {
+            val txsWithMedia = dao.getAllTransactionsOnce().filter { it.mediaAttachmentsJson.isNotBlank() }
+            val updatedList = txsWithMedia.mapNotNull { tx ->
+                val atts = tx.parsedMediaAttachments
+                if (atts.none { it.id in updatedById }) return@mapNotNull null
+                val nextAtts = atts.map { updatedById[it.id] ?: it }
+                tx.copy(mediaAttachmentsJson = com.example.media.TransactionMediaCodec.encode(nextAtts))
+            }
+            if (updatedList.isNotEmpty()) {
+                dao.updateTransactions(updatedList)
+            }
+            updatedList.size
+        }
+    }
+
     suspend fun deleteTransaction(tx: TransactionEntity) {
         db.withTransaction {
             deletePersistedTxInternal(tx.id)
@@ -306,6 +325,37 @@ class FinanceRepository(
         return true
     }
 
+    sealed class RefundOffsetOutcome {
+        data class RecordedOffset(val refundTx: TransactionEntity) : RefundOffsetOutcome()
+        data class CollapsedShortTermExpense(
+            val collapsedExpenseId: Long,
+            val collapsedAmountCny: Double,
+            val note: String
+        ) : RefundOffsetOutcome()
+    }
+
+    companion object {
+        const val SHORT_TERM_REFUND_WINDOW_MS: Long = 72L * 3600_000L
+
+        /**
+         * Returns true when a refund is a 100% full refund back to the exact same account within
+         * the short-term purchase window (72h) and no partial refund was previously recorded,
+         * meaning cancelling/deleting the original expense leaves a cleaner ledger with exact balances.
+         */
+        fun shouldCollapseShortTermFullRefund(
+            expense: TransactionEntity,
+            refundAmountCny: Double,
+            receiveAccountId: Long,
+            refundTimestampMs: Long
+        ): Boolean {
+            if (expense.type != "EXPENSE") return false
+            if (expense.refundedAmountCny > 0.01) return false
+            if (receiveAccountId != expense.accountId) return false
+            if (refundAmountCny < expense.amountCny - 0.01) return false
+            return kotlin.math.abs(refundTimestampMs - expense.timestamp) <= SHORT_TERM_REFUND_WINDOW_MS
+        }
+    }
+
     /**
      * Records a refund that offsets an existing expense without inflating total income or spending.
      * Credits the receiving account balance and increases [TransactionEntity.refundedAmountCny] on the target.
@@ -316,6 +366,28 @@ class FinanceRepository(
         receiveAccountId: Long,
         note: String = ""
     ): TransactionEntity? {
+        return when (
+            val outcome = recordRefundOffsetDetailed(
+                originalExpenseId = originalExpenseId,
+                refundAmountCny = refundAmountCny,
+                receiveAccountId = receiveAccountId,
+                note = note,
+                collapseIfFullShortTerm = false
+            )
+        ) {
+            is RefundOffsetOutcome.RecordedOffset -> outcome.refundTx
+            else -> null
+        }
+    }
+
+    suspend fun recordRefundOffsetDetailed(
+        originalExpenseId: Long,
+        refundAmountCny: Double,
+        receiveAccountId: Long,
+        note: String = "",
+        collapseIfFullShortTerm: Boolean = true,
+        refundTimestampMs: Long = System.currentTimeMillis()
+    ): RefundOffsetOutcome? {
         return db.withTransaction {
             val fresh = dao.getTransactionById(originalExpenseId) ?: return@withTransaction null
             if (fresh.type != "EXPENSE") return@withTransaction null
@@ -328,6 +400,22 @@ class FinanceRepository(
                 ?: accounts.firstOrNull { it.id == fresh.accountId }?.id
                 ?: accounts.firstOrNull()?.id
                 ?: return@withTransaction null
+
+            if (collapseIfFullShortTerm &&
+                shouldCollapseShortTermFullRefund(
+                    expense = fresh,
+                    refundAmountCny = actualRefund,
+                    receiveAccountId = safeAccId,
+                    refundTimestampMs = refundTimestampMs
+                )
+            ) {
+                deletePersistedTxInternal(fresh.id)
+                return@withTransaction RefundOffsetOutcome.CollapsedShortTermExpense(
+                    collapsedExpenseId = fresh.id,
+                    collapsedAmountCny = actualRefund,
+                    note = fresh.note
+                )
+            }
 
             val updatedRefunded = MoneyMath.roundCents((fresh.refundedAmountCny + actualRefund).coerceAtMost(fresh.amountCny))
             dao.updateTransaction(fresh.copy(refundedAmountCny = updatedRefunded))
@@ -345,7 +433,7 @@ class FinanceRepository(
                     note = note.trim().ifBlank {
                         "退款冲抵：${fresh.note.ifBlank { FinanceCatalog.findCategory(fresh.categoryId).name }}"
                     }.take(200),
-                    timestamp = System.currentTimeMillis(),
+                    timestamp = refundTimestampMs,
                     entrySource = "REFUND_OFFSET",
                     tagsCsv = fresh.tagsCsv,
                     refundTargetTxId = fresh.id,
@@ -354,7 +442,7 @@ class FinanceRepository(
             )
             val newId = dao.insertTransaction(refundTx)
             applyBalanceDelta(refundTx, sign = 1.0)
-            refundTx.copy(id = newId)
+            RefundOffsetOutcome.RecordedOffset(refundTx.copy(id = newId))
         }
     }
 
@@ -1125,8 +1213,9 @@ class FinanceRepository(
     }
 
     /**
-     * Atomically toggles a challenge step AND books the real account transfer / expense
-     * (or reverses it on uncheck) so account balances always stay 100% aligned with challenge check-ins.
+     * Atomically toggles a challenge step AND books the real account transfer / expense on check-in.
+     * On uncheck/undo, cancels and deletes the original check-in transaction directly (offset/vanish)
+     * rather than cluttering the ledger with a noisy reverse transaction.
      */
     suspend fun toggleChallengeStepWithFunding(
         challenge: SavingsChallengeEntity,
@@ -1147,7 +1236,7 @@ class FinanceRepository(
             true
         }
         val total = MoneyMath.roundCents(completed.sumOf { idx -> amounts.getOrElse(idx) { 0.0 } })
-        var flowSummary = if (isNowCompleted) "仅打卡记进度" else "已撤销打卡"
+        var flowSummary = if (isNowCompleted) "仅打卡记进度" else "已取消该格打卡进度"
 
         db.withTransaction {
             dao.updateSavingsChallenge(
@@ -1156,7 +1245,35 @@ class FinanceRepository(
                     totalSaved = total
                 )
             )
-            if (stepAmt <= 0.0 || mode == com.example.domain.SavingsFundingMode.BOOKKEEPING_ONLY) {
+            if (stepAmt <= 0.0) {
+                return@withTransaction
+            }
+
+            val stepLabel = "第${stepIndex + 1}格"
+            if (!isNowCompleted) {
+                // Undo check-in: cancel & remove the original check-in transaction directly so no clutter remains!
+                val exactNote = "存钱挑战打卡：${challenge.title}($stepLabel)"
+                val matchedTx = dao.getAllTransactionsOnce()
+                    .filter { tx ->
+                        tx.entrySource == "SAVINGS_CHALLENGE" && (
+                            tx.note == exactNote ||
+                                (tx.tagsCsv.contains("存钱挑战") &&
+                                    tx.note.contains(challenge.title) &&
+                                    tx.note.contains(stepLabel) &&
+                                    kotlin.math.abs(tx.amountCny - stepAmt) < 0.01)
+                            )
+                    }
+                    .maxWithOrNull(compareBy<TransactionEntity> { it.timestamp }.thenBy { it.id })
+                if (matchedTx != null) {
+                    deletePersistedTxInternal(matchedTx.id)
+                    flowSummary = "已直接抵消原打卡流水并回滚余额"
+                } else {
+                    flowSummary = "已取消该格打卡进度（无关联流水需清理）"
+                }
+                return@withTransaction
+            }
+
+            if (mode == com.example.domain.SavingsFundingMode.BOOKKEEPING_ONLY) {
                 return@withTransaction
             }
 
@@ -1166,41 +1283,38 @@ class FinanceRepository(
             val resolvedLedgerId = ledgerId.takeIf { it > 0L }
                 ?: dao.getLedgersOnce().firstOrNull { it.isDefault }?.id
                 ?: 1L
-            val stepLabel = "第${stepIndex + 1}格"
 
             val txToInsert: TransactionEntity? = when (mode) {
                 com.example.domain.SavingsFundingMode.TRANSFER -> {
                     if (srcAcc != null && dstAcc != null && srcAcc.id != dstAcc.id) {
-                        val fromAcc = if (isNowCompleted) srcAcc else dstAcc
-                        val toAcc = if (isNowCompleted) dstAcc else srcAcc
-                        flowSummary = "${fromAcc.name} → ${toAcc.name}"
+                        flowSummary = "${srcAcc.name} → ${dstAcc.name}"
                         TransactionEntity(
                             ledgerId = resolvedLedgerId,
-                            accountId = fromAcc.id,
-                            targetAccountId = toAcc.id,
+                            accountId = srcAcc.id,
+                            targetAccountId = dstAcc.id,
                             type = "TRANSFER",
                             amountCny = stepAmt,
                             originalAmount = stepAmt,
                             currencyCode = "CNY",
                             exchangeRate = 1.0,
                             categoryId = "transfer",
-                            note = if (isNowCompleted) "存钱挑战打卡：${challenge.title}($stepLabel)" else "撤销挑战打卡：${challenge.title}($stepLabel)",
+                            note = "存钱挑战打卡：${challenge.title}($stepLabel)",
                             timestamp = System.currentTimeMillis(),
                             entrySource = "SAVINGS_CHALLENGE",
                             tagsCsv = "存钱挑战"
                         )
                     } else if (srcAcc != null) {
-                        flowSummary = if (isNowCompleted) "从 ${srcAcc.name} 扣款" else "退回至 ${srcAcc.name}"
+                        flowSummary = "从 ${srcAcc.name} 扣款"
                         TransactionEntity(
                             ledgerId = resolvedLedgerId,
                             accountId = srcAcc.id,
-                            type = if (isNowCompleted) "EXPENSE" else "INCOME",
+                            type = "EXPENSE",
                             amountCny = stepAmt,
                             originalAmount = stepAmt,
                             currencyCode = "CNY",
                             exchangeRate = 1.0,
-                            categoryId = if (isNowCompleted) "other_exp" else "other_inc",
-                            note = if (isNowCompleted) "存钱挑战打卡：${challenge.title}($stepLabel)" else "撤销挑战打卡：${challenge.title}($stepLabel)",
+                            categoryId = "other_exp",
+                            note = "存钱挑战打卡：${challenge.title}($stepLabel)",
                             timestamp = System.currentTimeMillis(),
                             entrySource = "SAVINGS_CHALLENGE",
                             tagsCsv = "存钱挑战"
@@ -1209,17 +1323,17 @@ class FinanceRepository(
                 }
                 com.example.domain.SavingsFundingMode.EXPENSE -> {
                     if (srcAcc != null) {
-                        flowSummary = if (isNowCompleted) "从 ${srcAcc.name} 扣款" else "退回至 ${srcAcc.name}"
+                        flowSummary = "从 ${srcAcc.name} 扣款"
                         TransactionEntity(
                             ledgerId = resolvedLedgerId,
                             accountId = srcAcc.id,
-                            type = if (isNowCompleted) "EXPENSE" else "INCOME",
+                            type = "EXPENSE",
                             amountCny = stepAmt,
                             originalAmount = stepAmt,
                             currencyCode = "CNY",
                             exchangeRate = 1.0,
-                            categoryId = if (isNowCompleted) "other_exp" else "other_inc",
-                            note = if (isNowCompleted) "存钱挑战打卡：${challenge.title}($stepLabel)" else "撤销挑战打卡：${challenge.title}($stepLabel)",
+                            categoryId = "other_exp",
+                            note = "存钱挑战打卡：${challenge.title}($stepLabel)",
                             timestamp = System.currentTimeMillis(),
                             entrySource = "SAVINGS_CHALLENGE",
                             tagsCsv = "存钱挑战"
@@ -1295,6 +1409,10 @@ class FinanceRepository(
                     val fresh = best.expenseTx
                     val actualRefund = MoneyMath.roundCents(record.amount.coerceIn(0.0, best.remainingRefundable))
                     if (actualRefund > 0.0) {
+                        if (shouldCollapseShortTermFullRefund(fresh, actualRefund, targetAccountId, record.createdAt)) {
+                            deletePersistedTxInternal(fresh.id)
+                            return@withTransaction 0L
+                        }
                         val updatedRefunded = MoneyMath.roundCents((fresh.refundedAmountCny + actualRefund).coerceAtMost(fresh.amountCny))
                         dao.updateTransaction(fresh.copy(refundedAmountCny = updatedRefunded))
                         val refundTx = normalizeTx(
@@ -1416,6 +1534,11 @@ class FinanceRepository(
                     val fresh = best.expenseTx
                     val actualRefund = MoneyMath.roundCents(pending.amount.coerceIn(0.0, best.remainingRefundable))
                     if (actualRefund > 0.0) {
+                        if (shouldCollapseShortTermFullRefund(fresh, actualRefund, targetAccountId, pending.createdAt)) {
+                            deletePersistedTxInternal(fresh.id)
+                            dao.deletePendingAutoRecordById(recordId)
+                            return@withTransaction 0L to pending
+                        }
                         val updatedRefunded = MoneyMath.roundCents((fresh.refundedAmountCny + actualRefund).coerceAtMost(fresh.amountCny))
                         dao.updateTransaction(fresh.copy(refundedAmountCny = updatedRefunded))
                         val refundTx = normalizeTx(
@@ -1522,6 +1645,12 @@ class FinanceRepository(
                         val fresh = best.expenseTx
                         val actualRefund = MoneyMath.roundCents(pending.amount.coerceIn(0.0, best.remainingRefundable))
                         if (actualRefund > 0.0) {
+                            if (shouldCollapseShortTermFullRefund(fresh, actualRefund, matchedAccountId, pending.createdAt)) {
+                                deletePersistedTxInternal(fresh.id)
+                                dao.deletePendingAutoRecordById(pending.id)
+                                count++
+                                return@forEach
+                            }
                             val updatedRefunded = MoneyMath.roundCents((fresh.refundedAmountCny + actualRefund).coerceAtMost(fresh.amountCny))
                             dao.updateTransaction(fresh.copy(refundedAmountCny = updatedRefunded))
                             val refundTx = normalizeTx(

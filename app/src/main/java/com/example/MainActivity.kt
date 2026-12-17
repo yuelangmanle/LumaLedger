@@ -155,6 +155,8 @@ class MainActivity : FragmentActivity() {
             val voiceElapsedMs by viewModel.voiceElapsedMs.collectAsStateWithLifecycle()
             val voiceWaveformBars by viewModel.voiceWaveformBars.collectAsStateWithLifecycle()
             val isMigratingMediaVault by viewModel.isMigratingMediaVault.collectAsStateWithLifecycle()
+            val fileManagerOpen by viewModel.fileManagerOpen.collectAsStateWithLifecycle()
+            val vaultCompressionProgress by viewModel.vaultCompressionProgress.collectAsStateWithLifecycle()
 
             val vaultLocationDesc = remember(dashboard.prefs.mediaVaultTreeUri) {
                 viewModel.activeMediaVaultDescription()
@@ -275,7 +277,7 @@ class MainActivity : FragmentActivity() {
                 } else {
                     val anyFullScreenOpen = apiHubOpen || ruleStudioOpen || autoAccountingHubOpen ||
                         ledgerPreferencesOpen || gestureStudioOpen || changelogOpen ||
-                        dualPhoneSyncOpen || apiSyncOpen
+                        dualPhoneSyncOpen || apiSyncOpen || fileManagerOpen
                     val anyModalOpen = quickEntryVisible || updateDialogOpen ||
                         pendingApilotImport != null || pendingSharedImages.isNotEmpty() ||
                         pendingSharedBalances.isNotEmpty() || anyFullScreenOpen
@@ -332,6 +334,7 @@ class MainActivity : FragmentActivity() {
                                                 onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
                                                 onDeleteTx = viewModel::deleteTransaction,
                                                 onRefundOffset = viewModel::recordRefundOffset,
+                                                onRefundOffsetWithCollapse = viewModel::recordRefundOffsetWithCollapse,
                                                 onBulkUpdateCategory = viewModel::bulkUpdateCategory,
                                                 onBulkMoveAccount = viewModel::bulkMoveAccount,
                                                 onBulkAddTags = viewModel::bulkAddTags,
@@ -374,7 +377,8 @@ class MainActivity : FragmentActivity() {
                                                 onEditTx = { tx -> viewModel.openQuickEntry(QuickEntryTab.MANUAL, tx) },
                                                 onDeleteTx = viewModel::deleteTransaction,
                                                 onRefundOffset = viewModel::recordRefundOffset,
-                                                onSettleReimburse = viewModel::settleReimbursement
+                                                onSettleReimburse = viewModel::settleReimbursement,
+                                                onRefundOffsetWithCollapse = viewModel::recordRefundOffsetWithCollapse
                                             )
 
                                             MainTab.AI_ADVISOR -> AiAdvisorScreen(
@@ -449,7 +453,8 @@ class MainActivity : FragmentActivity() {
                                                 onRestoreBackup = viewModel::restoreJsonBackupFromUri,
                                                 vaultLocationDesc = vaultLocationDesc,
                                                 isMigratingMediaVault = isMigratingMediaVault,
-                                                onChangeVaultTreeUri = viewModel::setAndMigrateMediaVaultTree
+                                                onChangeVaultTreeUri = viewModel::setAndMigrateMediaVaultTree,
+                                                onOpenFileManager = viewModel::openFileManager
                                             )
                                         }
                                     }
@@ -651,6 +656,17 @@ class MainActivity : FragmentActivity() {
                                 coordinator = viewModel.apiSyncCoordinator,
                                 onShowToast = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
                                 onDismiss = viewModel::closeApiSync
+                            )
+                        }
+
+                        LumaFullScreenPageOverlay(visible = fileManagerOpen) {
+                            com.example.ui.screens.MediaVaultManagerScreen(
+                                allTransactions = dashboard.allTransactions,
+                                mediaVaultManager = viewModel.mediaVaultManager,
+                                vaultLocationDesc = vaultLocationDesc,
+                                compressionProgress = vaultCompressionProgress,
+                                onCompressAttachments = viewModel::compressVaultAttachments,
+                                onDismiss = viewModel::closeFileManager
                             )
                         }
 

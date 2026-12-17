@@ -9,6 +9,8 @@ import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.os.Build
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -69,6 +71,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -123,15 +127,17 @@ fun MediaLightboxViewer(
     var showChrome by remember { mutableStateOf(true) }
     var currentZoomScale by remember(pagerState.currentPage) { mutableFloatStateOf(1f) }
     var dismissDragY by remember { mutableFloatStateOf(0f) }
+    var softwareHdrBoost by remember(currentItem.id) { mutableStateOf(false) }
 
-    // Enable hardware Ultra HDR window color mode dynamically when viewing HDR media
+    // Enable hardware Ultra HDR window color mode dynamically when viewing native HDR OR SDR boost
+    val needsHdrWindow = currentItem.hasNativeHdr || softwareHdrBoost
     val activity = remember(context) { context.findActivity() }
-    DisposableEffect(activity, currentItem.hasHdrGainmap) {
+    DisposableEffect(activity, needsHdrWindow) {
         val win = activity?.window
         val prevMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && win != null) {
             win.colorMode
         } else 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && win != null && currentItem.hasHdrGainmap) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && win != null && needsHdrWindow) {
             runCatching { win.colorMode = ActivityInfo.COLOR_MODE_HDR }
         }
         onDispose {
@@ -178,6 +184,7 @@ fun MediaLightboxViewer(
                             attachment = item,
                             isCurrentPage = isCurrentPage,
                             mediaVaultManager = mediaVaultManager,
+                            applySoftwareHdrBoost = !item.hasNativeHdr && softwareHdrBoost,
                             onZoomChanged = { z ->
                                 if (isCurrentPage) currentZoomScale = z
                             },
@@ -232,19 +239,42 @@ fun MediaLightboxViewer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (currentItem.hasHdrGainmap) {
+                        if (currentItem.hasNativeHdr) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(luma.champagne.copy(alpha = 0.25f))
-                                    .border(0.8.dp, luma.champagne.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                    .background(luma.champagne.copy(alpha = 0.28f))
+                                    .border(0.8.dp, luma.champagne.copy(alpha = 0.78f), RoundedCornerShape(10.dp))
                                     .padding(horizontal = 9.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "HDR 增强",
+                                    text = "${currentItem.hdrBadgeLabel} · 原生",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.champagne,
                                     fontWeight = FontWeight.Bold
+                                )
+                            }
+                        } else if (!currentItem.isVideo) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (softwareHdrBoost) luma.champagne.copy(alpha = 0.28f)
+                                        else Color.White.copy(alpha = 0.14f)
+                                    )
+                                    .border(
+                                        0.8.dp,
+                                        if (softwareHdrBoost) luma.champagne else Color.White.copy(alpha = 0.35f),
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .clickable { softwareHdrBoost = !softwareHdrBoost }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = if (softwareHdrBoost) "HDR 增强 · 开" else "SDR · HDR 增强",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (softwareHdrBoost) luma.champagne else Color.White,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
@@ -336,6 +366,7 @@ private fun LightboxImageOrMotionPage(
     attachment: TransactionMediaAttachment,
     isCurrentPage: Boolean,
     mediaVaultManager: MediaVaultManager,
+    applySoftwareHdrBoost: Boolean,
     onZoomChanged: (Float) -> Unit,
     onVerticalDragUpdate: (Float) -> Unit,
     onVerticalDismiss: () -> Unit,
@@ -472,10 +503,26 @@ private fun LightboxImageOrMotionPage(
                     translationY = panOffset.y + dismissDragY
                 }
 
+            val hdrColorFilter = remember(applySoftwareHdrBoost) {
+                if (!applySoftwareHdrBoost) null
+                else {
+                    // Gentle highlight crispness + tonal micro-contrast only for SDR photos
+                    val m = ColorMatrix().apply {
+                        setToSaturation(1.08f)
+                    }
+                    val arr = m.values
+                    arr[0] *= 1.07f; arr[4] = 4f
+                    arr[6] *= 1.07f; arr[9] = 4f
+                    arr[12] *= 1.07f; arr[14] = 4f
+                    ColorFilter.colorMatrix(m)
+                }
+            }
+
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = attachment.displayName,
                 contentScale = ContentScale.Fit,
+                colorFilter = hdrColorFilter,
                 modifier = contentModifier
             )
 
@@ -676,14 +723,13 @@ private fun LightboxVideoPage(
             ) {
                 AndroidView(
                     factory = { ctx ->
-                        TextureView(ctx).apply {
-                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-                                    val s = Surface(surface)
+                        SurfaceView(ctx).apply {
+                            holder.addCallback(object : SurfaceHolder.Callback {
+                                override fun surfaceCreated(surfaceHolder: SurfaceHolder) {
                                     runCatching {
                                         val mp = MediaPlayer().apply {
                                             setDataSource(videoFile!!.absolutePath)
-                                            setSurface(s)
+                                            setDisplay(surfaceHolder)
                                             val v = if (isMuted) 0f else 1f
                                             setVolume(v, v)
                                             setOnPreparedListener {
@@ -699,6 +745,11 @@ private fun LightboxVideoPage(
                                                 }
                                                 false
                                             }
+                                            setOnVideoSizeChangedListener { _, w, h ->
+                                                if (w > 0 && h > 0 && isPlaying) {
+                                                    firstFrameRendered = true
+                                                }
+                                            }
                                             setOnCompletionListener {
                                                 isPlaying = false
                                                 currentPosMs = 0
@@ -709,17 +760,18 @@ private fun LightboxVideoPage(
                                     }
                                 }
 
-                                override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
-                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                override fun surfaceChanged(
+                                    surfaceHolder: SurfaceHolder,
+                                    format: Int,
+                                    width: Int,
+                                    height: Int
+                                ) = Unit
+
+                                override fun surfaceDestroyed(surfaceHolder: SurfaceHolder) {
                                     runCatching { mediaPlayerRef?.release() }
                                     mediaPlayerRef = null
-                                    return true
                                 }
-
-                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                                    if (!firstFrameRendered) firstFrameRendered = true
-                                }
-                            }
+                            })
                         }
                     },
                     modifier = Modifier.fillMaxSize()

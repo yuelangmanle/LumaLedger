@@ -103,7 +103,8 @@ fun StatsScreen(
     onEditTx: (TransactionEntity) -> Unit,
     onDeleteTx: (TransactionEntity) -> Unit,
     onRefundOffset: (TransactionEntity, Double, Long, String) -> Unit,
-    onSettleReimburse: (TransactionEntity, Long) -> Unit
+    onSettleReimburse: (TransactionEntity, Long) -> Unit,
+    onRefundOffsetWithCollapse: ((TransactionEntity, Double, Long, String, Boolean) -> Unit)? = null
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
@@ -117,6 +118,7 @@ fun StatsScreen(
     var filterCategoryId by remember { mutableStateOf<String?>(null) }
     var filterTag by remember { mutableStateOf<String?>(null) }
     var filterExpanded by remember { mutableStateOf(false) }
+    var trendCategoryFilter by remember { mutableStateOf<String?>(null) }
 
     var drillDownCatId by remember { mutableStateOf<String?>(null) }
     var drillDownTag by remember { mutableStateOf<String?>(null) }
@@ -514,7 +516,20 @@ fun StatsScreen(
                     onDrillDownCategory = { stat -> handleSliceDrillDown(stat.category.id) },
                     centerTitle = if (hasActiveFilter) activeFilterLabel else if (flowTypeIdx == 0) "总净支出" else "总收入",
                     centerAmount = formatMoney(comparison.currentTotal, state.prefs.privacyMask),
-                    privacyMask = state.prefs.privacyMask
+                    privacyMask = state.prefs.privacyMask,
+                    timeTrendTxs = basePeriodTxs,
+                    isYearMode = periodIdx == 1,
+                    flowTargetType = targetType,
+                    activeCycle = state.activeCycle,
+                    selectedYear = state.selectedYear,
+                    allPeriodCategories = allPeriodCategories,
+                    trendCategoryId = filterCategoryId ?: trendCategoryFilter,
+                    onSelectTrendCategory = { nextCat ->
+                        trendCategoryFilter = nextCat
+                        if (filterCategoryId != null && filterCategoryId != nextCat) {
+                            filterCategoryId = nextCat
+                        }
+                    }
                 )
             }
         }
@@ -900,6 +915,9 @@ fun StatsScreen(
             privacyMask = state.prefs.privacyMask,
             onConfirmRefund = { amt, accId, noteStr ->
                 onRefundOffset(expenseTx, amt, accId, noteStr)
+            },
+            onConfirmRefundWithCollapse = onRefundOffsetWithCollapse?.let { cb ->
+                { amt, accId, noteStr, collapse -> cb(expenseTx, amt, accId, noteStr, collapse) }
             },
             onDismiss = { refundTargetTx = null }
         )

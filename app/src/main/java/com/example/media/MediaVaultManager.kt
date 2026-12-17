@@ -279,7 +279,9 @@ class MediaVaultManager(private val context: Context) {
             hasHdrGainmap = probe.hasHdrGainmap,
             motionVideoOffsetBytes = probe.motionVideoOffsetBytes,
             sizeBytes = sizeBytes,
-            createdAt = System.currentTimeMillis()
+            createdAt = System.currentTimeMillis(),
+            hdrFormat = probe.hdrFormat,
+            colorTransfer = probe.colorTransfer
         )
     }
 
@@ -330,6 +332,37 @@ class MediaVaultManager(private val context: Context) {
             val file = resolveReadableFile(attachment) ?: return@withContext null
             MediaProbeHelper.extractVideoPosterFrame(file)
         }
+
+    suspend fun overwriteAttachmentFile(
+        existing: TransactionMediaAttachment,
+        compressedTempFile: File,
+        updatedMeta: TransactionMediaAttachment
+    ): Result<TransactionMediaAttachment> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(compressedTempFile.exists() && compressedTempFile.length() > 0L) { "压缩后文件无效" }
+            if (existing.vaultUriString.isNotBlank()) {
+                val uri = Uri.parse(existing.vaultUriString)
+                FileInputStream(compressedTempFile).use { input ->
+                    appContext.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                        copyStream(input, output)
+                    } ?: appContext.contentResolver.openOutputStream(uri, "w")?.use { output ->
+                        copyStream(input, output)
+                    } ?: error("无法覆盖外部目录媒体文件")
+                }
+            } else {
+                val destFile = File(internalVaultRoot(), existing.vaultFileName)
+                FileInputStream(compressedTempFile).use { input ->
+                    FileOutputStream(destFile, false).use { output ->
+                        copyStream(input, output)
+                    }
+                }
+            }
+            // Clear stale playback caches after overwrite
+            File(playbackCacheDir(), "cache_${existing.vaultFileName}").delete()
+            File(playbackCacheDir(), "motion_${existing.id}_${existing.motionVideoOffsetBytes}.mp4").delete()
+            updatedMeta.copy(sizeBytes = compressedTempFile.length())
+        }
+    }
 
     suspend fun deleteAttachment(attachment: TransactionMediaAttachment) = withContext(Dispatchers.IO) {
         runCatching {

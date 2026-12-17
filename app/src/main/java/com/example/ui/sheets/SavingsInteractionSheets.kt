@@ -711,64 +711,72 @@ fun ChallengeStepConfirmDialog(
     LumaGlassDialog(
         title = if (isCurrentlyCompleted) "撤销第 ${stepIndex + 1} 格打卡？" else "确认打卡第 ${stepIndex + 1} 格",
         eyebrow = challenge.title,
-        subtitle = if (isCurrentlyCompleted) "撤销将同步冲回本次打卡金额 ¥${stepAmount.toInt()}" else "本次存钱金额 ¥${stepAmount.toInt()}",
+        subtitle = if (isCurrentlyCompleted) "撤销将直接抵消原打卡流水 ¥${stepAmount.toInt()} 并回滚余额，不留杂乱反向账单" else "本次存钱金额 ¥${stepAmount.toInt()}",
         icon = LumaIcons.LocalFireDepartment,
         iconTint = if (isCurrentlyCompleted) luma.expenseCoral else luma.incomeGreen,
         onDismiss = onDismiss,
         actions = {
             LumaFrostedButton(text = "取消", onClick = onDismiss, modifier = Modifier.weight(1f))
             LumaPrimaryButton(
-                text = if (isCurrentlyCompleted) "确认撤销" else "确认打卡存钱",
+                text = if (isCurrentlyCompleted) "撤销并抵消" else "确认打卡存钱",
                 onClick = { onConfirm(mode, srcAcc?.id, dstAcc?.id) },
                 modifier = Modifier.weight(1f)
             )
         }
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SavingsFundingMode.entries.forEach { m ->
-                LumaGlassChip(
-                    text = m.shortLabel,
-                    selected = mode == m,
-                    accentColor = luma.champagne,
-                    onClick = { mode = m }
-                )
-            }
-        }
-        if (mode != SavingsFundingMode.BOOKKEEPING_ONLY && accounts.isNotEmpty()) {
-            AccountFlowPickerBlock(
-                accounts = accounts,
-                mode = mode,
-                isWithdraw = isCurrentlyCompleted,
-                sourceId = sourceId,
-                targetId = targetId,
-                onSelectSource = { newSrc ->
-                    sourceId = newSrc
-                    if (targetId == newSrc) {
-                        targetId = accounts.firstOrNull { it.id != newSrc && !it.isLiability }?.id ?: 0L
-                    }
-                },
-                onSelectTarget = { targetId = it },
-                onCreateDedicatedAccount = onCreateDedicatedAccount
+        if (isCurrentlyCompleted) {
+            Text(
+                text = "系统将自动找到并移除本次打卡对应的记账流水，同时恢复账户余额。",
+                style = MaterialTheme.typography.bodySmall,
+                color = luma.textSecondary
             )
-            val preview = SavingsFundingResolver.previewBalances(srcAcc, dstAcc, stepAmount, mode, isCurrentlyCompleted)
-            srcAcc?.let { s ->
-                Text(
-                    text = "${s.name}：${formatMoney(s.balance, privacyMask)} → ${formatMoney(preview.sourceAfter ?: s.balance, privacyMask)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.textSecondary
-                )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SavingsFundingMode.entries.forEach { m ->
+                    LumaGlassChip(
+                        text = m.shortLabel,
+                        selected = mode == m,
+                        accentColor = luma.champagne,
+                        onClick = { mode = m }
+                    )
+                }
             }
-            if (mode == SavingsFundingMode.TRANSFER && dstAcc != null) {
-                Text(
-                    text = "${dstAcc.name}：${formatMoney(dstAcc.balance, privacyMask)} → ${formatMoney(preview.targetAfter ?: dstAcc.balance, privacyMask)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.incomeGreen
+            if (mode != SavingsFundingMode.BOOKKEEPING_ONLY && accounts.isNotEmpty()) {
+                AccountFlowPickerBlock(
+                    accounts = accounts,
+                    mode = mode,
+                    isWithdraw = false,
+                    sourceId = sourceId,
+                    targetId = targetId,
+                    onSelectSource = { newSrc ->
+                        sourceId = newSrc
+                        if (targetId == newSrc) {
+                            targetId = accounts.firstOrNull { it.id != newSrc && !it.isLiability }?.id ?: 0L
+                        }
+                    },
+                    onSelectTarget = { targetId = it },
+                    onCreateDedicatedAccount = onCreateDedicatedAccount
                 )
+                val preview = SavingsFundingResolver.previewBalances(srcAcc, dstAcc, stepAmount, mode, false)
+                srcAcc?.let { s ->
+                    Text(
+                        text = "${s.name}：${formatMoney(s.balance, privacyMask)} → ${formatMoney(preview.sourceAfter ?: s.balance, privacyMask)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.textSecondary
+                    )
+                }
+                if (mode == SavingsFundingMode.TRANSFER && dstAcc != null) {
+                    Text(
+                        text = "${dstAcc.name}：${formatMoney(dstAcc.balance, privacyMask)} → ${formatMoney(preview.targetAfter ?: dstAcc.balance, privacyMask)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.incomeGreen
+                    )
+                }
             }
         }
     }

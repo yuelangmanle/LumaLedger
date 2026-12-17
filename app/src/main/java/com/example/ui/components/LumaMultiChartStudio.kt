@@ -48,6 +48,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -76,7 +77,14 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.CategoryInfo
+import com.example.data.FinanceCatalog
+import com.example.data.TransactionEntity
+import com.example.domain.BillingCycleEngine
+import com.example.domain.BillingCycleRange
 import com.example.domain.CategoryStat
+import com.example.domain.HabitAnalyticsEngine
+import com.example.domain.TimeTrendPoint
 import com.example.ui.theme.LocalLumaColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -100,8 +108,8 @@ enum class StatsChartType(
 ) {
     DONUT("环形图", "滑动触摸环面查看占比"),
     PIE_3D("3D立体", "左右滑可360°旋转视角 · 点扇区立体弹起"),
-    BAR_3D("立体柱状", "滑动对比各分类 · 弹性柱体跃起"),
-    LINE_CURVE("趋势折线", "左右拖动标尺追踪各项峰值"),
+    BAR_3D("立体柱状", "3D等距柱台对比 · 滑动或点击看细节"),
+    LINE_CURVE("趋势折线", "按日/按月追踪走势 · 可单独切换分类对比"),
     ROSE("玫瑰图", "花瓣半径直观放大高频大头")
 }
 
@@ -120,7 +128,15 @@ fun LumaMultiChartStudio(
     centerTitle: String,
     centerAmount: String,
     privacyMask: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    timeTrendTxs: List<TransactionEntity> = emptyList(),
+    isYearMode: Boolean = false,
+    flowTargetType: String = "EXPENSE",
+    activeCycle: BillingCycleRange? = null,
+    selectedYear: Int = 2026,
+    allPeriodCategories: List<CategoryInfo> = emptyList(),
+    trendCategoryId: String? = null,
+    onSelectTrendCategory: (String?) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
@@ -209,7 +225,9 @@ fun LumaMultiChartStudio(
             }
         }
 
-        if (mergedStats.isEmpty()) {
+        val hasAnyDataForCurrentMode = mergedStats.isNotEmpty() ||
+            (chartType == StatsChartType.LINE_CURVE && timeTrendTxs.isNotEmpty())
+        if (!hasAnyDataForCurrentMode) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -225,8 +243,8 @@ fun LumaMultiChartStudio(
             return
         }
 
-        // For non-donut modes, show the shared Liquid Glass Floating Drill-Down Tooltip above the canvas
-        if (chartType != StatsChartType.DONUT) {
+        // For non-donut / non-time-series modes, show the shared Liquid Glass Floating Drill-Down Tooltip above the canvas
+        if (chartType != StatsChartType.DONUT && chartType != StatsChartType.LINE_CURVE) {
             AnimatedVisibility(
                 visible = selectedStat != null,
                 enter = fadeIn(tween(180)) + scaleIn(
@@ -289,10 +307,16 @@ fun LumaMultiChartStudio(
                 }
 
                 StatsChartType.LINE_CURVE -> {
-                    LumaLuminousLineAreaChart(
-                        stats = mergedStats,
-                        selectedCategoryId = selectedCategoryId,
-                        onSelectCategory = onSelectCategory,
+                    LumaChronologicalTrendChart(
+                        periodTxs = timeTrendTxs,
+                        fallbackStats = mergedStats,
+                        isYearMode = isYearMode,
+                        targetType = flowTargetType,
+                        activeCycle = activeCycle,
+                        selectedYear = selectedYear,
+                        availableCategories = allPeriodCategories,
+                        selectedTrendCategoryId = trendCategoryId,
+                        onSelectTrendCategory = onSelectTrendCategory,
                         privacyMask = privacyMask
                     )
                 }
@@ -464,7 +488,7 @@ private fun Luma3DExtrudedPieChart(
                 .pointerInput(slices) {
                     detectHorizontalDragGestures { change, dragAmount ->
                         change.consume()
-                        orbitOffsetDeg += dragAmount * 0.48f
+                        orbitOffsetDeg -= dragAmount * 0.48f
                     }
                 }
                 .pointerInput(slices) {
@@ -685,9 +709,10 @@ private fun Luma3DExtrudedPieChart(
 }
 
 /**
- * Exaggerated Elastic 3D Bevel Bar Chart:
- * - Staggered bouncy spring launch (`DampingRatioMediumBouncy`)
- * - Tactile horizontal drag scrubbing across pillars with floating amount callouts & 3D glass cap sheen
+ * Realistic Isometric Architectural 3D Prism Bar Chart:
+ * - Pillars stand on an extruded frosted 3D plinth stage with directional cast shadows
+ * - True oblique isometric projection: lit top diamond cap, shaded right depth plane, specular ridge highlights
+ * - Staggered spring launch + floating compact scale ticks & active spotlight
  */
 @Composable
 private fun LumaKinetic3DBarChart(
@@ -701,7 +726,6 @@ private fun LumaKinetic3DBarChart(
     val topStats = remember(stats) { stats.take(7) }
     val maxAmt = remember(topStats) { topStats.maxOfOrNull { it.amount }?.coerceAtLeast(1.0) ?: 1.0 }
 
-    // Staggered dramatic elastic overshoot per bar!
     val barAnims = remember(topStats) { topStats.map { Animatable(0f) } }
     LaunchedEffect(topStats) {
         barAnims.forEachIndexed { idx, anim ->
@@ -711,7 +735,7 @@ private fun LumaKinetic3DBarChart(
                 anim.animateTo(
                     targetValue = 1f,
                     animationSpec = spring(
-                        dampingRatio = 0.50f,
+                        dampingRatio = 0.56f,
                         stiffness = Spring.StiffnessMediumLow
                     )
                 )
@@ -722,7 +746,7 @@ private fun LumaKinetic3DBarChart(
     val scaleFractions = topStats.map { st ->
         animateFloatAsState(
             targetValue = if (st.category.id == selectedCategoryId) 1f else 0f,
-            animationSpec = spring(dampingRatio = 0.48f, stiffness = Spring.StiffnessMedium),
+            animationSpec = spring(dampingRatio = 0.50f, stiffness = Spring.StiffnessMedium),
             label = "bar_sel_${st.category.id}"
         ).value
     }
@@ -734,13 +758,16 @@ private fun LumaKinetic3DBarChart(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(214.dp)
+                .height(228.dp)
                 .testTag("stats_3d_bar_chart")
                 .pointerInput(topStats) {
                     detectTapGestures { offset ->
                         if (topStats.isEmpty()) return@detectTapGestures
-                        val slotW = size.width.toFloat() / topStats.size
-                        val idx = (offset.x / slotW).toInt().coerceIn(0, topStats.lastIndex)
+                        val leftPad = 40.dp.toPx()
+                        val rightPad = 14.dp.toPx()
+                        val usableW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                        val slotW = usableW / topStats.size
+                        val idx = ((offset.x - leftPad) / slotW).toInt().coerceIn(0, topStats.lastIndex)
                         val hit = topStats[idx]
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         currentOnSelect(if (currentSelected == hit.category.id) null else hit.category.id)
@@ -749,8 +776,11 @@ private fun LumaKinetic3DBarChart(
                 .pointerInput(topStats) {
                     detectHorizontalDragGestures { change, _ ->
                         if (topStats.isEmpty()) return@detectHorizontalDragGestures
-                        val slotW = size.width.toFloat() / topStats.size
-                        val idx = (change.position.x / slotW).toInt().coerceIn(0, topStats.lastIndex)
+                        val leftPad = 40.dp.toPx()
+                        val rightPad = 14.dp.toPx()
+                        val usableW = (size.width - leftPad - rightPad).coerceAtLeast(1f)
+                        val slotW = usableW / topStats.size
+                        val idx = ((change.position.x - leftPad) / slotW).toInt().coerceIn(0, topStats.lastIndex)
                         val hit = topStats[idx]
                         if (hit.category.id != currentSelected) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -761,103 +791,262 @@ private fun LumaKinetic3DBarChart(
         ) {
             val isDark = luma.isDark
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val padTop = 26.dp.toPx()
-                val padBottom = 14.dp.toPx()
-                val usableH = (size.height - padTop - padBottom).coerceAtLeast(40f)
+                val leftMargin = 40.dp.toPx()
+                val rightMargin = 16.dp.toPx()
+                val padTop = 28.dp.toPx()
+                val plinthThickness = 10.dp.toPx()
+                val padBottom = 22.dp.toPx()
+                val usableW = (size.width - leftMargin - rightMargin).coerceAtLeast(40f)
                 val baselineY = size.height - padBottom
+                val usableH = (baselineY - padTop).coerceAtLeast(44f)
 
-                // Subtle horizontal studio grid lines
-                val gridColor = luma.hairline.copy(alpha = if (isDark) 0.45f else 0.7f)
+                val slotW = usableW / topStats.size.coerceAtLeast(1)
+                val baseBarW = (slotW * 0.44f).coerceIn(16.dp.toPx(), 34.dp.toPx())
+                val depthDx = (baseBarW * 0.44f).coerceIn(7.dp.toPx(), 13.dp.toPx())
+                val depthDy = -(depthDx * 0.68f)
+
+                // Back-wall horizontal perspective reference planes
+                val gridColor = luma.hairline.copy(alpha = if (isDark) 0.44f else 0.70f)
                 for (step in 0..3) {
-                    val y = padTop + usableH * (step / 3f)
+                    val yFront = padTop + usableH * (step / 3f)
+                    val yBack = yFront + depthDy
                     drawLine(
                         color = gridColor,
-                        start = Offset(6.dp.toPx(), y),
-                        end = Offset(size.width - 6.dp.toPx(), y),
+                        start = Offset(leftMargin + depthDx * 0.6f, yBack),
+                        end = Offset(size.width - rightMargin + depthDx * 0.4f, yBack),
                         strokeWidth = 0.75.dp.toPx(),
-                        pathEffect = if (step < 3) PathEffect.dashPathEffect(floatArrayOf(8f, 8f)) else null
+                        pathEffect = if (step < 3) PathEffect.dashPathEffect(floatArrayOf(7f, 7f)) else null
                     )
                 }
 
-                val slotW = size.width / topStats.size.coerceAtLeast(1)
-                val baseBarW = (slotW * 0.50f).coerceIn(18.dp.toPx(), 42.dp.toPx())
-                val bevelW = 6.dp.toPx()
+                // Frosted 3D Architectural Plinth Stage (bars stand cleanly on top surface)
+                val plinthLeft = leftMargin - 4.dp.toPx()
+                val plinthRight = size.width - rightMargin + 2.dp.toPx()
+                val plinthFrontY = baselineY + 3.dp.toPx()
+                val plinthBackOffsetX = depthDx * 1.35f
+                val plinthBackOffsetY = depthDy * 1.35f
 
+                // Plinth ambient ground shadow
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = if (isDark) 0.36f else 0.14f),
+                            Color.Transparent
+                        )
+                    ),
+                    topLeft = Offset(plinthLeft + 4.dp.toPx(), plinthFrontY + plinthThickness),
+                    size = Size(plinthRight - plinthLeft, 10.dp.toPx()),
+                    cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                )
+
+                // Plinth Top Plane
+                val plinthTopPath = Path().apply {
+                    moveTo(plinthLeft, plinthFrontY)
+                    lineTo(plinthLeft + plinthBackOffsetX, plinthFrontY + plinthBackOffsetY)
+                    lineTo(plinthRight + plinthBackOffsetX, plinthFrontY + plinthBackOffsetY)
+                    lineTo(plinthRight, plinthFrontY)
+                    close()
+                }
+                drawPath(
+                    path = plinthTopPath,
+                    brush = Brush.verticalGradient(
+                        colors = if (isDark) {
+                            listOf(Color(0xFF252D3F).copy(alpha = 0.90f), Color(0xFF1A202E).copy(alpha = 0.95f))
+                        } else {
+                            listOf(Color(0xFFF3EFE8), Color(0xFFE6E0D6))
+                        },
+                        startY = plinthFrontY + plinthBackOffsetY,
+                        endY = plinthFrontY
+                    )
+                )
+                // Plinth Front Rim
+                val plinthFrontPath = Path().apply {
+                    moveTo(plinthLeft, plinthFrontY)
+                    lineTo(plinthRight, plinthFrontY)
+                    lineTo(plinthRight, plinthFrontY + plinthThickness)
+                    lineTo(plinthLeft, plinthFrontY + plinthThickness)
+                    close()
+                }
+                drawPath(
+                    path = plinthFrontPath,
+                    color = if (isDark) Color(0xFF121722) else Color(0xFFD7CFC2)
+                )
+                // Plinth Right Bevel
+                val plinthRightPath = Path().apply {
+                    moveTo(plinthRight, plinthFrontY)
+                    lineTo(plinthRight + plinthBackOffsetX, plinthFrontY + plinthBackOffsetY)
+                    lineTo(plinthRight + plinthBackOffsetX, plinthFrontY + plinthBackOffsetY + plinthThickness)
+                    lineTo(plinthRight, plinthFrontY + plinthThickness)
+                    close()
+                }
+                drawPath(
+                    path = plinthRightPath,
+                    color = if (isDark) Color(0xFF0D1119) else Color(0xFFC5BCB0)
+                )
+                // Plinth front rim specular hairline
+                drawLine(
+                    color = Color.White.copy(alpha = if (isDark) 0.16f else 0.72f),
+                    start = Offset(plinthLeft, plinthFrontY),
+                    end = Offset(plinthRight, plinthFrontY),
+                    strokeWidth = 0.9.dp.toPx()
+                )
+
+                // Draw each 3D isometric prism pillar from left to right (matches back-right extrusion Painter's order!)
                 topStats.forEachIndexed { idx, st ->
                     val progress = barAnims[idx].value.coerceAtLeast(0f)
                     val sel = scaleFractions[idx]
                     val anySel = selectedCategoryId != null
-                    val alpha = if (!anySel || st.category.id == selectedCategoryId) 1f else 0.38f
+                    val alpha = if (!anySel || st.category.id == selectedCategoryId) 1f else 0.36f
 
                     val ratio = (st.amount / maxAmt).toFloat().coerceIn(0.06f, 1f)
-                    val barH = (usableH * ratio * progress * (1f + sel * 0.05f)).coerceAtMost(usableH + 10.dp.toPx())
-                    val barW = baseBarW * (1f + sel * 0.14f)
-                    val cx = slotW * (idx + 0.5f)
-                    val left = cx - barW / 2f
-                    val top = baselineY - barH
+                    val barH = (usableH * ratio * progress * (1f + sel * 0.05f)).coerceIn(6f, usableH + 8.dp.toPx())
+                    val barW = baseBarW * (1f + sel * 0.10f)
+                    val curDx = depthDx * (1f + sel * 0.14f)
+                    val curDy = depthDy * (1f + sel * 0.14f)
 
-                    // Spotlight aura behind active pillar
-                    if (sel > 0.05f) {
-                        drawRoundRect(
+                    val cx = leftMargin + slotW * (idx + 0.5f) - curDx * 0.25f
+                    val left = cx - barW / 2f
+                    val right = cx + barW / 2f
+                    val baseY = plinthFrontY - 1.dp.toPx()
+                    val topY = baseY - barH
+
+                    // Cast diagonal shadow on plinth behind/right of pillar
+                    val shadowSpan = (barH * 0.26f).coerceIn(6.dp.toPx(), 18.dp.toPx())
+                    val shadowPath = Path().apply {
+                        moveTo(right, baseY)
+                        lineTo(right + curDx + shadowSpan * 0.65f, baseY + curDy * 0.6f)
+                        lineTo(right + curDx * 0.3f + shadowSpan * 0.45f, baseY + curDy - 2.dp.toPx())
+                        lineTo(left + curDx, baseY + curDy)
+                        close()
+                    }
+                    drawPath(
+                        path = shadowPath,
+                        color = Color.Black.copy(alpha = (if (isDark) 0.42f else 0.16f) * alpha)
+                    )
+
+                    // Active spotlight column behind selected pillar
+                    if (sel > 0.04f) {
+                        drawRect(
                             brush = Brush.verticalGradient(
-                                listOf(st.category.color.copy(alpha = 0.24f * sel), Color.Transparent)
+                                listOf(st.category.color.copy(alpha = 0.20f * sel), Color.Transparent)
                             ),
-                            topLeft = Offset(left - 7.dp.toPx(), top - 12.dp.toPx()),
-                            size = Size(barW + 14.dp.toPx(), barH + 14.dp.toPx()),
-                            cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx())
+                            topLeft = Offset(left - 6.dp.toPx(), topY + curDy - 12.dp.toPx()),
+                            size = Size(barW + curDx + 12.dp.toPx(), barH - curDy + 12.dp.toPx())
                         )
                     }
 
-                    // 3D Right-Side Depth Face (extruded isometric illusion)
-                    val sidePath = Path().apply {
-                        moveTo(left + barW, top + 4.dp.toPx())
-                        lineTo(left + barW + bevelW, top - 3.dp.toPx())
-                        lineTo(left + barW + bevelW, baselineY - 4.dp.toPx())
-                        lineTo(left + barW, baselineY)
+                    // 1. Right Side Shaded Depth Face (with subtle vertical ambient occlusion toward base)
+                    val rightFace = Path().apply {
+                        moveTo(right, topY)
+                        lineTo(right + curDx, topY + curDy)
+                        lineTo(right + curDx, baseY + curDy)
+                        lineTo(right, baseY)
                         close()
                     }
+                    val rightTopCol = lerp(st.category.color, Color.Black, 0.28f).copy(alpha = 0.94f * alpha)
+                    val rightBotCol = lerp(st.category.color, Color.Black, 0.48f).copy(alpha = 0.98f * alpha)
                     drawPath(
-                        path = sidePath,
-                        color = lerp(st.category.color, Color.Black, 0.34f).copy(alpha = 0.78f * alpha)
+                        path = rightFace,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(rightTopCol, rightBotCol),
+                            startY = topY + curDy,
+                            endY = baseY
+                        )
                     )
 
-                    // 3D Top Bevel Cap
-                    val capPath = Path().apply {
-                        moveTo(left + 4.dp.toPx(), top)
-                        lineTo(left + 4.dp.toPx() + bevelW, top - 5.dp.toPx())
-                        lineTo(left + barW + bevelW, top - 5.dp.toPx())
-                        lineTo(left + barW, top)
+                    // 2. Front Face (clean architectural surface, top-lit fading gently down)
+                    val frontFace = Path().apply {
+                        moveTo(left, topY)
+                        lineTo(right, topY)
+                        lineTo(right, baseY)
+                        lineTo(left, baseY)
                         close()
                     }
+                    val frontTopCol = lerp(st.category.color, Color.White, if (sel > 0.2f) 0.18f else 0.10f).copy(alpha = alpha)
+                    val frontBotCol = lerp(st.category.color, Color.Black, 0.16f).copy(alpha = 0.94f * alpha)
                     drawPath(
-                        path = capPath,
-                        color = lerp(st.category.color, Color.White, 0.36f).copy(alpha = 0.90f * alpha)
+                        path = frontFace,
+                        brush = Brush.verticalGradient(
+                            colors = listOf(frontTopCol, frontBotCol),
+                            startY = topY,
+                            endY = baseY
+                        )
                     )
 
-                    // Main Glass Pillar Front Body
-                    val topColor = lerp(st.category.color, Color.White, 0.16f).copy(alpha = alpha)
-                    val bottomColor = lerp(st.category.color, Color.Black, 0.12f).copy(alpha = 0.88f * alpha)
-                    drawRoundRect(
-                        brush = Brush.verticalGradient(listOf(topColor, bottomColor)),
-                        topLeft = Offset(left, top),
-                        size = Size(barW, barH.coerceAtLeast(4f)),
-                        cornerRadius = CornerRadius(9.dp.toPx(), 9.dp.toPx())
+                    // Subtle left-side ambient sheen ribbon inside front face
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            listOf(
+                                Color.White.copy(alpha = (if (sel > 0.2f) 0.28f else 0.15f) * alpha),
+                                Color.Transparent
+                            ),
+                            startX = left,
+                            endX = left + barW * 0.42f
+                        ),
+                        topLeft = Offset(left, topY),
+                        size = Size(barW * 0.42f, barH)
                     )
 
-                    // Vertical inner specular glass streak
-                    drawRoundRect(
-                        color = Color.White.copy(alpha = (if (sel > 0.2f) 0.42f else 0.22f) * alpha),
-                        topLeft = Offset(left + 3.dp.toPx(), top + 4.dp.toPx()),
-                        size = Size(3.dp.toPx(), (barH - 10.dp.toPx()).coerceAtLeast(0f)),
-                        cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+                    // 3. Isometric Top Diamond Cap (brightest studio key-light reflection)
+                    val topCap = Path().apply {
+                        moveTo(left, topY)
+                        lineTo(left + curDx, topY + curDy)
+                        lineTo(right + curDx, topY + curDy)
+                        lineTo(right, topY)
+                        close()
+                    }
+                    val capLight = lerp(st.category.color, Color.White, if (sel > 0.2f) 0.50f else 0.36f).copy(alpha = alpha)
+                    val capMid = lerp(st.category.color, Color.White, 0.20f).copy(alpha = alpha)
+                    drawPath(
+                        path = topCap,
+                        brush = Brush.linearGradient(
+                            colors = listOf(capLight, capMid),
+                            start = Offset(left, topY),
+                            end = Offset(right + curDx, topY + curDy)
+                        )
+                    )
+
+                    // Crisp specular ridge lines along visible edges
+                    val ridgeColor = Color.White.copy(alpha = (if (sel > 0.2f) 0.72f else 0.38f) * alpha)
+                    val ridgeWidth = (if (sel > 0.2f) 1.35.dp else 0.85.dp).toPx()
+                    drawLine(ridgeColor, Offset(left, topY), Offset(right, topY), strokeWidth = ridgeWidth)
+                    drawLine(ridgeColor, Offset(left, topY), Offset(left + curDx, topY + curDy), strokeWidth = ridgeWidth)
+                    drawLine(
+                        color = ridgeColor.copy(alpha = ridgeColor.alpha * 0.7f),
+                        start = Offset(right, topY),
+                        end = Offset(right, baseY),
+                        strokeWidth = 0.7.dp.toPx()
+                    )
+                }
+            }
+
+            // Left Y-axis scale ticks (0 / half / peak) overlaid cleanly on the left margin
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 18.dp, bottom = 20.dp)
+                    .height(186.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                listOf(maxAmt, maxAmt / 2.0, 0.0).forEach { tick ->
+                    Text(
+                        text = if (privacyMask && tick > 0.0) "••" else compactAmount(tick),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = luma.textTertiary,
+                        maxLines = 1
                     )
                 }
             }
         }
 
-        // Crisp Category Labels + Compact Amounts row beneath pillars
+        // Crisp Category Labels + Compact Amounts row aligned to columns
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 34.dp, end = 12.dp),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
             topStats.forEach { st ->
@@ -898,33 +1087,88 @@ private fun LumaKinetic3DBarChart(
 }
 
 /**
- * Luminous Smooth Cubic-Bezier Area & Trend Line Chart:
- * - Animated left-to-right neon sweep draw-in
- * - Pulsing orbital beacon ring on selected node
- * - Continuous horizontal scrubbing with magnetic crosshair & category node snap
+ * True Chronological Time-Series Trend Chart:
+ * - Tracks how spending / income fluctuates over Days (cycle mode) or 1月–12月 (year mode)
+ * - Includes an inline category selector strip so users can inspect overall cashflow OR trace a single category's trend across days/months!
+ * - Animated sweep draw-in, mean reference dashed line, pulsing beacon dot, and magnetic crosshair scrub
  */
 @Composable
-private fun LumaLuminousLineAreaChart(
-    stats: List<CategoryStat>,
-    selectedCategoryId: String?,
-    onSelectCategory: (String?) -> Unit,
+private fun LumaChronologicalTrendChart(
+    periodTxs: List<TransactionEntity>,
+    fallbackStats: List<CategoryStat>,
+    isYearMode: Boolean,
+    targetType: String,
+    activeCycle: BillingCycleRange?,
+    selectedYear: Int,
+    availableCategories: List<CategoryInfo>,
+    selectedTrendCategoryId: String?,
+    onSelectTrendCategory: (String?) -> Unit,
     privacyMask: Boolean
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
-    val points = remember(stats) { stats.take(8) }
+
+    val cycle = remember(activeCycle) {
+        activeCycle ?: BillingCycleEngine.cycleFor(selectedYear, 1, 1)
+    }
+
+    val categoryOptions = remember(availableCategories, fallbackStats) {
+        availableCategories.ifEmpty {
+            fallbackStats
+                .map { it.category }
+                .filter { !it.id.startsWith(HabitAnalyticsEngine.TAG_SLICE_PREFIX) }
+        }
+    }
+
+    val activeCategory = remember(selectedTrendCategoryId, categoryOptions) {
+        selectedTrendCategoryId?.let { id ->
+            categoryOptions.firstOrNull { it.id == id } ?: FinanceCatalog.findCategoryForType(id, targetType)
+        }
+    }
+
+    val points: List<TimeTrendPoint> = remember(
+        periodTxs,
+        targetType,
+        isYearMode,
+        cycle,
+        selectedYear,
+        selectedTrendCategoryId
+    ) {
+        HabitAnalyticsEngine.computeTimeTrendSeries(
+            periodTxs = periodTxs,
+            targetType = targetType,
+            isYearMode = isYearMode,
+            cycle = cycle,
+            selectedYear = selectedYear,
+            categoryIdFilter = selectedTrendCategoryId
+        )
+    }
+
     val maxAmt = remember(points) { points.maxOfOrNull { it.amount }?.coerceAtLeast(1.0) ?: 1.0 }
+    val nonZeroPoints = remember(points) { points.filter { it.amount > 0.0 } }
+    val avgAmt = remember(points) {
+        if (points.isEmpty()) 0.0 else points.sumOf { it.amount } / points.size
+    }
+
+    // Default active point snaps to the latest peak or last recorded point in the series
+    val defaultActiveIdx = remember(points) {
+        val lastPositive = points.indexOfLast { it.amount > 0.0 }
+        if (lastPositive >= 0) lastPositive else (points.lastIndex).coerceAtLeast(0)
+    }
+    var activePointIdx by remember(points) { mutableIntStateOf(defaultActiveIdx) }
+    val safeActiveIdx = activePointIdx.coerceIn(0, (points.size - 1).coerceAtLeast(0))
+    val activePoint = points.getOrNull(safeActiveIdx)
 
     val drawProgress = remember(points) { Animatable(0f) }
     LaunchedEffect(points) {
         drawProgress.snapTo(0f)
         drawProgress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 820, easing = FastOutSlowInEasing)
+            animationSpec = tween(durationMillis = 760, easing = FastOutSlowInEasing)
         )
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "line_node_pulse")
+    val pulseTransition = rememberInfiniteTransition(label = "trend_node_pulse")
     val pulseScale by pulseTransition.animateFloat(
         initialValue = 1f,
         targetValue = 1.95f,
@@ -932,7 +1176,7 @@ private fun LumaLuminousLineAreaChart(
             animation = tween(1200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "pulse_scale"
+        label = "trend_pulse_scale"
     )
     val pulseAlpha by pulseTransition.animateFloat(
         initialValue = 0.55f,
@@ -941,78 +1185,242 @@ private fun LumaLuminousLineAreaChart(
             animation = tween(1200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
-        label = "pulse_alpha"
+        label = "trend_pulse_alpha"
     )
 
-    val currentSelected by rememberUpdatedState(selectedCategoryId)
-    val currentOnSelect by rememberUpdatedState(onSelectCategory)
+    val accentColor = activeCategory?.color ?: if (targetType == "INCOME") luma.incomeGreen else luma.champagne
+    val currentPoints by rememberUpdatedState(points)
 
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // Category trend switcher strip: "全部" vs individual category (e.g. "餐饮", "购物"...)
+        if (categoryOptions.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val allActive = selectedTrendCategoryId == null
+                val flowName = if (targetType == "INCOME") "全部收入" else "全部支出"
+                Box(
+                    modifier = Modifier
+                        .testTag("trend_cat_all")
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (allActive) luma.fabContainer else luma.subtleFill)
+                        .border(
+                            width = 0.7.dp,
+                            color = if (allActive) luma.champagne.copy(alpha = 0.5f) else luma.glassBorderSubtle,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectTrendCategory(null)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = flowName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (allActive) luma.fabContent else luma.textSecondary,
+                        fontWeight = if (allActive) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+
+                categoryOptions.take(10).forEach { cat ->
+                    val isSelected = selectedTrendCategoryId == cat.id
+                    Row(
+                        modifier = Modifier
+                            .testTag("trend_cat_${cat.id}")
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSelected) cat.color else luma.subtleFill)
+                            .border(
+                                width = 0.7.dp,
+                                color = if (isSelected) Color.Transparent else luma.glassBorderSubtle,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectTrendCategory(if (isSelected) null else cat.id)
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (isSelected) Color.White else cat.color)
+                        )
+                        Text(
+                            text = cat.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isSelected) Color.White else luma.textPrimary,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Scrubbing Time-Point Liquid Glass Summary Pill
+        activePoint?.let { pt ->
+            val scopeLabel = activeCategory?.name ?: if (targetType == "INCOME") "总收入" else "净支出"
+            val grainLabel = if (isYearMode) "按月走势" else "每日走势"
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .lumaLiquidGlass(
+                        shape = RoundedCornerShape(14.dp),
+                        elevation = 4.dp,
+                        tintAlpha = if (luma.isDark) 0.80f else 0.90f,
+                        borderWidth = 0.75.dp
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(accentColor)
+                    )
+                    Column {
+                        Text(
+                            text = "${pt.fullLabel} · $scopeLabel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "$grainLabel · ${pt.txCount} 笔 · 周期均值 ${formatMoney(avgAmt, privacyMask)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = luma.textTertiary,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Text(
+                    text = formatMoney(pt.amount, privacyMask),
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                    color = accentColor,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+
+        if (points.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(190.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("当前时段暂无时间序列数据", style = MaterialTheme.typography.bodySmall, color = luma.textTertiary)
+            }
+            return
+        }
+
+        // Chronological Line-Area Canvas
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(214.dp)
+                .height(206.dp)
                 .testTag("stats_line_area_chart")
                 .pointerInput(points) {
                     detectTapGestures { offset ->
-                        if (points.isEmpty()) return@detectTapGestures
-                        val padX = 20.dp.toPx()
-                        val usableW = (size.width - padX * 2).coerceAtLeast(1f)
-                        val idx = if (points.size == 1) 0 else {
-                            (((offset.x - padX) / usableW) * (points.size - 1))
+                        val pts = currentPoints
+                        if (pts.isEmpty()) return@detectTapGestures
+                        val padLeft = 38.dp.toPx()
+                        val padRight = 14.dp.toPx()
+                        val usableW = (size.width - padLeft - padRight).coerceAtLeast(1f)
+                        val idx = if (pts.size == 1) 0 else {
+                            (((offset.x - padLeft) / usableW) * (pts.size - 1))
                                 .toInt()
-                                .coerceIn(0, points.lastIndex)
+                                .coerceIn(0, pts.lastIndex)
                         }
-                        val hit = points[idx]
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        currentOnSelect(if (currentSelected == hit.category.id) null else hit.category.id)
+                        if (idx != activePointIdx) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activePointIdx = idx
+                        }
                     }
                 }
                 .pointerInput(points) {
                     detectHorizontalDragGestures { change, _ ->
-                        if (points.isEmpty()) return@detectHorizontalDragGestures
-                        val padX = 20.dp.toPx()
-                        val usableW = (size.width - padX * 2).coerceAtLeast(1f)
-                        val idx = if (points.size == 1) 0 else {
-                            (((change.position.x - padX) / usableW) * (points.size - 1))
+                        change.consume()
+                        val pts = currentPoints
+                        if (pts.isEmpty()) return@detectHorizontalDragGestures
+                        val padLeft = 38.dp.toPx()
+                        val padRight = 14.dp.toPx()
+                        val usableW = (size.width - padLeft - padRight).coerceAtLeast(1f)
+                        val idx = if (pts.size == 1) 0 else {
+                            (((change.position.x - padLeft) / usableW) * (pts.size - 1))
                                 .toInt()
-                                .coerceIn(0, points.lastIndex)
+                                .coerceIn(0, pts.lastIndex)
                         }
-                        val hit = points[idx]
-                        if (hit.category.id != currentSelected) {
+                        if (idx != activePointIdx) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            currentOnSelect(hit.category.id)
+                            activePointIdx = idx
                         }
                     }
                 }
         ) {
             val isDark = luma.isDark
-            val lineAccent = luma.champagne
             Canvas(modifier = Modifier.fillMaxSize()) {
-                val padX = 22.dp.toPx()
-                val padTop = 26.dp.toPx()
-                val padBottom = 18.dp.toPx()
-                val usableW = (size.width - padX * 2).coerceAtLeast(1f)
+                val padLeft = 40.dp.toPx()
+                val padRight = 14.dp.toPx()
+                val padTop = 20.dp.toPx()
+                val padBottom = 16.dp.toPx()
+                val usableW = (size.width - padLeft - padRight).coerceAtLeast(1f)
                 val usableH = (size.height - padTop - padBottom).coerceAtLeast(40f)
                 val baselineY = size.height - padBottom
 
-                // Studio dashed guide lines
+                // Studio horizontal grid
                 val gridColor = luma.hairline.copy(alpha = if (isDark) 0.45f else 0.72f)
                 for (step in 0..3) {
                     val y = padTop + usableH * (step / 3f)
                     drawLine(
                         color = gridColor,
-                        start = Offset(padX * 0.5f, y),
-                        end = Offset(size.width - padX * 0.5f, y),
+                        start = Offset(padLeft, y),
+                        end = Offset(size.width - padRight, y),
                         strokeWidth = 0.75.dp.toPx(),
                         pathEffect = if (step < 3) PathEffect.dashPathEffect(floatArrayOf(8f, 8f)) else null
                     )
                 }
 
+                // Period average dashed guide line
+                if (avgAmt > 0.0 && nonZeroPoints.isNotEmpty()) {
+                    val avgY = baselineY - (avgAmt / maxAmt).toFloat().coerceIn(0f, 1f) * usableH
+                    drawLine(
+                        color = accentColor.copy(alpha = 0.36f),
+                        start = Offset(padLeft, avgY),
+                        end = Offset(size.width - padRight, avgY),
+                        strokeWidth = 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f))
+                    )
+                }
+
                 val prog = drawProgress.value.coerceIn(0f, 1f)
-                val coords = points.mapIndexed { i, st ->
-                    val x = if (points.size == 1) size.width / 2f else padX + usableW * (i.toFloat() / (points.size - 1))
-                    val targetY = baselineY - (st.amount / maxAmt).toFloat().coerceIn(0.05f, 1f) * usableH
+                val coords = points.mapIndexed { i, pt ->
+                    val x = if (points.size == 1) padLeft + usableW / 2f else padLeft + usableW * (i.toFloat() / (points.size - 1))
+                    val targetY = if (pt.amount <= 0.0) {
+                        baselineY
+                    } else {
+                        baselineY - (pt.amount / maxAmt).toFloat().coerceIn(0.03f, 1f) * usableH
+                    }
                     val animatedY = baselineY - (baselineY - targetY) * prog
                     Offset(x, animatedY)
                 }
@@ -1035,104 +1443,124 @@ private fun LumaLuminousLineAreaChart(
                         close()
                     }
 
-                    // Rich luminous area fill beneath curve
                     drawPath(
                         path = fillPath,
                         brush = Brush.verticalGradient(
                             colors = listOf(
-                                lineAccent.copy(alpha = if (isDark) 0.34f else 0.26f),
-                                lineAccent.copy(alpha = 0.02f)
+                                accentColor.copy(alpha = if (isDark) 0.32f else 0.24f),
+                                accentColor.copy(alpha = 0.01f)
                             ),
                             startY = padTop,
                             endY = baselineY
                         )
                     )
 
-                    // Outer soft glow behind curve
                     drawPath(
                         path = curvePath,
-                        color = lineAccent.copy(alpha = 0.24f),
-                        style = Stroke(width = 7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = accentColor.copy(alpha = 0.24f),
+                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
 
-                    // Crisp main Bezier curve
                     drawPath(
                         path = curvePath,
-                        brush = Brush.horizontalGradient(
-                            colors = points.map { it.category.color }
-                        ),
-                        style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        color = accentColor,
+                        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
 
-                // Vertical magnetic crosshair + pulsing beacon + crisp category dots
+                // Draw dots (highlight positive days + active scrub point crosshair)
                 coords.forEachIndexed { idx, pt ->
-                    val st = points[idx]
-                    val isSel = st.category.id == selectedCategoryId
+                    val dataPt = points[idx]
+                    val isSel = idx == safeActiveIdx
                     if (isSel) {
                         drawLine(
-                            color = st.category.color.copy(alpha = 0.45f),
+                            color = accentColor.copy(alpha = 0.48f),
                             start = Offset(pt.x, padTop * 0.5f),
                             end = Offset(pt.x, baselineY),
                             strokeWidth = 1.2.dp.toPx(),
                             pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
                         )
                         drawCircle(
-                            color = st.category.color.copy(alpha = pulseAlpha),
-                            radius = 9.dp.toPx() * pulseScale,
+                            color = accentColor.copy(alpha = pulseAlpha),
+                            radius = 8.5.dp.toPx() * pulseScale,
                             center = pt
                         )
                     }
-                    drawCircle(
-                        color = if (isDark) Color(0xFF101521) else Color.White,
-                        radius = (if (isSel) 7.5.dp else 5.2.dp).toPx(),
-                        center = pt
-                    )
-                    drawCircle(
-                        color = st.category.color,
-                        radius = (if (isSel) 5.2.dp else 3.4.dp).toPx(),
-                        center = pt
+                    if (isSel || dataPt.amount > 0.0 || isYearMode) {
+                        drawCircle(
+                            color = if (isDark) Color(0xFF101521) else Color.White,
+                            radius = (if (isSel) 6.5.dp else if (dataPt.amount > 0.0) 4.dp else 2.5.dp).toPx(),
+                            center = pt
+                        )
+                        drawCircle(
+                            color = if (dataPt.amount > 0.0 || isSel) accentColor else luma.textTertiary.copy(alpha = 0.45f),
+                            radius = (if (isSel) 4.4.dp else if (dataPt.amount > 0.0) 2.6.dp else 1.5.dp).toPx(),
+                            center = pt
+                        )
+                    }
+                }
+            }
+
+            // Y-Axis Ticks (Max / Half / 0)
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 12.dp, bottom = 10.dp)
+                    .height(180.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                listOf(maxAmt, maxAmt / 2.0, 0.0).forEach { tick ->
+                    Text(
+                        text = if (privacyMask && tick > 0.0) "••" else compactAmount(tick),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.5.sp,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = luma.textTertiary,
+                        maxLines = 1
                     )
                 }
             }
         }
 
-        // Bottom X-axis labels
+        // Sparse or 12-month Chronological X-Axis Tick Row
+        val labelIndices = remember(points, isYearMode) {
+            when {
+                points.isEmpty() -> emptyList()
+                isYearMode || points.size <= 12 -> points.indices.toList()
+                else -> {
+                    val last = points.lastIndex
+                    listOf(0, last / 4, last / 2, (last * 3) / 4, last).distinct()
+                }
+            }
+        }
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 36.dp, end = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            points.forEach { st ->
-                val sel = st.category.id == selectedCategoryId
-                Column(
+            labelIndices.forEach { idx ->
+                val pt = points[idx]
+                val isSel = idx == safeActiveIdx
+                Text(
+                    text = if (isYearMode) "${idx + 1}月" else pt.axisLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = if (isYearMode) 9.5.sp else 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = if (isSel) accentColor else luma.textTertiary,
+                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                    maxLines = 1,
                     modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(6.dp))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSelectCategory(if (sel) null else st.category.id)
+                            activePointIdx = idx
                         }
-                        .padding(vertical = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = st.category.name.take(3),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (sel) st.category.color else luma.textPrimary,
-                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = if (privacyMask) "••" else compactAmount(st.amount),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = if (sel) luma.textPrimary else luma.textTertiary,
-                        maxLines = 1
-                    )
-                }
+                        .padding(horizontal = 3.dp, vertical = 2.dp)
+                )
             }
         }
     }

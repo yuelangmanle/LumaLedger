@@ -271,6 +271,23 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val _isMigratingMediaVault = MutableStateFlow(false)
     val isMigratingMediaVault: StateFlow<Boolean> = _isMigratingMediaVault.asStateFlow()
 
+    data class VaultCompressionProgress(
+        val isRunning: Boolean = false,
+        val totalCount: Int = 0,
+        val completedCount: Int = 0,
+        val savedBytes: Long = 0L,
+        val currentFileName: String = ""
+    )
+
+    private val _vaultCompressionProgress = MutableStateFlow(VaultCompressionProgress())
+    val vaultCompressionProgress: StateFlow<VaultCompressionProgress> = _vaultCompressionProgress.asStateFlow()
+
+    private val _fileManagerOpen = MutableStateFlow(false)
+    val fileManagerOpen: StateFlow<Boolean> = _fileManagerOpen.asStateFlow()
+
+    fun openFileManager() { _fileManagerOpen.value = true }
+    fun closeFileManager() { _fileManagerOpen.value = false }
+
     private val _cloudLiveStatus = MutableStateFlow<CloudLiveStatus>(CloudLiveStatus.LocalOnly)
     val cloudLiveStatus: StateFlow<CloudLiveStatus> = _cloudLiveStatus.asStateFlow()
 
@@ -1329,6 +1346,96 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun compressVaultAttachments(
+        targetAttachmentIds: List<String>,
+        qualityPercent: Int
+    ) {
+        if (targetAttachmentIds.isEmpty() || _vaultCompressionProgress.value.isRunning) return
+        viewModelScope.launch {
+            val allAttachmentsById = dashboard.value.allTransactions
+                .asSequence()
+                .filter { it.mediaAttachmentsJson.isNotBlank() }
+                .flatMap { it.parsedMediaAttachments.asSequence() }
+                .associateBy { it.id }
+
+            val targets = targetAttachmentIds.distinct().mapNotNull { allAttachmentsById[it] }
+            if (targets.isEmpty()) return@launch
+
+            _vaultCompressionProgress.value = VaultCompressionProgress(
+                isRunning = true,
+                totalCount = targets.size,
+                completedCount = 0,
+                savedBytes = 0L,
+                currentFileName = targets.first().displayName
+            )
+
+            val updatedById = LinkedHashMap<String, TransactionMediaAttachment>()
+            var totalSaved = 0L
+            var skippedOptimal = 0
+            var processed = 0
+
+            try {
+                for (att in targets) {
+                    _vaultCompressionProgress.value = VaultCompressionProgress(
+                        isRunning = true,
+                        totalCount = targets.size,
+                        completedCount = processed,
+                        savedBytes = totalSaved,
+                        currentFileName = att.displayName
+                    )
+                    val srcFile = mediaVaultManager.resolveReadableFile(att)
+                    if (srcFile != null) {
+                        val cmpRes = com.example.media.MediaCompressionEngine.compressAttachmentToTemp(
+                            attachment = att,
+                            sourceFile = srcFile,
+                            tempDir = mediaVaultManager.captureTempDir(),
+                            qualityPercent = qualityPercent
+                        )
+                        val outcome = cmpRes.getOrNull()
+                        val tempOut = outcome?.replacedFile
+                        if (outcome != null && !outcome.skippedAlreadyOptimal && tempOut != null) {
+                            try {
+                                val overwritten = mediaVaultManager.overwriteAttachmentFile(
+                                    existing = att,
+                                    compressedTempFile = tempOut,
+                                    updatedMeta = outcome.attachment
+                                )
+                                overwritten.onSuccess { updatedAtt ->
+                                    updatedById[att.id] = updatedAtt
+                                    totalSaved += outcome.savedBytes
+                                }
+                            } finally {
+                                tempOut.delete()
+                            }
+                        } else {
+                            skippedOptimal++
+                        }
+                    }
+                    processed++
+                }
+
+                if (updatedById.isNotEmpty()) {
+                    financeRepo.replaceCompressedAttachments(updatedById)
+                }
+
+                val savedMb = totalSaved / (1024.0 * 1024.0)
+                val msg = when {
+                    updatedById.isNotEmpty() -> buildString {
+                        append("已完成 ${updatedById.size} 份文件压缩，共节省 ${String.format(java.util.Locale.US, "%.2f", savedMb)} MB")
+                        if (skippedOptimal > 0) append("（$skippedOptimal 份已足够精简，保留原件）")
+                    }
+                    skippedOptimal > 0 -> "所选文件已处于高压缩率，无需再次压缩"
+                    else -> "未找到可压缩的媒体源文件"
+                }
+                showToast(msg)
+            } catch (e: Exception) {
+                showToast("媒体压缩出错：${e.localizedMessage}", isWarning = true)
+            } finally {
+                _vaultCompressionProgress.value = VaultCompressionProgress()
+            }
+        }
+    }
+
     fun saveParsedDraftsBatch(
         drafts: List<ParsedTransactionDraft>,
         entrySource: String,
@@ -1387,16 +1494,18 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                     else -> draft.matchedOriginalTxId
                 }
 
-                val offsetResult = if (targetId != null) {
-                    financeRepo.recordRefundOffset(
+                val offsetOutcome = if (targetId != null) {
+                    financeRepo.recordRefundOffsetDetailed(
                         originalExpenseId = targetId,
                         refundAmountCny = amtCny,
                         receiveAccountId = receiveAccountId,
-                        note = draft.note
+                        note = draft.note,
+                        collapseIfFullShortTerm = true,
+                        refundTimestampMs = draft.timestampMillis ?: System.currentTimeMillis()
                     )
                 } else null
 
-                if (offsetResult != null) {
+                if (offsetOutcome != null) {
                     refundLinkedCount++
                 } else {
                     fallbackIncomeFromUnmatchedRefunds.add(
@@ -1509,25 +1618,52 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         receiveAccountId: Long,
         note: String = ""
     ) {
+        recordRefundOffsetWithCollapse(
+            originalExpense = originalExpense,
+            refundAmount = refundAmount,
+            receiveAccountId = receiveAccountId,
+            note = note,
+            collapseIfFullShortTerm = true
+        )
+    }
+
+    fun recordRefundOffsetWithCollapse(
+        originalExpense: TransactionEntity,
+        refundAmount: Double,
+        receiveAccountId: Long,
+        note: String = "",
+        collapseIfFullShortTerm: Boolean = true
+    ) {
         if (refundAmount <= 0.0) {
             showToast("退款金额必须大于 0", isWarning = true)
             return
         }
         viewModelScope.launch {
-            val created = financeRepo.recordRefundOffset(
-                originalExpenseId = originalExpense.id,
-                refundAmountCny = refundAmount,
-                receiveAccountId = receiveAccountId,
-                note = note
-            )
-            if (created != null) {
-                showToast(
-                    message = "已冲抵原支出 ¥${String.format(Locale.US, "%.2f", created.amountCny)}（不虚增收支）",
-                    actionLabel = "撤回",
-                    onAction = { deleteTransaction(created, silent = true) }
+            when (
+                val outcome = financeRepo.recordRefundOffsetDetailed(
+                    originalExpenseId = originalExpense.id,
+                    refundAmountCny = refundAmount,
+                    receiveAccountId = receiveAccountId,
+                    note = note,
+                    collapseIfFullShortTerm = collapseIfFullShortTerm
                 )
-            } else {
-                showToast("可冲抵金额不足或账单类型不支持退款冲抵", isWarning = true)
+            ) {
+                is FinanceRepository.RefundOffsetOutcome.CollapsedShortTermExpense -> {
+                    LumaSummaryWidgetProvider.requestRefresh(getApplication())
+                    showToast("已全额退款并直接抵消原消费 ¥${String.format(Locale.US, "%.2f", outcome.collapsedAmountCny)}，账户余额已回滚")
+                }
+                is FinanceRepository.RefundOffsetOutcome.RecordedOffset -> {
+                    val created = outcome.refundTx
+                    LumaSummaryWidgetProvider.requestRefresh(getApplication())
+                    showToast(
+                        message = "已冲抵原支出 ¥${String.format(Locale.US, "%.2f", created.amountCny)}（不虚增收支）",
+                        actionLabel = "撤回",
+                        onAction = { deleteTransaction(created, silent = true) }
+                    )
+                }
+                null -> {
+                    showToast("可冲抵金额不足或账单类型不支持退款冲抵", isWarning = true)
+                }
             }
         }
     }
@@ -1667,12 +1803,17 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (dashboard.value.prefs.autoBookImmediately) {
                 val txId = financeRepo.bookAutoRecordDirectly(entity, ledgerIdOverride = dashboard.value.selectedLedger?.id)
-                NotificationHelper.showAutoBookedWithUndoNotification(getApplication(), entity, txId)
-                showToast(
-                    message = "已自动记账：$sourceApp ¥${String.format(Locale.US, "%.2f", amount)}",
-                    actionLabel = "误记撤回",
-                    onAction = { undoAutoBookedTransaction(txId) }
-                )
+                if (txId > 0L) {
+                    NotificationHelper.showAutoBookedWithUndoNotification(getApplication(), entity, txId)
+                    showToast(
+                        message = "已自动记账：$sourceApp ¥${String.format(Locale.US, "%.2f", amount)}",
+                        actionLabel = "误记撤回",
+                        onAction = { undoAutoBookedTransaction(txId) }
+                    )
+                } else {
+                    LumaSummaryWidgetProvider.requestRefresh(getApplication())
+                    showToast("已识别短期全额退款并自动抵消原消费 ¥${String.format(Locale.US, "%.2f", amount)}")
+                }
             } else {
                 val id = financeRepo.enqueuePendingAutoRecord(entity)
                 NotificationHelper.showConfirmationNotification(getApplication(), entity.copy(id = id))
@@ -1687,11 +1828,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             if (res != null) {
                 val txId = res.first.first
                 LumaSummaryWidgetProvider.requestRefresh(getApplication())
-                showToast(
-                    message = "自动/AI 账单已一键入账并同步账户余额",
-                    actionLabel = "误记撤回",
-                    onAction = { undoAutoBookedTransaction(txId) }
-                )
+                if (txId > 0L) {
+                    showToast(
+                        message = "自动/AI 账单已一键入账并同步账户余额",
+                        actionLabel = "误记撤回",
+                        onAction = { undoAutoBookedTransaction(txId) }
+                    )
+                } else {
+                    showToast("已识别全额退款并直接抵消原消费流水")
+                }
             }
         }
     }
