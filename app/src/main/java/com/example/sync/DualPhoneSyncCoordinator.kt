@@ -1332,10 +1332,25 @@ class DualPhoneSyncCoordinator(
 
                 stopActiveTransports()
                 hostConnectionClaimed.set(false)
-                _state.update {
-                    it.copy(
+                _state.update { prev ->
+                    val shouldAutoAlign = diff.hasBalanceBaselineMismatch && (
+                        prev.balancePolicy == AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES ||
+                            (diff.newTransactions.isEmpty() && prev.balancePolicy == AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA) ||
+                            diff.accountDiffs.any {
+                                it.hasBaselineMismatch &&
+                                    kotlin.math.abs(it.localBalance ?: 0.0) < 0.01 &&
+                                    kotlin.math.abs(it.peerBalance) >= 0.01
+                            }
+                        )
+                    val resolvedPolicy = if (shouldAutoAlign) {
+                        AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES
+                    } else {
+                        prev.balancePolicy
+                    }
+                    prev.copy(
                         phase = DualPhoneSyncPhase.DIFF_PREVIEW,
                         diffReport = diff,
+                        balancePolicy = resolvedPolicy,
                         importIncomingApiProfiles = diff.hasApiChanges,
                         importIncomingApiRouting = false,
                         transferProgress = SyncTransferProgress(
@@ -1349,7 +1364,11 @@ class DualPhoneSyncCoordinator(
                         pendingStranger = null,
                         activeFailoverNote = null,
                         errorMessage = null,
-                        statusMessage = "端到端密文传输与去重比对完成，请核对下方差异预览后确认合并"
+                        statusMessage = if (diff.hasBalanceBaselineMismatch) {
+                            "检测到双机同名账户存在 ${diff.mismatchedAccountBalanceCount} 项初始余额差额，已默认推荐「对齐对端余额」保持双机完全一致"
+                        } else {
+                            "端到端密文传输与去重比对完成，请核对下方差异预览后确认合并"
+                        }
                     )
                 }
             } catch (rejected: UserRejectedStrangerException) {

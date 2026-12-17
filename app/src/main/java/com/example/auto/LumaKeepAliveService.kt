@@ -55,6 +55,12 @@ class LumaKeepAliveService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val captureIntent = PendingIntent.getService(
+            this,
+            903,
+            Intent(this, LumaKeepAliveService::class.java).apply { action = ACTION_CAPTURE_SCREEN },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val stopIntent = PendingIntent.getService(
             this,
             902,
@@ -64,14 +70,15 @@ class LumaKeepAliveService : Service() {
 
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("光羽自动记账保活守护中")
-            .setContentText("防止系统清理无障碍与通知监听服务（静音常驻，可随时关闭）")
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setContentTitle("文文拾光自动记账守护中")
+            .setContentText("点「⚡ 识屏补记」原地识别当前账单或余额（静音常驻）")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setSilent(true)
             .setOngoing(true)
             .setShowWhen(false)
             .setContentIntent(openAppIntent)
+            .addAction(0, "⚡ 识屏补记", captureIntent)
             .addAction(0, "暂停保活", stopIntent)
             .build()
 
@@ -82,8 +89,34 @@ class LumaKeepAliveService : Service() {
         }
 
         _isRunning.value = true
+
+        if (intent?.action == ACTION_CAPTURE_SCREEN) {
+            triggerInPlaceCaptureFromShade()
+            return START_STICKY
+        }
+
         rebindNotificationListener(this)
         return START_STICKY
+    }
+
+    private fun triggerInPlaceCaptureFromShade() {
+        // Preferred zero-jump path: Accessibility collapses the notification shade in-place
+        // and immediately launches the luminous Edge Light-Wave + Dynamic Island scan over the underlying app!
+        if (PaymentAccessibilityService.collapseShadeAndCaptureInPlace()) {
+            return
+        }
+        // Fallback when Accessibility is not bound yet: open transparent capture trampoline
+        runCatching {
+            val fallback = Intent(this, GestureOverlayActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
+                putExtra(GestureOverlayActivity.EXTRA_DIRECT_CAPTURE_ONLY, true)
+            }
+            startActivity(fallback)
+        }
     }
 
     override fun onDestroy() {
@@ -92,10 +125,12 @@ class LumaKeepAliveService : Service() {
     }
 
     companion object {
-        private const val CHANNEL_ID = "luma_keep_alive_guard"
+        private const val CHANNEL_ID = "luma_keep_alive_guard_v2"
+        private const val LEGACY_CHANNEL_ID = "luma_keep_alive_guard"
         private const val NOTIFICATION_ID = 4901
         private const val ACTION_START = "com.example.auto.ACTION_KEEP_ALIVE_START"
         private const val ACTION_STOP = "com.example.auto.ACTION_KEEP_ALIVE_STOP"
+        private const val ACTION_CAPTURE_SCREEN = "com.example.auto.ACTION_KEEP_ALIVE_CAPTURE"
         private const val PREF_FILE = "luma_keep_alive_prefs"
         private const val KEY_ENABLED = "keep_alive_enabled"
 
@@ -141,16 +176,18 @@ class LumaKeepAliveService : Service() {
         fun ensureKeepAliveChannel(context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_ID) }
                 if (nm.getNotificationChannel(CHANNEL_ID) == null) {
                     val channel = NotificationChannel(
                         CHANNEL_ID,
-                        "自动记账后台保活（静音）",
-                        NotificationManager.IMPORTANCE_MIN
+                        "自动记账常驻与识屏入口（静音）",
+                        NotificationManager.IMPORTANCE_LOW
                     ).apply {
-                        description = "轻量常驻通知，防止 HyperOS/MIUI 清理光羽无障碍与通知监听进程"
+                        description = "轻量静音常驻通知，保活无障碍与通知监听并提供下拉一键识屏补记按钮"
                         setShowBadge(false)
                         enableLights(false)
                         enableVibration(false)
+                        setSound(null, null)
                     }
                     nm.createNotificationChannel(channel)
                 }

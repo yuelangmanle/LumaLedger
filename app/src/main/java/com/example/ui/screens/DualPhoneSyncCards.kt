@@ -211,24 +211,88 @@ internal fun DualPhoneDiffPreviewCard(
                 )
             }
 
-            if (diff.hasLedgerChanges) {
+            if (diff.hasLedgerChanges || diff.hasBalanceBaselineMismatch) {
                 Spacer(Modifier.height(12.dp))
                 HorizontalDivider(thickness = 0.6.dp, color = luma.hairline)
                 Spacer(Modifier.height(10.dp))
                 Text("已有同名账户余额策略", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
                 Spacer(Modifier.height(6.dp))
                 LumaSegmentedControl(
-                    items = listOf("按新增流水调账", "仅补流水不改余额"),
-                    selectedIndex = if (balancePolicy == AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA) 0 else 1,
+                    items = listOf("对齐对端余额", "按流水调账", "不改余额"),
+                    selectedIndex = when (balancePolicy) {
+                        AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES -> 0
+                        AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA -> 1
+                        AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES -> 2
+                    },
                     onSelect = { idx ->
                         onBalancePolicyChange(
-                            if (idx == 0) AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA
-                            else AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES
+                            when (idx) {
+                                0 -> AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES
+                                1 -> AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA
+                                else -> AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES
+                            }
                         )
                     }
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(balancePolicy.subtitle, style = MaterialTheme.typography.labelSmall, color = luma.textTertiary)
+
+                val mismatchedAccounts = diff.accountDiffs.filter { it.hasBaselineMismatch }
+                if (mismatchedAccounts.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(luma.warningAmber.copy(alpha = 0.09f))
+                            .border(0.6.dp, luma.warningAmber.copy(alpha = 0.28f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "发现 ${mismatchedAccounts.size} 个账户初始/当前余额与对端不一致：",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.warningAmber,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        mismatchedAccounts.take(4).forEach { acc ->
+                            val targetVal = when (balancePolicy) {
+                                AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES -> acc.alignedTargetBalance
+                                AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA -> (acc.localBalance ?: 0.0) + acc.incrementalDeltaCny
+                                AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES -> acc.localBalance ?: 0.0
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = acc.accountName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = String.format(
+                                        java.util.Locale.US,
+                                        "本机 ¥%.2f → ¥%.2f",
+                                        acc.localBalance ?: 0.0,
+                                        targetVal
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (balancePolicy == AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES) {
+                                        luma.incomeGreen
+                                    } else {
+                                        luma.textSecondary
+                                    },
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -368,11 +432,14 @@ internal fun DualPhoneDiffPreviewCard(
             )
         }
 
+        val willAlignBalances = diff.hasBalanceBaselineMismatch &&
+            balancePolicy == AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES
         val effectiveHasChanges = diff.hasLedgerChanges || diff.totalOptionalExtrasCount > 0 ||
-            (importApiProfiles && diff.hasApiChanges)
+            willAlignBalances || (importApiProfiles && diff.hasApiChanges)
         val confirmLabel = when {
             isCommitting -> "正在加密合并写入本机…"
             !effectiveHasChanges -> "双端数据已完全一致 · 完成同步"
+            willAlignBalances && !diff.hasLedgerChanges -> "确认对齐双机账户余额"
             importApiProfiles && diff.hasApiChanges && !diff.hasLedgerChanges -> "确认加密导入 AI API 配置"
             importApiProfiles && diff.hasApiChanges -> "确认合并账本与 AI API 配置"
             else -> "确认原子合并写入本机"

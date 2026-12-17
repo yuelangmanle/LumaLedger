@@ -329,7 +329,7 @@ fun LedgerScreen(
             item(key = "ledger_header", contentType = "header") {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     LumaScreenHeader(
-                        eyebrow = "LUMALEDGER · ${state.activeCycle.shortRangeLabel}",
+                        eyebrow = "WW.FOLIO · ${state.activeCycle.shortRangeLabel}",
                         title = "账本明细",
                         trailing = {
                             Row(

@@ -82,6 +82,10 @@ enum class SyncTransportChannel(val label: String, val shortLabel: String, val s
 }
 
 enum class AccountBalanceMergePolicy(val title: String, val subtitle: String) {
+    ALIGN_TO_PEER_BALANCES(
+        "对齐对端真实余额（双机完全一致）",
+        "以对端余额为基准并自动叠加本机独有未同步流水，彻底消除初始余额/手动校准导致的双机差额"
+    ),
     APPLY_INCREMENTAL_DELTA(
         "按新增流水自动调账（推荐）",
         "同名账户按新并入的增量流水自动加减余额，新账户直接保留对端余额"
@@ -652,8 +656,26 @@ data class SyncAccountDiffItem(
     val localBalance: Double?,
     val peerBalance: Double,
     val incrementalDeltaCny: Double,
-    val newTxCount: Int
-)
+    val newTxCount: Int,
+    val localOnlyDeltaCny: Double = 0.0
+) {
+    /**
+     * Exact mathematically converged balance when aligning to peer's baseline:
+     * `peerBalance + delta(local-only transactions not yet on peer)`.
+     * Ensures BOTH phones converge to the exact same cent after bidirectional sync!
+     */
+    val alignedTargetBalance: Double
+        get() = MoneyMath.roundCents(peerBalance + localOnlyDeltaCny)
+
+    /**
+     * True when the two phones' existing same-named account has a different opening/calibrated baseline
+     * (i.e. `localBalance + incrementalDelta != peerBalance + localOnlyDelta`).
+     */
+    val hasBaselineMismatch: Boolean
+        get() = !isNewAccount &&
+            localBalance != null &&
+            abs(MoneyMath.roundCents(localBalance + incrementalDeltaCny) - alignedTargetBalance) >= 0.01
+}
 
 @Immutable
 data class SyncDiffReport(
@@ -678,6 +700,8 @@ data class SyncDiffReport(
 ) {
     val totalDuplicateTxCount: Int get() = exactDuplicateTxCount + fuzzyDuplicateTxCount
     val mergedExistingAccountCount: Int get() = accountDiffs.count { !it.isNewAccount }
+    val mismatchedAccountBalanceCount: Int get() = accountDiffs.count { it.hasBaselineMismatch }
+    val hasBalanceBaselineMismatch: Boolean get() = mismatchedAccountBalanceCount > 0
     val newAccountCount: Int get() = newAccounts.size
     val newApiProfileCount: Int get() = apiProfileDiffs.count { it.action == SyncApiProfileAction.NEW }
     val updateApiProfileCount: Int get() = apiProfileDiffs.count { it.action == SyncApiProfileAction.UPDATE_EXISTING }
@@ -689,7 +713,7 @@ data class SyncDiffReport(
     val totalOptionalExtrasCount: Int
         get() = newCustomCategories.size + newCustomTags.size + newCustomRules.size + newLearnedRules.size
     val hasAnyLocalChanges: Boolean
-        get() = hasLedgerChanges || totalOptionalExtrasCount > 0 || hasApiChanges
+        get() = hasLedgerChanges || hasBalanceBaselineMismatch || totalOptionalExtrasCount > 0 || hasApiChanges
 }
 
 @Immutable
@@ -892,13 +916,15 @@ object SyncDiffEngine {
     private const val FUZZY_WINDOW_MS = 120_000L
 
     private class IndexedFuzzyTx(
+        val syncHash: String,
         val typeUpper: String,
         val bucketOuterKey: Long,
         val timeBucket: Long,
         val timestamp: Long,
         val normNote: String,
         val normAccount: String,
-        val categoryLower: String
+        val categoryLower: String,
+        var consumed: Boolean = false
     ) {
         fun matches(other: IndexedFuzzyTx): Boolean {
             if (bucketOuterKey != other.bucketOuterKey) return false
@@ -912,24 +938,43 @@ object SyncDiffEngine {
     }
 
     /**
-     * O(1) amortized fuzzy lookup index keyed by `(amountCents << 3 | typeCode)` -> `timeBucket120s`.
-     * Reduces dual-phone diff complexity from O(N * M) to O(N + M) — ~1000x faster on 5,000+ bills.
+     * O(1) amortized 1-to-1 consumable multiset index for exact hash & ±120s fuzzy matching.
+     * Guarantees two legitimate same-minute identical-amount transactions on one phone
+     * (e.g., two ¥200.00 transfers/red packets within 60s) NEVER deduplicate against each other!
      */
-    private class FuzzyTxBucketIndex(initialCapacity: Int) {
-        private val buckets = HashMap<Long, HashMap<Long, MutableList<IndexedFuzzyTx>>>(initialCapacity.coerceAtLeast(16))
+    private class ConsumableTxMultisetIndex(initialCapacity: Int) {
+        private val exactByHash = HashMap<String, MutableList<IndexedFuzzyTx>>(initialCapacity.coerceAtLeast(16))
+        private val fuzzyBuckets = HashMap<Long, HashMap<Long, MutableList<IndexedFuzzyTx>>>(initialCapacity.coerceAtLeast(16))
 
         fun add(tx: IndexedFuzzyTx) {
-            val byTime = buckets.getOrPut(tx.bucketOuterKey) { HashMap(4) }
+            exactByHash.getOrPut(tx.syncHash) { ArrayList(1) }.add(tx)
+            val byTime = fuzzyBuckets.getOrPut(tx.bucketOuterKey) { HashMap(4) }
             byTime.getOrPut(tx.timeBucket) { ArrayList(2) }.add(tx)
         }
 
-        fun hasFuzzyMatch(candidate: IndexedFuzzyTx): Boolean {
-            val byTime = buckets[candidate.bucketOuterKey] ?: return false
+        fun consumeExactMatch(syncHash: String): Boolean {
+            val list = exactByHash[syncHash] ?: return false
+            for (i in list.indices) {
+                val item = list[i]
+                if (!item.consumed) {
+                    item.consumed = true
+                    return true
+                }
+            }
+            return false
+        }
+
+        fun consumeFuzzyMatch(candidate: IndexedFuzzyTx): Boolean {
+            val byTime = fuzzyBuckets[candidate.bucketOuterKey] ?: return false
             val base = candidate.timeBucket
             for (delta in -1L..1L) {
                 val list = byTime[base + delta] ?: continue
                 for (i in list.indices) {
-                    if (list[i].matches(candidate)) return true
+                    val item = list[i]
+                    if (!item.consumed && item.matches(candidate)) {
+                        item.consumed = true
+                        return true
+                    }
                 }
             }
             return false
@@ -948,6 +993,7 @@ object SyncDiffEngine {
         val cents = MoneyMath.toCents(tx.amountCny)
         val outerKey = (cents shl 3) or typeCode
         return IndexedFuzzyTx(
+            syncHash = tx.syncHash,
             typeUpper = typeUpper,
             bucketOuterKey = outerKey,
             timeBucket = Math.floorDiv(tx.timestamp, FUZZY_WINDOW_MS),
@@ -984,84 +1030,116 @@ object SyncDiffEngine {
             }
         } else emptyList()
 
-        // O(N + M) 2-tier transaction dedup: exact SHA-256 hash first, then O(1) ±120s bucket-indexed fuzzy match
-        val localHashes = HashSet<String>((local.transactions.size * 2).coerceAtLeast(16))
+        // O(N + M) 1-to-1 consumable multiset 2-tier dedup (exact hash pass first, then ±120s fuzzy pass)
+        val localIndex = ConsumableTxMultisetIndex(local.transactions.size)
         val localIndexed = ArrayList<Pair<SyncTxDto, IndexedFuzzyTx>>(local.transactions.size)
-        val localFuzzyIndex = FuzzyTxBucketIndex(local.transactions.size)
         local.transactions.forEach { tx ->
-            localHashes.add(tx.syncHash)
             val idx = indexTx(tx)
             localIndexed.add(tx to idx)
-            localFuzzyIndex.add(idx)
+            localIndex.add(idx)
         }
 
-        val remoteHashes = HashSet<String>((remote.transactions.size * 2).coerceAtLeast(16))
-        val remoteFuzzyIndex = FuzzyTxBucketIndex(remote.transactions.size)
-        val acceptedNewHashes = HashSet<String>()
+        val remoteIndex = ConsumableTxMultisetIndex(remote.transactions.size)
+        val remoteValid = ArrayList<Pair<SyncTxDto, IndexedFuzzyTx>>(remote.transactions.size)
+        remote.transactions.forEach { rtx ->
+            if (rtx.amountCny <= 0.0) return@forEach
+            val rIdx = indexTx(rtx)
+            remoteValid.add(rtx to rIdx)
+            remoteIndex.add(indexTx(rtx))
+        }
+
         val acceptedNewTxs = ArrayList<SyncTxDto>()
         var exactDupes = 0
         var fuzzyDupes = 0
 
         if (syncLedgerData) {
-            remote.transactions.forEach { remoteTx ->
-                remoteHashes.add(remoteTx.syncHash)
-                val rIdx = indexTx(remoteTx)
-                remoteFuzzyIndex.add(rIdx)
-
-                if (remoteTx.amountCny <= 0.0) return@forEach
-                if (remoteTx.syncHash in localHashes || remoteTx.syncHash in acceptedNewHashes) {
+            // Pass 1: Consume exact hash matches 1-to-1 first so exact matches never lose to fuzzy matches
+            val remainingAfterExact = ArrayList<Pair<SyncTxDto, IndexedFuzzyTx>>()
+            for (i in remoteValid.indices) {
+                val pair = remoteValid[i]
+                if (localIndex.consumeExactMatch(pair.first.syncHash)) {
                     exactDupes++
-                    return@forEach
+                } else {
+                    remainingAfterExact.add(pair)
                 }
-                if (localFuzzyIndex.hasFuzzyMatch(rIdx)) {
+            }
+            // Pass 2: Consume ±120s cross-device fuzzy duplicates 1-to-1 against remaining local items
+            for (i in remainingAfterExact.indices) {
+                val (rtx, rIdx) = remainingAfterExact[i]
+                if (localIndex.consumeFuzzyMatch(rIdx)) {
                     fuzzyDupes++
-                    return@forEach
+                } else {
+                    acceptedNewTxs.add(rtx)
                 }
-                acceptedNewHashes.add(remoteTx.syncHash)
-                acceptedNewTxs.add(remoteTx)
-                // Add into localFuzzyIndex so duplicate fuzzy copies inside remote payload are also caught in O(1)!
-                localFuzzyIndex.add(rIdx)
             }
         }
 
-        // O(N) estimate of how many transactions from local will be newly imported on peer phone
-        var peerExpectedNewTx = 0
-        for (i in localIndexed.indices) {
-            val (localTx, lIdx) = localIndexed[i]
-            if (localTx.amountCny > 0.0 &&
-                localTx.syncHash !in remoteHashes &&
-                !remoteFuzzyIndex.hasFuzzyMatch(lIdx)
-            ) {
-                peerExpectedNewTx++
+        // Mirrored 1-to-1 multiset diff for transactions that exist ONLY on local (will be synced to peer)
+        val localOnlyTxs = ArrayList<SyncTxDto>()
+        if (syncLedgerData) {
+            val localRemaining = ArrayList<Pair<SyncTxDto, IndexedFuzzyTx>>()
+            for (i in localIndexed.indices) {
+                val pair = localIndexed[i]
+                if (pair.first.amountCny <= 0.0) continue
+                if (!remoteIndex.consumeExactMatch(pair.first.syncHash)) {
+                    localRemaining.add(pair)
+                }
+            }
+            for (i in localRemaining.indices) {
+                val (ltx, lIdx) = localRemaining[i]
+                if (!remoteIndex.consumeFuzzyMatch(lIdx)) {
+                    localOnlyTxs.add(ltx)
+                }
             }
         }
+        val peerExpectedNewTx = localOnlyTxs.size
 
-        // Per-account incremental balance delta preview from newly imported transactions (integer cents)
+        // Per-account incremental balance delta preview & local-only delta (integer cents)
         val deltaCentsByAccKey = HashMap<String, Long>()
         val countByAccKey = HashMap<String, Int>()
+        val localOnlyDeltaCentsByAccKey = HashMap<String, Long>()
         val allKnownAccountsByNormName = HashMap<String, SyncAccountDto>(local.accounts.size + newAccounts.size)
         // Prefer local existing accounts first so merged accounts resolve deterministically
         newAccounts.forEach { allKnownAccountsByNormName[SyncFingerprint.normalizeKey(it.name)] = it }
         local.accounts.forEach { allKnownAccountsByNormName[SyncFingerprint.normalizeKey(it.name)] = it }
 
-        fun addDelta(accName: String, deltaCents: Long) {
+        fun addDelta(
+            targetMap: HashMap<String, Long>,
+            countMap: HashMap<String, Int>?,
+            accName: String,
+            deltaCents: Long
+        ) {
             val norm = SyncFingerprint.normalizeKey(accName)
             if (norm.isBlank() || deltaCents == 0L) return
             val acc = allKnownAccountsByNormName[norm] ?: return
             val key = accountKey(acc.name, acc.isLiability)
             val signed = if (acc.isLiability) -deltaCents else deltaCents
-            deltaCentsByAccKey[key] = (deltaCentsByAccKey[key] ?: 0L) + signed
-            countByAccKey[key] = (countByAccKey[key] ?: 0) + 1
+            targetMap[key] = (targetMap[key] ?: 0L) + signed
+            if (countMap != null) {
+                countMap[key] = (countMap[key] ?: 0) + 1
+            }
         }
 
         acceptedNewTxs.forEach { tx ->
             val cents = MoneyMath.toCents(tx.amountCny)
             when (tx.type.uppercase(Locale.ROOT)) {
-                "EXPENSE" -> addDelta(tx.accountName, -cents)
-                "INCOME", "REFUND" -> addDelta(tx.accountName, cents)
+                "EXPENSE" -> addDelta(deltaCentsByAccKey, countByAccKey, tx.accountName, -cents)
+                "INCOME", "REFUND" -> addDelta(deltaCentsByAccKey, countByAccKey, tx.accountName, cents)
                 "TRANSFER" -> {
-                    addDelta(tx.accountName, -cents)
-                    addDelta(tx.targetAccountName, cents)
+                    addDelta(deltaCentsByAccKey, countByAccKey, tx.accountName, -cents)
+                    addDelta(deltaCentsByAccKey, countByAccKey, tx.targetAccountName, cents)
+                }
+            }
+        }
+
+        localOnlyTxs.forEach { tx ->
+            val cents = MoneyMath.toCents(tx.amountCny)
+            when (tx.type.uppercase(Locale.ROOT)) {
+                "EXPENSE" -> addDelta(localOnlyDeltaCentsByAccKey, null, tx.accountName, -cents)
+                "INCOME", "REFUND" -> addDelta(localOnlyDeltaCentsByAccKey, null, tx.accountName, cents)
+                "TRANSFER" -> {
+                    addDelta(localOnlyDeltaCentsByAccKey, null, tx.accountName, -cents)
+                    addDelta(localOnlyDeltaCentsByAccKey, null, tx.targetAccountName, cents)
                 }
             }
         }
@@ -1079,7 +1157,8 @@ object SyncDiffEngine {
                     localBalance = localMatch?.balance,
                     peerBalance = peerAcc.balance,
                     incrementalDeltaCny = MoneyMath.fromCents(deltaCentsByAccKey[key] ?: 0L),
-                    newTxCount = countByAccKey[key] ?: 0
+                    newTxCount = countByAccKey[key] ?: 0,
+                    localOnlyDeltaCny = MoneyMath.fromCents(localOnlyDeltaCentsByAccKey[key] ?: 0L)
                 )
             }
         } else emptyList()

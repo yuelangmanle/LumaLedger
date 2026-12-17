@@ -23,7 +23,7 @@ class LumaQuickTileService : TileService() {
         super.onStartListening()
         val directReady = isDirectCaptureConfiguredAndReady()
         qsTile?.apply {
-            label = if (directReady) "光羽补记当前页" else "光羽手势记账"
+            label = if (directReady) "文文拾光识屏" else "文文拾光手势"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 subtitle = if (directReady) "点一下原地识别" else "画 Z/V/O/C/M/S"
             }

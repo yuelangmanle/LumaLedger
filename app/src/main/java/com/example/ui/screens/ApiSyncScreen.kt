@@ -314,13 +314,17 @@ fun ApiSyncEmbeddedPane(
                         Text("已有账户余额合并策略", style = MaterialTheme.typography.labelMedium, color = luma.textSecondary)
                         Spacer(Modifier.height(6.dp))
                         LumaSegmentedControl(
-                            items = listOf("按新增流水调账", "仅补流水不改余额"),
-                            selectedIndex = if (balancePolicy == AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA) 0 else 1,
+                            items = listOf("对齐对端余额", "按流水调账", "不改余额"),
+                            selectedIndex = when (balancePolicy) {
+                                AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES -> 0
+                                AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA -> 1
+                                AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES -> 2
+                            },
                             onSelect = { idx ->
-                                balancePolicy = if (idx == 0) {
-                                    AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA
-                                } else {
-                                    AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES
+                                balancePolicy = when (idx) {
+                                    0 -> AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES
+                                    1 -> AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA
+                                    else -> AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES
                                 }
                             }
                         )

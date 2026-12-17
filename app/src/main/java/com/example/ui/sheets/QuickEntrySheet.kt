@@ -303,7 +303,7 @@ fun QuickEntrySheet(
                         text = when {
                             editingTx != null && editingTx.id > 0L -> "编辑账单"
                             editingTx != null -> "编辑待审账单"
-                            else -> "光羽极速记账"
+                            else -> "文文拾光极速记账"
                         },
                         style = MaterialTheme.typography.titleLarge,
                         color = luma.textPrimary,

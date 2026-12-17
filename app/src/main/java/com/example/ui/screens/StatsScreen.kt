@@ -74,10 +74,11 @@ import com.example.ui.components.LumaAnomalyAlertCard
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaInteractive6MonthTrendChart
-import com.example.ui.components.LumaInteractiveDonutChart
+import com.example.ui.components.LumaMultiChartStudio
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaSpendingCalendarHeatmap
+import com.example.ui.components.StatsChartType
 import com.example.ui.components.LumaWeekdayWeekendCard
 import com.example.ui.components.RollingMoneyText
 import com.example.ui.components.formatMoney
@@ -104,6 +105,7 @@ fun StatsScreen(
     var periodIdx by remember { mutableIntStateOf(0) }          // 0 = 周期(月度), 1 = 全年
     var flowTypeIdx by remember { mutableIntStateOf(0) }        // 0 = 净支出, 1 = 收入
     var compositionModeIdx by remember { mutableIntStateOf(0) } // 0 = 按分类, 1 = 按标签
+    var chartType by remember { mutableStateOf(StatsChartType.DONUT) }
     var selectedSliceId by remember { mutableStateOf<String?>(null) }
 
     // Active precision filters for Spending Composition (supports Tag, Category, or Category × Tag!)
@@ -444,7 +446,7 @@ fun StatsScreen(
             }
         }
 
-        // 4. Recharts-Style Interactive Donut Chart Card (Switchable: 按分类占比 | 按标签占比)
+        // 4. Multi-Form Interactive Distribution Chart Card (5 Switchable Forms × 分类/标签)
         item {
             LumaGlassCard {
                 Row(
@@ -455,10 +457,10 @@ fun StatsScreen(
                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
                             text = when {
-                                compositionModeIdx == 1 && flowTypeIdx == 0 -> "标签花销组分分布"
-                                compositionModeIdx == 1 -> "标签收入来源分布"
-                                flowTypeIdx == 0 -> "分类消费习惯分布"
-                                else -> "分类收入结构分布"
+                                compositionModeIdx == 1 && flowTypeIdx == 0 -> "标签花销多维图谱"
+                                compositionModeIdx == 1 -> "标签收入多维图谱"
+                                flowTypeIdx == 0 -> "分类消费多维图谱"
+                                else -> "分类收入多维图谱"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = luma.textPrimary,
@@ -466,7 +468,11 @@ fun StatsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (compositionModeIdx == 1) "按 #吃饭 / #午餐 / #外卖 等多维标签拆分" else "可直接在环上滑动触摸查看占比",
+                            text = if (compositionModeIdx == 1) {
+                                "按 #标签 拆分 · ${chartType.hint}"
+                            } else {
+                                chartType.hint
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = luma.textSecondary,
                             maxLines = 1,
@@ -486,7 +492,9 @@ fun StatsScreen(
                     )
                 }
                 Spacer(Modifier.height(10.dp))
-                LumaInteractiveDonutChart(
+                LumaMultiChartStudio(
+                    chartType = chartType,
+                    onSelectChartType = { chartType = it },
                     stats = activeCompositionStats,
                     selectedCategoryId = selectedSliceId,
                     onSelectCategory = { selectedSliceId = it },

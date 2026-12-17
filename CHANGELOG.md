@@ -2,6 +2,20 @@
 
 All notable changes to **文文拾光 (ww.folio)** (formerly 光羽记账 / LumaLedger) are documented in this file.
 
+## [5.6.0] - Build 33 (2026-12)
+
+### Dual-Device Multiset Sync & Exact Balance Alignment, 5-Mode Animated 3D Rich Charts Studio, Status Bar Quick-Capture + Full-Screen Edge Light-Wave Dynamic Island Linkage & AI Advisor Soft Feathered Viewport
+- **Dual-Device Sync Income & Account Balance Convergence (`SyncModelsAndDiffEngine.kt` / `FinanceRepository.kt` / `DualPhoneSyncCoordinator.kt` / `DualPhoneSyncCards.kt` / `ApiSyncScreen.kt`)**:
+  - Replaced single-set transaction deduplication with a strict 1-to-1 **Consumable Multiset Index** (exact-hash pass first, then ±120s fuzzy pass) and removed intra-batch `seenHashes` collapsing in `FinanceRepository.applySyncMerge`, fixing the bug where two legitimate same-minute identical-amount incomes/transfers deduplicated against each other during sync.
+  - Added `AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES` (`对齐对端余额`), automatically detecting baseline balance mismatches across matched accounts and computing `alignedTargetBalance = peerBalance + localOnlyDeltaCny` so both synced phones converge to the exact same cent even when initial/manually-calibrated baselines differed or zero new transactions remain.
+- **5-Mode Animated Rich Charts Studio (`LumaRichChartsStudio.kt` / `StatsScreen.kt`)**:
+  - Built a native Compose Canvas 5-mode visualization studio featuring **环形图 (Donut)**, **3D 立体饼图 (360° interactive orbit extruded 3D Pie with radial + Z-axis levitation pop-out)**, **立体柱状图 (Staggered elastic 3D beveled Bars)**, **趋势折线图 (Smooth Bézier area curve with pulsing beacon & magnetic scrubbing crosshair)**, and **玫瑰图 (Staggered bloom Nightingale Rose)** with fluid spring `AnimatedContent` morphing and shared floating drill-down tooltips.
+- **Status Bar Persistent Notification Quick Capture + Luminous Edge Light-Wave & Dynamic Island Animation (`LumaKeepAliveService.kt` / `LumaQuickTileService.kt` / `CrossAppEdgeOverlayManager.kt` / `PaymentAccessibilityCapture.kt`)**:
+  - Upgraded the silent persistent notification to **文文拾光自动记账守护中** with a 1-tap **⚡ 识屏补记** action button that collapses the shade in-place without launching an Activity and scans the underlying app immediately.
+  - Added a GPU-accelerated full-screen non-touchable **Edge Light-Wave + glass scanline sweep** (`LumaEdgeLightWaveView`) synchronized with an orbital-ring **Dynamic Island scanning pill** (`LumaOrbitalScanRingView`) and OEM Live Island pulse, automatically hidden during silent screenshots so captures remain pristine.
+- **AI Advisor Soft Feathered Viewport & Brand Polish (`AiAdvisorScreen.kt` / `LedgerScreen.kt` / `QuickEntrySheet.kt`)**:
+  - Eliminated the harsh horizontal clipping edge above the AI Advisor input capsule using a `24.dp` rounded viewport with vertical offscreen alpha-feathering, softened bubble corners, `animateItem` spring message entrances, Liquid Glass follow-up pills, and cleaned remaining legacy brand strings (`LUMALEDGER` → `WW.FOLIO`, `光羽` → `文文拾光`).
+
 ## [5.5.0] - Build 32 (2026-12)
 
 ### Bespoke Duotone-Glass Vector Icon System, AI Advisor Fixed Cloud Model Lock, Unclipped Top-Layer Badge + Clear All Sessions, High-Contrast Scope Banner & Smarter Local Small-Expense Analytics

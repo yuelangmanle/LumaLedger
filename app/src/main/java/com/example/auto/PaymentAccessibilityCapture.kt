@@ -1218,7 +1218,8 @@ class PaymentAccessibilityService : AccessibilityService() {
             var capturedOcrText = ""
             var usedCloud = false
             try {
-                NotificationHelper.showParsingProgressIsland(applicationContext, "光羽正在识别当前页", "快速解析控件树与金额…")
+                edgeOverlayManager?.showScanningIsland("文文拾光正在识屏解析…")
+                NotificationHelper.showParsingProgressIsland(applicationContext, "文文拾光正在识别当前页", "快速解析控件树与金额…")
                 val store = LocalSecureStore(applicationContext)
                 val prefs = store.getPreferencesOnce()
                 val fgPkg = resolveLiveForegroundPackage()
@@ -1270,12 +1271,15 @@ class PaymentAccessibilityService : AccessibilityService() {
                 // Stage 2: Android 11+ in-memory silent screenshot OCR (+ Stage 3 Cloud Vision / Hybrid LLM escalation)
                 if (needStage2Screenshot) {
                     edgeOverlayManager?.setTemporarilyHidden(true)
+                    edgeOverlayManager?.setIslandInvisibleForScreenshot(true)
                     delay(75L)
                     val bmp = captureScreenBitmapApi30()
+                    edgeOverlayManager?.setIslandInvisibleForScreenshot(false)
                     updateEdgeVisibilityForPackage(fgPkg)
 
                     if (bmp != null) {
                         retainedBitmap = bmp
+                        edgeOverlayManager?.updateScanningIslandMessage("正在精准识别商户与金额…")
                         NotificationHelper.showParsingProgressIsland(applicationContext, "正在精准识别商户与金额", "本地 OCR + 智能校准中…")
                         val ocr = com.example.ai.OnDeviceReceiptOcrEngine.recognizeAndExtract(
                             bitmap = bmp,
@@ -1338,6 +1342,7 @@ class PaymentAccessibilityService : AccessibilityService() {
 
                         // Stage 3: Cloud Vision / Hybrid LLM escalation when enabled (auto-skips text-only models)
                         if (prefs.receiptCloudVisionFallbackEnabled && stillUncertainOrNoisy) {
+                            edgeOverlayManager?.updateScanningIslandMessage("云端高清识图校准中…")
                             NotificationHelper.showParsingProgressIsland(
                                 applicationContext,
                                 "云端高清识图校准中",

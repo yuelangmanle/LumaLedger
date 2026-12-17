@@ -2114,7 +2114,14 @@ class FinanceRepository(
         importApiProfiles: Boolean = true,
         importApiRoutingAndPool: Boolean = false
     ): com.example.sync.SyncCommitSummary {
-        val dbSummary = if (diff.newLedgers.isEmpty() && diff.newAccounts.isEmpty() && diff.newTransactions.isEmpty()) {
+        val shouldAlignExistingBalances =
+            balancePolicy == com.example.sync.AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES &&
+                diff.hasBalanceBaselineMismatch
+        val dbSummary = if (diff.newLedgers.isEmpty() &&
+            diff.newAccounts.isEmpty() &&
+            diff.newTransactions.isEmpty() &&
+            !shouldAlignExistingBalances
+        ) {
             Triple(0, 0, 0)
         } else db.withTransaction {
             val existingLedgers = dao.getLedgersOnce().toMutableList()
@@ -2189,11 +2196,12 @@ class FinanceRepository(
                 txIdByHash[dto.syncHash] = allExistingTxs[idx].id
             }
 
-            // Prepare entities in 2 fast batches (non-refunds first so refund targets exist in txIdByHash)
+            // diff.newTransactions has already passed 1-to-1 ConsumableTxMultisetIndex deduplication;
+            // never filter against txIdByHash again or legitimate same-minute multi-row items would be dropped!
             val nonRefundDtos = ArrayList<com.example.sync.SyncTxDto>(diff.newTransactions.size)
             val refundDtos = ArrayList<com.example.sync.SyncTxDto>()
             diff.newTransactions.forEach { dto ->
-                if (dto.amountCny <= 0.0 || dto.syncHash in txIdByHash) return@forEach
+                if (dto.amountCny <= 0.0) return@forEach
                 if (dto.type == "REFUND") refundDtos.add(dto) else nonRefundDtos.add(dto)
             }
 
@@ -2235,14 +2243,11 @@ class FinanceRepository(
             }
 
             val insertedEntities = ArrayList<TransactionEntity>(nonRefundDtos.size + refundDtos.size)
-            val seenHashes = HashSet<String>(nonRefundDtos.size + refundDtos.size)
 
             // Batch 1: Non-refund transactions
             val batchNonRefunds = ArrayList<Pair<com.example.sync.SyncTxDto, TransactionEntity>>(nonRefundDtos.size)
             nonRefundDtos.forEach { dto ->
-                if (seenHashes.add(dto.syncHash)) {
-                    batchNonRefunds.add(dto to buildEntityForDto(dto, refundTargetId = null))
-                }
+                batchNonRefunds.add(dto to buildEntityForDto(dto, refundTargetId = null))
             }
             if (batchNonRefunds.isNotEmpty()) {
                 val ids = dao.insertTransactions(batchNonRefunds.map { it.second })
@@ -2257,14 +2262,12 @@ class FinanceRepository(
             val batchRefunds = ArrayList<Pair<com.example.sync.SyncTxDto, TransactionEntity>>(refundDtos.size)
             val preExistingTargetRefundIncrements = HashMap<Long, Long>()
             refundDtos.forEach { dto ->
-                if (seenHashes.add(dto.syncHash)) {
-                    val targetId = dto.refundTargetHash.takeIf { it.isNotBlank() }?.let { txIdByHash[it] }
-                    val entity = buildEntityForDto(dto, refundTargetId = targetId)
-                    batchRefunds.add(dto to entity)
-                    if (targetId != null && targetId in preExistingTxIds) {
-                        preExistingTargetRefundIncrements[targetId] =
-                            (preExistingTargetRefundIncrements[targetId] ?: 0L) + MoneyMath.toCents(entity.amountCny)
-                    }
+                val targetId = dto.refundTargetHash.takeIf { it.isNotBlank() }?.let { txIdByHash[it] }
+                val entity = buildEntityForDto(dto, refundTargetId = targetId)
+                batchRefunds.add(dto to entity)
+                if (targetId != null && targetId in preExistingTxIds) {
+                    preExistingTargetRefundIncrements[targetId] =
+                        (preExistingTargetRefundIncrements[targetId] ?: 0L) + MoneyMath.toCents(entity.amountCny)
                 }
             }
             if (batchRefunds.isNotEmpty()) {
@@ -2293,16 +2296,33 @@ class FinanceRepository(
                 }
             }
 
-            // Single aggregated SQLite UPDATE per merged existing account when incremental delta policy is active.
-            // Newly created accounts already inherited the peer's current balance as-is!
-            if (balancePolicy == com.example.sync.AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA &&
-                insertedEntities.isNotEmpty()
-            ) {
-                applyAggregatedBalanceDeltas(
-                    txs = insertedEntities,
-                    sign = 1.0,
-                    skipAccountIds = newlyCreatedAccIds
-                )
+            when (balancePolicy) {
+                com.example.sync.AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES -> {
+                    val alignedUpdates = diff.accountDiffs.mapNotNull { item ->
+                        if (item.isNewAccount) return@mapNotNull null
+                        val accKey = com.example.sync.SyncDiffEngine.accountKey(item.accountName, item.isLiability)
+                        val existing = existingAccByKey[accKey]
+                            ?: existingAccByNormName[com.example.sync.SyncFingerprint.normalizeKey(item.accountName)]
+                            ?: return@mapNotNull null
+                        val targetBalance = item.alignedTargetBalance
+                        if (kotlin.math.abs(existing.balance - targetBalance) >= 0.005) {
+                            existing.copy(balance = targetBalance)
+                        } else {
+                            null
+                        }
+                    }
+                    alignedUpdates.forEach { dao.updateAccount(it) }
+                }
+                com.example.sync.AccountBalanceMergePolicy.APPLY_INCREMENTAL_DELTA -> {
+                    if (insertedEntities.isNotEmpty()) {
+                        applyAggregatedBalanceDeltas(
+                            txs = insertedEntities,
+                            sign = 1.0,
+                            skipAccountIds = newlyCreatedAccIds
+                        )
+                    }
+                }
+                com.example.sync.AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES -> Unit
             }
 
             Triple(insertedEntities.size, createdAccounts, createdLedgers)

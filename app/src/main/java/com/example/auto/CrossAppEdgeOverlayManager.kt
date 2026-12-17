@@ -5,10 +5,14 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -29,6 +33,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -80,6 +85,9 @@ class CrossAppEdgeOverlayManager(
     private var edgeView: View? = null
     private var cornerView: View? = null
     private var islandView: View? = null
+    private var scanWaveView: LumaEdgeLightWaveView? = null
+    private var scanOrbitalRingView: LumaOrbitalScanRingView? = null
+    private var scanningLabelView: TextView? = null
     private var islandPulseAnimator: ObjectAnimator? = null
     private var autoDismissIslandRunnable: Runnable? = null
 
@@ -151,43 +159,73 @@ class CrossAppEdgeOverlayManager(
     }
 
     /**
-     * Compact pure-obsidian camera-cutout-matched scanning pill (36dp tall) that breathes softly while capturing.
+     * Expressive dual-layer kinetic scanning feedback:
+     * 1. Full-screen non-touchable luminous Edge Light-Wave border + sweeping glass scan beam
+     *    (Apple Intelligence / HyperOS 4 inspired GPU-accelerated aurora-champagne perimeter wave).
+     * 2. Camera-cutout-matched pure-obsidian Dynamic Island scanning pill with an orbiting
+     *    dual-arc scanner ring and live status message.
      */
-    fun showScanningIsland(message: String = "光羽正在识别当前页…") {
+    fun showScanningIsland(message: String = "文文拾光正在识屏解析…") {
         mainHandler.post {
             dismissIslandInternal()
+
+            // Layer 1: Full-screen non-touchable luminous Edge Light-Wave + glass scanline sweep
+            runCatching {
+                val wave = LumaEdgeLightWaveView(context)
+                val waveParams = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode =
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
+                wave.alpha = 0f
+                windowManager.addView(wave, waveParams)
+                wave.startWave()
+                wave.animate().alpha(1f).setDuration(240L).setInterpolator(luxurySpring).start()
+                scanWaveView = wave
+            }.onFailure {
+                Log.w(TAG, "showScanningIsland wave failed: ${it.message}")
+            }
+
+            // Layer 2: Obsidian Dynamic Island Scanning Pill with orbital dual-arc ring
             val pill = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dp(36)
-                setPadding(dp(14), dp(7), dp(16), dp(7))
+                minimumHeight = dp(38)
+                setPadding(dp(12), dp(7), dp(16), dp(7))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(20).toFloat()
-                    setColor(Color.parseColor("#FA08090C"))
-                    setStroke(dp(1), Color.parseColor("#40E5C898"))
+                    cornerRadius = dp(22).toFloat()
+                    setColor(Color.parseColor("#FC07080B"))
+                    setStroke(dp(1), Color.parseColor("#78E5C898"))
                 }
-                elevation = dp(14).toFloat()
+                elevation = dp(16).toFloat()
             }
 
-            val dot = View(context).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#E5C898"))
-                }
-                layoutParams = LinearLayout.LayoutParams(dp(7), dp(7)).apply {
-                    marginEnd = dp(8)
+            val orbital = LumaOrbitalScanRingView(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply {
+                    marginEnd = dp(9)
                 }
             }
             val label = TextView(context).apply {
                 text = message
-                setTextColor(Color.parseColor("#F5F3EE"))
+                setTextColor(Color.parseColor("#FAF6EE"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             }
-            pill.addView(dot)
+            pill.addView(orbital)
             pill.addView(label)
 
             val params = buildIslandWindowParams(
@@ -197,18 +235,31 @@ class CrossAppEdgeOverlayManager(
             runCatching {
                 windowManager.addView(pill, params)
                 islandView = pill
+                scanOrbitalRingView = orbital
+                scanningLabelView = label
+                orbital.startSpin()
                 animateIslandEnter(pill, isCompact = true)
-                islandPulseAnimator = ObjectAnimator.ofFloat(dot, View.ALPHA, 1f, 0.25f).apply {
-                    duration = 560L
-                    repeatMode = ValueAnimator.REVERSE
-                    repeatCount = ValueAnimator.INFINITE
-                    start()
-                }
                 val dismissTask = Runnable { dismissIslandInternal() }
                 autoDismissIslandRunnable = dismissTask
-                mainHandler.postDelayed(dismissTask, 12_000L)
+                mainHandler.postDelayed(dismissTask, 14_000L)
             }.onFailure {
                 Log.w(TAG, "showScanningIsland failed: ${it.message}")
+            }
+        }
+    }
+
+    /**
+     * Smoothly updates the live status caption on an active scanning Dynamic Island pill.
+     */
+    fun updateScanningIslandMessage(message: String) {
+        mainHandler.post {
+            scanningLabelView?.let { tv ->
+                if (tv.text?.toString() != message) {
+                    tv.animate().alpha(0.35f).setDuration(90L).withEndAction {
+                        tv.text = message
+                        tv.animate().alpha(1f).setDuration(150L).start()
+                    }.start()
+                }
             }
         }
     }
@@ -218,12 +269,14 @@ class CrossAppEdgeOverlayManager(
     }
 
     /**
-     * Temporarily hides/restores the active island view without detaching or losing edit state
-     * so lazy screen captures during in-capsule re-scan never include the island itself.
+     * Temporarily hides/restores the active island & scanning light-wave without detaching
+     * so silent screen captures never include our overlays.
      */
     fun setIslandInvisibleForScreenshot(invisible: Boolean) {
         mainHandler.post {
-            islandView?.visibility = if (invisible) View.INVISIBLE else View.VISIBLE
+            val vis = if (invisible) View.INVISIBLE else View.VISIBLE
+            islandView?.visibility = vis
+            scanWaveView?.visibility = vis
         }
     }
 
@@ -2509,8 +2562,220 @@ class CrossAppEdgeOverlayManager(
         autoDismissIslandRunnable = null
         islandPulseAnimator?.cancel()
         islandPulseAnimator = null
+        scanOrbitalRingView?.stopSpin()
+        scanOrbitalRingView = null
+        scanningLabelView = null
+        scanWaveView?.let { wave ->
+            wave.stopWave()
+            runCatching { windowManager.removeView(wave) }
+        }
+        scanWaveView = null
         islandView?.let { v -> runCatching { windowManager.removeView(v) } }
         islandView = null
+    }
+
+    /**
+     * GPU-friendly full-screen luminous Edge Light-Wave + glass scanline beam rendered while
+     * 文文拾光 is scanning the foreground screen from Status Bar / Quick Tile / Volume / Edge Gesture.
+     */
+    private class LumaEdgeLightWaveView(context: Context) : View(context) {
+        private val dm = context.resources.displayMetrics
+        private val edgeCornerRadiusPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 38f, dm)
+        private val beamHalfHeightPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 36f, dm)
+        private val beamCoreHeightPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1.8f, dm)
+        private val strokeLayersDp = floatArrayOf(22f, 13f, 6.5f, 2.4f)
+        private val strokeAlphas = intArrayOf(34, 62, 118, 228)
+
+        private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val beamPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val beamCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val rectF = RectF()
+        private val shaderMatrix = Matrix()
+
+        private var sweepShader: SweepGradient? = null
+        private var lastShaderW = 0
+        private var lastShaderH = 0
+        private var rotationDeg = 0f
+        private var scanProgress = 0f
+        private var waveAnimator: ValueAnimator? = null
+        private var scanAnimator: ValueAnimator? = null
+
+        private val waveColors = intArrayOf(
+            Color.parseColor("#E5C898"), // Champagne Gold
+            Color.parseColor("#6EE7E7"), // Aurora Cyan
+            Color.parseColor("#A78BFA"), // Iridescent Iris
+            Color.parseColor("#F59E84"), // Warm Coral
+            Color.parseColor("#E5C898")  // Seamless loop
+        )
+
+        fun startWave() {
+            stopWave()
+            waveAnimator = ValueAnimator.ofFloat(0f, 360f).apply {
+                duration = 2100L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    rotationDeg = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+            scanAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 1650L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = PathInterpolator(0.35f, 0f, 0.25f, 1f)
+                addUpdateListener {
+                    scanProgress = it.animatedValue as Float
+                }
+                start()
+            }
+        }
+
+        fun stopWave() {
+            waveAnimator?.cancel()
+            waveAnimator = null
+            scanAnimator?.cancel()
+            scanAnimator = null
+        }
+
+        override fun onDetachedFromWindow() {
+            stopWave()
+            super.onDetachedFromWindow()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width
+            val h = height
+            if (w <= 0 || h <= 0) return
+
+            if (sweepShader == null || lastShaderW != w || lastShaderH != h) {
+                lastShaderW = w
+                lastShaderH = h
+                sweepShader = SweepGradient(w / 2f, h / 2f, waveColors, null)
+            }
+
+            val shader = sweepShader ?: return
+            shaderMatrix.reset()
+            shaderMatrix.setRotate(rotationDeg, w / 2f, h / 2f)
+            shader.setLocalMatrix(shaderMatrix)
+            auraPaint.shader = shader
+
+            // Multi-layered translucent edge aura (100% GPU accelerated, silky 120fps glow)
+            for (i in strokeLayersDp.indices) {
+                val strokePx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, strokeLayersDp[i], dm)
+                val inset = strokePx * 0.42f
+                rectF.set(inset, inset, w - inset, h - inset)
+                auraPaint.strokeWidth = strokePx
+                auraPaint.alpha = strokeAlphas[i]
+                canvas.drawRoundRect(rectF, edgeCornerRadiusPx, edgeCornerRadiusPx, auraPaint)
+            }
+
+            // Delicate descending/ascending luminous glass scanline sweep
+            val beamY = h * (0.10f + 0.80f * scanProgress)
+            val edgeFade = (kotlin.math.sin(scanProgress * Math.PI).toFloat()).coerceIn(0f, 1f)
+            if (edgeFade > 0.02f) {
+                val beamAlpha = (54 * edgeFade).toInt()
+                val coreAlpha = (155 * edgeFade).toInt()
+                beamPaint.shader = LinearGradient(
+                    0f, beamY - beamHalfHeightPx,
+                    0f, beamY + beamHalfHeightPx,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        Color.argb(beamAlpha, 229, 200, 152),
+                        Color.argb((beamAlpha * 1.15f).toInt().coerceAtMost(255), 110, 231, 231),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0f, 0.44f, 0.56f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(0f, beamY - beamHalfHeightPx, w.toFloat(), beamY + beamHalfHeightPx, beamPaint)
+
+                beamCorePaint.shader = LinearGradient(
+                    0f, beamY, w.toFloat(), beamY,
+                    intArrayOf(
+                        Color.TRANSPARENT,
+                        Color.argb(coreAlpha, 229, 200, 152),
+                        Color.argb(coreAlpha, 110, 231, 231),
+                        Color.TRANSPARENT
+                    ),
+                    floatArrayOf(0.05f, 0.35f, 0.65f, 0.95f),
+                    Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(
+                    0f,
+                    beamY - beamCoreHeightPx / 2f,
+                    w.toFloat(),
+                    beamY + beamCoreHeightPx / 2f,
+                    beamCorePaint
+                )
+            }
+        }
+    }
+
+    /**
+     * Rotating dual-arc orbital champagne/aurora spinner embedded inside the scanning Dynamic Island pill.
+     */
+    private class LumaOrbitalScanRingView(context: Context) : View(context) {
+        private val dm = context.resources.displayMetrics
+        private val ringStroke = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 2.0f, dm)
+        private val goldArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = ringStroke
+            strokeCap = Paint.Cap.ROUND
+            color = Color.parseColor("#E5C898")
+        }
+        private val cyanArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = ringStroke
+            strokeCap = Paint.Cap.ROUND
+            color = Color.parseColor("#6EE7E7")
+        }
+        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#FAF0D7")
+        }
+        private val arcBounds = RectF()
+        private var angle = 0f
+        private var animator: ValueAnimator? = null
+
+        fun startSpin() {
+            stopSpin()
+            animator = ValueAnimator.ofFloat(0f, 360f).apply {
+                duration = 980L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = LinearInterpolator()
+                addUpdateListener {
+                    angle = it.animatedValue as Float
+                    invalidate()
+                }
+                start()
+            }
+        }
+
+        fun stopSpin() {
+            animator?.cancel()
+            animator = null
+        }
+
+        override fun onDetachedFromWindow() {
+            stopSpin()
+            super.onDetachedFromWindow()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val s = minOf(width, height).toFloat()
+            if (s <= 0f) return
+            val pad = ringStroke + 1f
+            arcBounds.set(pad, pad, s - pad, s - pad)
+            canvas.drawArc(arcBounds, angle, 125f, false, goldArcPaint)
+            canvas.drawArc(arcBounds, angle + 185f, 95f, false, cyanArcPaint)
+            val pulse = 0.72f + 0.28f * kotlin.math.sin(Math.toRadians((angle * 2.0))).toFloat()
+            corePaint.alpha = (180 + (75 * pulse)).toInt().coerceIn(0, 255)
+            canvas.drawCircle(s / 2f, s / 2f, s * 0.14f * pulse, corePaint)
+        }
     }
 
     private fun dp(value: Int): Int =
