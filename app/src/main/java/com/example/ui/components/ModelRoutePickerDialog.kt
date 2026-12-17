@@ -307,6 +307,7 @@ fun ModelRoutePickerDialog(
     selectedRouteId: String?,
     scenario: AiScenario? = null,
     cloudOnly: Boolean = false,
+    includeBuiltInGeminiWhenCloudOnly: Boolean = false,
     excludeRouteIds: Set<String> = emptySet(),
     onSelectRoute: (String) -> Unit,
     onDismiss: () -> Unit
@@ -319,7 +320,7 @@ fun ModelRoutePickerDialog(
         prefs.apiProfiles.filter { !it.isBuiltIn && it.engineType == AiEngineType.CUSTOM_CLOUD_API }
     }
 
-    val allEntries = remember(prefs, scenario, cloudOnly, excludeRouteIds) {
+    val allEntries = remember(prefs, scenario, cloudOnly, includeBuiltInGeminiWhenCloudOnly, excludeRouteIds) {
         buildList {
             if (!cloudOnly && prefs.cloudModelPool.routeIds.isNotEmpty()) {
                 val strat = prefs.cloudModelPool.strategy.label
@@ -370,14 +371,14 @@ fun ModelRoutePickerDialog(
                     }
                 }
             }
-            if (!cloudOnly) {
+            if (!cloudOnly || includeBuiltInGeminiWhenCloudOnly) {
                 val builtInGemini = prefs.apiProfiles.firstOrNull { it.engineType == AiEngineType.BUILTIN_GEMINI }
-                if (builtInGemini != null) {
+                if (builtInGemini != null && builtInGemini.id !in excludeRouteIds) {
                     add(
                         PickerModelEntry(
                             routeId = builtInGemini.id,
                             providerKey = "BUILTIN",
-                            providerName = "内置与离线引擎",
+                            providerName = if (cloudOnly) "内置云端引擎" else "内置与离线引擎",
                             modelName = "内置 Gemini (Firebase AI Logic)",
                             subtitle = "免登录直连（国内网络需代理）",
                             supportsVision = true,

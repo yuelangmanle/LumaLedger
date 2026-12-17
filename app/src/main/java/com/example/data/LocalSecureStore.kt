@@ -1557,10 +1557,32 @@ class LocalSecureStore(private val context: Context) {
         }
     }
 
+    fun loadPinnedAdvisorRouteId(): String? {
+        val file = java.io.File(context.filesDir, PINNED_ADVISOR_ROUTE_FILE)
+        if (!file.exists()) return null
+        return runCatching {
+            file.readText(Charsets.UTF_8).trim().takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    fun savePinnedAdvisorRouteId(routeId: String?) {
+        runCatching {
+            val file = java.io.File(context.filesDir, PINNED_ADVISOR_ROUTE_FILE)
+            if (routeId.isNullOrBlank()) {
+                if (file.exists()) file.delete()
+            } else {
+                file.writeText(routeId.trim(), Charsets.UTF_8)
+            }
+        }.onFailure { err ->
+            Log.e(TAG, "Failed to persist pinned advisor route id", err)
+        }
+    }
+
     companion object {
         private const val TAG = "LocalSecureStore"
         private const val KEY_ALIAS = "luma_ledger_api_secret_key"
         private const val ADVISOR_SESSIONS_FILE = "advisor_sessions_v1.json"
+        private const val PINNED_ADVISOR_ROUTE_FILE = "advisor_pinned_cloud_route_id.txt"
         private const val LEGACY_UPDATE_REPO_SLUG = "yuelangmanle/LumaLedger"
         const val DEFAULT_UPDATE_REPO_SLUG = "yuelangmanle/ww.folio"
     }

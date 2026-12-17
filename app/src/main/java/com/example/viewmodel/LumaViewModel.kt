@@ -223,6 +223,7 @@ data class AiUiState(
     val activeAdvisorSessionId: String = "",
     val advisorContextScope: AdvisorContextScope = AdvisorContextScope.CURRENT_CYCLE,
     val advisorLocalRuleMode: Boolean = false,
+    val pinnedAdvisorRouteId: String? = null,
     val isAdvisorStreaming: Boolean = false,
     val advisorError: String? = null,
     val isParsing: Boolean = false,
@@ -666,19 +667,21 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val prefs = secureStore.getPreferencesOnce()
                 FinanceCatalog.setCustomCategories(prefs.customCategories)
-                // Restore persistent AI Advisor sessions without blocking UI
+                // Restore persistent AI Advisor sessions and pinned single cloud model without blocking UI
                 val (savedActiveId, savedSessions) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     secureStore.loadAdvisorSessionsBundle()
                 }
-                if (savedSessions.isNotEmpty()) {
+                val savedPinnedRouteId = secureStore.loadPinnedAdvisorRouteId()
+                if (savedSessions.isNotEmpty() || savedPinnedRouteId != null) {
                     val sorted = sortAdvisorSessions(savedSessions)
-                    val resolvedActive = sorted.firstOrNull { it.id == savedActiveId } ?: sorted.first()
+                    val resolvedActive = sorted.firstOrNull { it.id == savedActiveId } ?: sorted.firstOrNull()
                     _aiState.update { ui ->
                         ui.copy(
                             advisorSessions = sorted,
-                            activeAdvisorSessionId = resolvedActive.id,
-                            advisorContextScope = resolvedActive.scope,
-                            messages = resolvedActive.messages
+                            activeAdvisorSessionId = resolvedActive?.id.orEmpty(),
+                            advisorContextScope = resolvedActive?.scope ?: ui.advisorContextScope,
+                            messages = resolvedActive?.messages ?: emptyList(),
+                            pinnedAdvisorRouteId = savedPinnedRouteId
                         )
                     }
                 }
@@ -2822,6 +2825,41 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         showToast("已删除该会话")
     }
 
+    fun clearAllAdvisorSessions() {
+        advisorJob?.cancel()
+        _aiState.update {
+            it.copy(
+                advisorSessions = emptyList(),
+                activeAdvisorSessionId = "",
+                messages = emptyList(),
+                isAdvisorStreaming = false,
+                advisorError = null
+            )
+        }
+        persistAdvisorStateAsync("", emptyList())
+        showToast("已清空全部历史会话")
+    }
+
+    fun pinAdvisorCloudModel(routeId: String?) {
+        val clean = routeId?.trim()?.takeIf {
+            it.isNotBlank() && it != com.example.ai.ApiProfile.CLOUD_POOL_ROUTE_ID
+        }
+        secureStore.savePinnedAdvisorRouteId(clean)
+        _aiState.update {
+            it.copy(
+                pinnedAdvisorRouteId = clean,
+                advisorLocalRuleMode = if (clean != null) false else it.advisorLocalRuleMode,
+                advisorError = null
+            )
+        }
+        if (clean != null) {
+            val label = com.example.ui.components.resolveRouteDisplayInfo(clean, dashboard.value.prefs).modelLabel
+            showToast("已固定云端模型「$label」· 多轮对话不再轮换")
+        } else {
+            showToast("已解除模型固定，恢复按场景路由")
+        }
+    }
+
     fun setAdvisorContextScope(scope: AdvisorContextScope) {
         val current = _aiState.value
         val activeId = current.activeAdvisorSessionId
@@ -2991,6 +3029,14 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val summary = buildLedgerSummaryContext(state, targetScope)
+        val pinnedRouteId = snapshot.pinnedAdvisorRouteId?.takeIf { it.isNotBlank() }
+        val effectivePrefs = if (pinnedRouteId != null) {
+            state.prefs.copy(
+                routing = state.prefs.routing.copy(advisorProfileId = pinnedRouteId)
+            )
+        } else {
+            state.prefs
+        }
 
         advisorJob = viewModelScope.launch {
             val sb = StringBuilder()
@@ -2998,7 +3044,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 aiRepo.streamFinancialAdvice(
                     userPrompt = clean,
                     ledgerSummaryContext = summary,
-                    prefs = state.prefs,
+                    prefs = effectivePrefs,
                     history = priorHistory
                 ).collect { event ->
                     when (event) {

@@ -61,12 +61,42 @@ class V54FeaturesTest {
         assertTrue(normalReply.contains("12,000.00") || normalReply.contains("12000"))
 
         val minimalReply = LocalFinancialAdvisorEngine.generateReply(
-            userPrompt = "排查隐形漏财和拿铁消费",
+            userPrompt = "排查隐形漏财和零碎消费",
             state = state,
             scope = AdvisorContextScope.MINIMAL
         )
         assertFalse("Minimal scope must hide merchant titles", minimalReply.contains("星巴克精品拿铁"))
+        assertFalse("Must not use confusing Latte Factor jargon", minimalReply.contains("拿铁因子"))
+        assertTrue(minimalReply.contains("小额高频"))
+        assertTrue(minimalReply.contains("每月可无痛多存"))
         assertTrue(minimalReply.contains("|"))
+    }
+
+    @Test
+    fun localAdvisor_leakageFiltersGenericPaymentNoiseAndAvoidsDoubleCounting() {
+        val now = System.currentTimeMillis()
+        val base = sampleState()
+        val noisyTxs = base.cycleTransactions + listOf(
+            TransactionEntity(id = 20L, ledgerId = 1L, accountId = 1L, type = "EXPENSE", amountCny = 15.0, originalAmount = 15.0, categoryId = "food", note = "微信支付", timestamp = now, tagsCsv = "午餐"),
+            TransactionEntity(id = 21L, ledgerId = 1L, accountId = 1L, type = "EXPENSE", amountCny = 18.0, originalAmount = 18.0, categoryId = "food", note = "微信支付", timestamp = now, tagsCsv = "晚餐"),
+            TransactionEntity(id = 22L, ledgerId = 1L, accountId = 2L, type = "EXPENSE", amountCny = 22.0, originalAmount = 22.0, categoryId = "shopping", note = "支付宝", timestamp = now)
+        )
+        val noisyState = base.copy(
+            cycleTransactions = noisyTxs,
+            allTransactions = noisyTxs,
+            yearTransactions = noisyTxs
+        )
+        val reply = LocalFinancialAdvisorEngine.generateReply(
+            userPrompt = "排查我的小额高频和隐形漏财",
+            state = noisyState,
+            scope = AdvisorContextScope.CURRENT_CYCLE
+        )
+        assertFalse("Generic payment channel titles should not pollute recurring merchants", reply.contains("**微信支付**"))
+        assertFalse("Must not contain Latte Factor jargon", reply.contains("拿铁因子"))
+        assertTrue(reply.contains("小额高频与隐形漏财体检"))
+        assertTrue(reply.contains("日常正餐小单"))
+        assertTrue(reply.contains("外卖 / 配送订单"))
+        assertTrue(reply.contains("每月可无痛多存"))
     }
 
     @Test

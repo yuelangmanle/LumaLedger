@@ -8,7 +8,7 @@
 
 [English](README_EN.md) · [简体中文](README.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md)
 
-[![Version](https://img.shields.io/badge/Version-v5.4.0%20(Build%2031)-111216?style=for-the-badge)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/Version-v5.5.0%20(Build%2032)-111216?style=for-the-badge)](CHANGELOG.md)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.4%20%2B%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org/)
 [![Android](https://img.shields.io/badge/Android-7.0%2B%20(API%2024--36)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com/)
 [![Firebase](https://img.shields.io/badge/Firebase-AI%20Logic%20%2B%20Firestore-FFCA28?style=for-the-badge&logo=firebase&logoColor=black)](https://firebase.google.com/)

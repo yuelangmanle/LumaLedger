@@ -69,6 +69,7 @@ fun AdvisorSessionManagerSheet(
     onRenameSession: (String, String) -> Unit,
     onTogglePinSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
+    onClearAllSessions: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val luma = LocalLumaColors.current
@@ -76,6 +77,7 @@ fun AdvisorSessionManagerSheet(
     var searchQuery by remember { mutableStateOf("") }
     var renamingSession by remember { mutableStateOf<AdvisorChatSession?>(null) }
     var renameText by remember { mutableStateOf("") }
+    var confirmClearAll by remember { mutableStateOf(false) }
 
     val filtered = remember(sessions, searchQuery) {
         val q = searchQuery.trim()
@@ -117,21 +119,46 @@ fun AdvisorSessionManagerSheet(
                         color = luma.textSecondary
                     )
                 }
-                Button(
-                    onClick = {
-                        onStartNewSession()
-                        onDismiss()
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = luma.fabContainer,
-                        contentColor = luma.fabContent
-                    ),
-                    modifier = Modifier.testTag("advisor_sheet_new_session")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("新对话", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    if (sessions.isNotEmpty()) {
+                        TextButton(
+                            onClick = { confirmClearAll = true },
+                            modifier = Modifier.testTag("advisor_sheet_clear_all_sessions")
+                        ) {
+                            Icon(
+                                imageVector = LumaIcons.DeleteSweep,
+                                contentDescription = null,
+                                tint = luma.expenseCoral,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Text(
+                                text = "清空",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = luma.expenseCoral,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = {
+                            onStartNewSession()
+                            onDismiss()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = luma.fabContainer,
+                            contentColor = luma.fabContent
+                        ),
+                        modifier = Modifier.testTag("advisor_sheet_new_session")
+                    ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("新对话", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
 
@@ -316,6 +343,44 @@ fun AdvisorSessionManagerSheet(
             },
             dismissButton = {
                 TextButton(onClick = { renamingSession = null }) {
+                    Text("取消", color = luma.textSecondary)
+                }
+            }
+        )
+    }
+
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    text = "清空全部历史会话？",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = luma.textPrimary
+                )
+            },
+            text = {
+                Text(
+                    text = "将删除当前保存的 ${sessions.size} 条私人财务顾问对话记录并归零右上角数字角标，不会影响任何账单数据。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = luma.textSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmClearAll = false
+                        onClearAllSessions()
+                        onDismiss()
+                    }
+                ) {
+                    Text("确认清空", color = luma.expenseCoral, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) {
                     Text("取消", color = luma.textSecondary)
                 }
             }

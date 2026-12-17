@@ -70,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.example.ai.AdvisorContextScope
 import com.example.ai.AiScenario
 import com.example.data.FinanceCatalog
@@ -110,8 +111,10 @@ fun AiAdvisorScreen(
     onRenameSession: (String, String) -> Unit,
     onTogglePinSession: (String) -> Unit,
     onDeleteSession: (String) -> Unit,
+    onClearAllSessions: () -> Unit,
     onChangeContextScope: (AdvisorContextScope) -> Unit,
     onToggleLocalRuleMode: (Boolean) -> Unit,
+    onPinCloudModel: (String?) -> Unit,
     onCopyMessageToast: (String) -> Unit,
     onOpenApiHub: () -> Unit,
     onOpenBatchOrganizer: () -> Unit,
@@ -129,17 +132,23 @@ fun AiAdvisorScreen(
 
     var inputText by remember { mutableStateOf("") }
     var modelPickerOpen by remember { mutableStateOf(false) }
+    var pinCloudModelPickerOpen by remember { mutableStateOf(false) }
     var sessionSheetOpen by remember { mutableStateOf(false) }
     var purchaseDialogOpen by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val advisorRouteId = state.prefs.routing.profileIdFor(AiScenario.ADVISOR)
-    val routeInfo = remember(advisorRouteId, state.prefs) {
-        resolveRouteDisplayInfo(advisorRouteId, state.prefs)
+    val pinnedRouteId = aiState.pinnedAdvisorRouteId?.takeIf { it.isNotBlank() }
+    val effectiveRouteId = pinnedRouteId ?: advisorRouteId
+    val routeInfo = remember(effectiveRouteId, state.prefs) {
+        resolveRouteDisplayInfo(effectiveRouteId, state.prefs)
     }
 
     val activeTitle = aiState.activeAdvisorSession?.title ?: "新财务对话"
     val memoryRounds = remember(aiState.messages) { aiState.messages.count { it.isUser } }
+    val savedSessionBadgeCount = remember(aiState.advisorSessions) {
+        aiState.advisorSessions.count { it.messages.isNotEmpty() }
+    }
     val localMode = aiState.advisorLocalRuleMode
 
     // Live Financial Health Snapshot numbers
@@ -182,11 +191,11 @@ fun AiAdvisorScreen(
                 prompt = "请结合我近期的消费结构和结余目标，用 Markdown 表格帮我制定一份【下周期分类预算分配方案】（含必须支出/弹性支出/储蓄目标、建议金额、日均限额与执行要点）。"
             ),
             AdvisorBentoTool(
-                title = "隐形漏财体检",
-                subtitle = "饮品外卖 · 高频小单",
+                title = "小额高频体检",
+                subtitle = "外卖饮品 · 零碎开支",
                 icon = LumaIcons.Speed,
                 accentKind = 2,
-                prompt = "请重点排查我高频消费标签和中小额支出，帮我找出容易被忽略的“拿铁因子/隐形漏财项”，用 Markdown 表格测算如果优化后每月与每年能多存多少钱。"
+                prompt = "请重点排查我高频消费标签和中小额支出，帮我找出容易被忽略的隐形漏财和零碎消费项，用 Markdown 表格测算如果优化后每月与每年能多存多少钱。"
             )
         )
     }
@@ -270,7 +279,7 @@ fun AiAdvisorScreen(
                     icon = LumaIcons.FormatListBulleted,
                     contentDescription = "历史会话管理",
                     tint = luma.textPrimary,
-                    badgeCount = aiState.advisorSessions.size,
+                    badgeCount = savedSessionBadgeCount,
                     testTag = "advisor_sessions_btn",
                     onClick = { sessionSheetOpen = true }
                 )
@@ -293,28 +302,38 @@ fun AiAdvisorScreen(
             cornerRadius = 20.dp,
             contentPadding = 14.dp
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // Row 1: Full-width Engine Status + Batch Organizer Pill (zero awkward title ellipsis)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val isPinnedCloud = !localMode && pinnedRouteId != null
+                    val badgeTint = when {
+                        localMode -> luma.incomeGreen
+                        isPinnedCloud -> luma.sapphire
+                        else -> luma.champagne
+                    }
                     Row(
                         modifier = Modifier
                             .weight(1f)
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
-                                if (localMode) onToggleLocalRuleMode(false) else modelPickerOpen = true
+                                when {
+                                    localMode -> onToggleLocalRuleMode(false)
+                                    isPinnedCloud -> pinCloudModelPickerOpen = true
+                                    else -> modelPickerOpen = true
+                                }
                             }
-                            .padding(end = 6.dp),
+                            .padding(end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
-                        val badgeTint = if (localMode) luma.incomeGreen else luma.champagne
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(32.dp)
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
@@ -327,7 +346,11 @@ fun AiAdvisorScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (localMode) LumaIcons.Speed else LumaIcons.AutoAwesome,
+                                imageVector = when {
+                                    localMode -> LumaIcons.Speed
+                                    isPinnedCloud -> LumaIcons.Lock
+                                    else -> LumaIcons.AutoAwesome
+                                },
                                 contentDescription = null,
                                 tint = badgeTint,
                                 modifier = Modifier.size(16.dp)
@@ -335,7 +358,11 @@ fun AiAdvisorScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (localMode) "本地智能规则 · 0ms 直出" else routeInfo.modelLabel,
+                                text = when {
+                                    localMode -> "本地智能规则 · 0ms 直出"
+                                    isPinnedCloud -> routeInfo.modelLabel
+                                    else -> routeInfo.modelLabel
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = luma.textPrimary,
@@ -343,7 +370,11 @@ fun AiAdvisorScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = if (localMode) "纯离线计算表格 · 点此切回 AI" else "${routeInfo.providerTag} · 点此切换模型",
+                                text = when {
+                                    localMode -> "纯离线计算表格 · 点此切回 AI"
+                                    isPinnedCloud -> "已固定单云端模型 · 上下文连续不切换"
+                                    else -> "${routeInfo.providerTag} · 点此切换场景路由"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = badgeTint,
                                 maxLines = 1,
@@ -352,58 +383,133 @@ fun AiAdvisorScreen(
                         }
                     }
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(luma.champagne.copy(alpha = 0.14f))
+                            .border(0.65.dp, luma.champagne.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                            .clickable(onClick = onOpenBatchOrganizer)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        // 1-Tap Quick Switch: 极速本地规则 vs AI 模型
-                        val localBtnBg by animateColorAsState(
-                            targetValue = if (localMode) luma.incomeGreen.copy(alpha = if (luma.isDark) 0.24f else 0.16f)
-                            else luma.subtleFill,
-                            animationSpec = tween(180),
-                            label = "local_rule_btn_bg"
+                        Text(
+                            text = "一段话整理",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.champagne,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        val localBtnBorder by animateColorAsState(
-                            targetValue = if (localMode) luma.incomeGreen.copy(alpha = 0.55f) else luma.glassBorderSubtle,
-                            animationSpec = tween(180),
-                            label = "local_rule_btn_border"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .testTag("advisor_local_rule_toggle")
-                                .minimumInteractiveComponentSize()
-                                .lumaTactilePress(onClick = { onToggleLocalRuleMode(!localMode) })
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(localBtnBg)
-                                .border(0.8.dp, localBtnBorder, RoundedCornerShape(12.dp))
-                                .padding(horizontal = 9.dp, vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (localMode) "⚡ 本地规则中" else "⚡ 本地速算",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (localMode) luma.incomeGreen else luma.textSecondary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
+                    }
+                }
 
+                // Row 2: Dedicated Quick Engine Switch Bar (固定云端模型 + 本地速算)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isPinnedCloud = !localMode && pinnedRouteId != null
+                    val pinBg by animateColorAsState(
+                        targetValue = if (isPinnedCloud) luma.sapphire.copy(alpha = if (luma.isDark) 0.24f else 0.14f)
+                        else luma.subtleFill,
+                        animationSpec = tween(180),
+                        label = "pin_cloud_bg"
+                    )
+                    val pinBorder by animateColorAsState(
+                        targetValue = if (isPinnedCloud) luma.sapphire.copy(alpha = 0.55f) else luma.glassBorderSubtle,
+                        animationSpec = tween(180),
+                        label = "pin_cloud_border"
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("advisor_pin_cloud_model_btn")
+                            .minimumInteractiveComponentSize()
+                            .lumaTactilePress(onClick = { pinCloudModelPickerOpen = true })
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(pinBg)
+                            .border(0.8.dp, pinBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isPinnedCloud) LumaIcons.Lock else LumaIcons.LockOpen,
+                            contentDescription = null,
+                            tint = if (isPinnedCloud) luma.sapphire else luma.textSecondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            text = if (isPinnedCloud) "已固定云端 · 换模型" else "固定云端模型",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isPinnedCloud) luma.sapphire else luma.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (pinnedRouteId != null) {
                         Box(
                             modifier = Modifier
+                                .testTag("advisor_unpin_cloud_model_btn")
                                 .minimumInteractiveComponentSize()
+                                .lumaTactilePress(onClick = { onPinCloudModel(null) })
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(luma.champagne.copy(alpha = 0.14f))
-                                .border(0.65.dp, luma.champagne.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
-                                .clickable(onClick = onOpenBatchOrganizer)
+                                .background(luma.subtleFill)
+                                .border(0.7.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
                                 .padding(horizontal = 9.dp, vertical = 7.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "一段话整理",
+                                text = "解锁轮换",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = luma.champagne,
-                                fontWeight = FontWeight.SemiBold
+                                color = luma.textSecondary,
+                                fontWeight = FontWeight.Medium
                             )
                         }
+                    }
+
+                    // 1-Tap Quick Switch: 极速本地规则 vs AI 模型
+                    val localBtnBg by animateColorAsState(
+                        targetValue = if (localMode) luma.incomeGreen.copy(alpha = if (luma.isDark) 0.24f else 0.15f)
+                        else luma.subtleFill,
+                        animationSpec = tween(180),
+                        label = "local_rule_btn_bg"
+                    )
+                    val localBtnBorder by animateColorAsState(
+                        targetValue = if (localMode) luma.incomeGreen.copy(alpha = 0.55f) else luma.glassBorderSubtle,
+                        animationSpec = tween(180),
+                        label = "local_rule_btn_border"
+                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(if (pinnedRouteId != null) 0.85f else 1f)
+                            .testTag("advisor_local_rule_toggle")
+                            .minimumInteractiveComponentSize()
+                            .lumaTactilePress(onClick = { onToggleLocalRuleMode(!localMode) })
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(localBtnBg)
+                            .border(0.8.dp, localBtnBorder, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = LumaIcons.Bolt,
+                            contentDescription = null,
+                            tint = if (localMode) luma.incomeGreen else luma.champagne,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (localMode) "本地规则中" else "本地速算",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (localMode) luma.incomeGreen else luma.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
                     }
                 }
 
@@ -462,37 +568,42 @@ fun AiAdvisorScreen(
                     }
                 }
 
-                // Clear Dynamic Data-Scope Declaration (explicitly explains 轻量隐私 vs 本周期 vs 全年总览)
+                // High-Contrast Dynamic Data-Scope Declaration (crisp legibility in both Light & Dark themes)
                 AnimatedContent(
                     targetState = aiState.advisorContextScope,
                     transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
                     label = "advisor_scope_desc"
                 ) { scope ->
                     val isPrivacy = scope == AdvisorContextScope.MINIMAL
-                    val tint = if (isPrivacy) luma.incomeGreen else luma.textSecondary
+                    val accent = if (isPrivacy) luma.incomeGreen else luma.champagne
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(
-                                if (isPrivacy) luma.incomeGreen.copy(alpha = if (luma.isDark) 0.12f else 0.08f)
-                                else luma.subtleFill.copy(alpha = 0.72f)
+                                accent.copy(alpha = if (luma.isDark) 0.16f else 0.09f)
                             )
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                            .border(
+                                width = 0.65.dp,
+                                color = accent.copy(alpha = if (luma.isDark) 0.30f else 0.22f),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(if (isPrivacy) luma.incomeGreen else luma.champagne)
+                                .background(accent)
                         )
                         Text(
                             text = scope.detailDescription,
                             style = MaterialTheme.typography.labelSmall,
-                            color = tint,
-                            lineHeight = 15.sp
+                            color = if (isPrivacy) luma.incomeGreen else luma.textPrimary,
+                            fontWeight = FontWeight.Medium,
+                            lineHeight = 16.sp
                         )
                     }
                 }
@@ -912,17 +1023,35 @@ fun AiAdvisorScreen(
 
     if (modelPickerOpen) {
         ModelRoutePickerDialog(
-            title = "切换私人财务顾问模型",
+            title = "切换私人财务顾问场景路由",
             eyebrow = "ADVISOR ENGINE",
             prefs = state.prefs,
             selectedRouteId = advisorRouteId,
             scenario = AiScenario.ADVISOR,
             cloudOnly = false,
             onSelectRoute = { routeId ->
+                onPinCloudModel(null)
                 onSelectAdvisorRoute(routeId)
                 modelPickerOpen = false
             },
             onDismiss = { modelPickerOpen = false }
+        )
+    }
+
+    if (pinCloudModelPickerOpen) {
+        ModelRoutePickerDialog(
+            title = "固定单个云端模型（稳定上下文）",
+            eyebrow = "LOCK SINGLE CLOUD MODEL",
+            prefs = state.prefs,
+            selectedRouteId = pinnedRouteId,
+            scenario = AiScenario.ADVISOR,
+            cloudOnly = true,
+            includeBuiltInGeminiWhenCloudOnly = true,
+            onSelectRoute = { routeId ->
+                onPinCloudModel(routeId)
+                pinCloudModelPickerOpen = false
+            },
+            onDismiss = { pinCloudModelPickerOpen = false }
         )
     }
 
@@ -935,6 +1064,7 @@ fun AiAdvisorScreen(
             onRenameSession = onRenameSession,
             onTogglePinSession = onTogglePinSession,
             onDeleteSession = onDeleteSession,
+            onClearAllSessions = onClearAllSessions,
             onDismiss = { sessionSheetOpen = false }
         )
     }
@@ -951,8 +1081,9 @@ fun AiAdvisorScreen(
 }
 
 /**
- * Cleanly aligned 48dp touch-target circular glass header action button with an optional
- * sibling count badge rendered OUTSIDE the circular glass clip so the badge is never cut or split.
+ * Cleanly aligned 48dp touch-target circular glass header action button.
+ * The count badge is rendered OUTSIDE the circular glass button and WITHOUT Material IconButton's
+ * internal 40dp CircleShape clip, elevated with explicit zIndex(10f) so zero pixels are ever cut off.
  */
 @Composable
 private fun AdvisorHeaderCircleButton(
@@ -964,57 +1095,60 @@ private fun AdvisorHeaderCircleButton(
     onClick: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    IconButton(
-        onClick = onClick,
-        modifier = Modifier.testTag(testTag)
+    Box(
+        modifier = Modifier
+            .size(48.dp)
+            .testTag(testTag)
+            .lumaTactilePress(onClick = onClick),
+        contentAlignment = Alignment.Center
     ) {
         Box(
-            modifier = Modifier.size(44.dp),
+            modifier = Modifier
+                .size(38.dp)
+                .lumaLiquidGlass(
+                    shape = CircleShape,
+                    elevation = 2.dp,
+                    tintAlpha = if (luma.isDark) 0.56f else 0.86f,
+                    borderWidth = 0.8.dp
+                ),
             contentAlignment = Alignment.Center
         ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        if (badgeCount > 0) {
+            val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .lumaLiquidGlass(
-                        shape = CircleShape,
-                        elevation = 2.dp,
-                        tintAlpha = if (luma.isDark) 0.56f else 0.84f,
-                        borderWidth = 0.8.dp
-                    ),
+                    .align(Alignment.TopEnd)
+                    .zIndex(10f)
+                    .offset(x = (-1).dp, y = 2.dp)
+                    .clip(CircleShape)
+                    .background(luma.champagne)
+                    .border(
+                        width = 1.6.dp,
+                        color = if (luma.isDark) Color(0xFF161B26) else Color.White,
+                        shape = CircleShape
+                    )
+                    .padding(horizontal = if (badgeText.length > 1) 4.dp else 0.dp)
+                    .size(width = if (badgeText.length > 1) 22.dp else 18.dp, height = 18.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = contentDescription,
-                    tint = tint,
-                    modifier = Modifier.size(18.dp)
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 10.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = luma.fabContent,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
-            }
-            if (badgeCount > 0) {
-                val badgeText = if (badgeCount > 99) "99+" else badgeCount.toString()
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .offset(x = (-1).dp, y = 1.dp)
-                        .clip(CircleShape)
-                        .background(luma.champagne)
-                        .border(1.5.dp, if (luma.isDark) Color(0xFF161B26) else Color.White, CircleShape)
-                        .padding(horizontal = if (badgeText.length > 1) 4.dp else 0.dp)
-                        .size(width = if (badgeText.length > 1) 22.dp else 17.dp, height = 17.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = badgeText,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 10.sp,
-                            lineHeight = 10.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = luma.fabContent,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
             }
         }
     }

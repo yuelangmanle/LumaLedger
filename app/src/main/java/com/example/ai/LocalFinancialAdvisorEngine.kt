@@ -25,6 +25,11 @@ import kotlin.math.roundToInt
 object LocalFinancialAdvisorEngine {
 
     private val PRICE_REGEX = Regex("""(?:¥|￥|RMB|CNY)?\s*(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)\s*(?:元|块|rmb|cny)?""", RegexOption.IGNORE_CASE)
+    private val GENERIC_MERCHANT_NOISE = setOf(
+        "微信支付", "微信", "支付宝", "银行卡", "储蓄卡", "信用卡", "云闪付", "花呗", "白条",
+        "扫码付款", "快捷支付", "二维码收款", "消费", "支出", "付款", "转账", "零钱", "未知商户"
+    )
+    private val ESSENTIAL_MEAL_WORDS = setOf("早饭", "早餐", "午饭", "午餐", "晚饭", "晚餐", "吃饭", "正餐", "食堂", "买菜")
 
     fun generateReply(
         userPrompt: String,
@@ -71,7 +76,7 @@ object LocalFinancialAdvisorEngine {
         listOf("买前", "值不值得买", "能不能买", "冷静评估", "想买", "入手", "下单", "预算买").any { q.contains(it) }
 
     private fun isLeakageIntent(q: String): Boolean =
-        listOf("漏财", "拿铁", "高频", "小额", "奶茶", "外卖", "订阅", "隐形").any { q.contains(it) }
+        listOf("漏财", "零碎", "高频", "小额", "奶茶", "外卖", "订阅", "隐形").any { q.contains(it) }
 
     private fun isBudgetPlanIntent(q: String): Boolean =
         listOf("预算分配", "下月预算", "下周期", "限额", "怎么分配", "预算方案").any { q.contains(it) }
@@ -244,40 +249,61 @@ object LocalFinancialAdvisorEngine {
         hideDetails: Boolean
     ): String {
         val sb = StringBuilder()
-        sb.appendLine("### ${periodName}隐形漏财（拿铁因子）体检")
+        sb.appendLine("### ${periodName}小额高频与隐形漏财体检")
         sb.appendLine()
         if (expenses.isEmpty()) {
-            sb.appendLine("当前范围还没有消费记录，暂未发现隐形漏财项。")
+            sb.appendLine("当前范围还没有消费记录，暂未发现高频零碎开支。")
             return sb.toString().trim()
         }
 
-        val smallOrders = expenses.filter { it.netExpenseCny in 0.01..45.0 }
-        val smallSum = smallOrders.sumOf { it.netExpenseCny }
-        val drinkAndSnack = expenses.filter {
-            it.categoryId in setOf("drink", "snack") ||
-                it.note.contains("咖啡") || it.note.contains("奶茶") || it.note.contains("瑞幸") || it.note.contains("蜜雪")
-        }
+        // Mutually-exclusive priority bucketing so overlapping bills are never double-counted in savings totals
         val deliveryOrders = expenses.filter {
             it.tagsCsv.contains("外卖") || it.note.contains("外卖") || it.note.contains("美团") || it.note.contains("饿了么")
         }
-        val impulseShopping = expenses.filter {
-            it.categoryId == "shopping" && it.netExpenseCny <= 120.0
+        val deliveryIds = deliveryOrders.mapTo(HashSet()) { it.id }
+
+        val drinkAndSnack = expenses.filter { tx ->
+            tx.id !in deliveryIds && (
+                tx.categoryId in setOf("drink", "snack") ||
+                    tx.note.contains("咖啡") || tx.note.contains("奶茶") ||
+                    tx.note.contains("瑞幸") || tx.note.contains("蜜雪") || tx.note.contains("星巴克")
+                )
+        }
+        val drinkIds = drinkAndSnack.mapTo(HashSet()) { it.id }
+
+        val impulseShopping = expenses.filter { tx ->
+            tx.id !in deliveryIds && tx.id !in drinkIds &&
+                tx.categoryId == "shopping" && tx.netExpenseCny <= 120.0
+        }
+        val shopIds = impulseShopping.mapTo(HashSet()) { it.id }
+
+        val essentialSmallMeals = expenses.filter { tx ->
+            tx.id !in deliveryIds && tx.id !in drinkIds && tx.id !in shopIds &&
+                tx.netExpenseCny in 0.01..45.0 &&
+                (tx.categoryId == "food" || ESSENTIAL_MEAL_WORDS.any { w -> tx.note.contains(w) })
+        }
+        val mealIds = essentialSmallMeals.mapTo(HashSet()) { it.id }
+
+        val otherSmallOrders = expenses.filter { tx ->
+            tx.id !in deliveryIds && tx.id !in drinkIds && tx.id !in shopIds && tx.id !in mealIds &&
+                tx.netExpenseCny in 0.01..45.0
         }
 
-        data class LeakRow(val label: String, val count: Int, val sum: Double, val cutRate: Double)
+        data class LeakRow(val label: String, val count: Int, val sum: Double, val cutRate: Double, val note: String)
         val rows = listOf(
-            LeakRow("高频小额单 (≤¥45)", smallOrders.size, smallSum, 0.30),
-            LeakRow("咖啡 / 奶茶 / 零食", drinkAndSnack.size, drinkAndSnack.sumOf { it.netExpenseCny }, 0.40),
-            LeakRow("外卖 / 配送类", deliveryOrders.size, deliveryOrders.sumOf { it.netExpenseCny }, 0.35),
-            LeakRow("中小额网购 (≤¥120)", impulseShopping.size, impulseShopping.sumOf { it.netExpenseCny }, 0.35)
+            LeakRow("外卖 / 配送订单", deliveryOrders.size, deliveryOrders.sumOf { it.netExpenseCny }, 0.30, "可优化"),
+            LeakRow("咖啡 / 奶茶 / 零食", drinkAndSnack.size, drinkAndSnack.sumOf { it.netExpenseCny }, 0.40, "易压缩"),
+            LeakRow("中小额网购 (≤¥120)", impulseShopping.size, impulseShopping.sumOf { it.netExpenseCny }, 0.35, "易凑单冲动"),
+            LeakRow("其他零碎小单 (≤¥45)", otherSmallOrders.size, otherSmallOrders.sumOf { it.netExpenseCny }, 0.25, "零碎支出"),
+            LeakRow("日常正餐小单 (≤¥45)", essentialSmallMeals.size, essentialSmallMeals.sumOf { it.netExpenseCny }, 0.10, "刚需保留")
         ).filter { it.count > 0 }.sortedByDescending { it.sum }
 
         if (rows.isEmpty()) {
-            sb.appendLine("很棒！${periodName}几乎没有明显的高频小额漏财项（总支出 ${fmt(totalExpense, mask)}，共 ${expenses.size} 笔），消费克制力高于平均水平。")
+            sb.appendLine("很棒！${periodName}几乎没有明显的高频零碎漏财项（总支出 ${fmt(totalExpense, mask)}，共 ${expenses.size} 笔），消费克制力高于平均水平。")
             return sb.toString().trim()
         }
 
-        sb.appendLine("| 漏财特征项 | 笔数 | 累计金额 | 优化后月省 | 年化多存 |")
+        sb.appendLine("| 开支类型 | 笔数 | 累计金额 | 建议月省 | 年化多存 |")
         sb.appendLine("| --- | ---: | ---: | ---: | ---: |")
         var totalMonthlySave = 0.0
         rows.forEach { r ->
@@ -288,23 +314,28 @@ object LocalFinancialAdvisorEngine {
 
         if (!hideDetails) {
             val topRecurringMerchants = expenses
-                .filter { it.note.isNotBlank() }
-                .groupBy { it.note.trim().take(12) }
+                .mapNotNull { tx ->
+                    val clean = tx.note.trim().take(12)
+                    if (clean.length < 2 || clean in GENERIC_MERCHANT_NOISE) null
+                    else clean to tx
+                }
+                .groupBy({ it.first }, { it.second })
                 .filter { it.value.size >= 2 }
                 .entries
                 .sortedByDescending { it.value.sumOf { tx -> tx.netExpenseCny } }
-                .take(3)
+                .take(4)
             if (topRecurringMerchants.isNotEmpty()) {
                 sb.appendLine()
-                sb.appendLine("#### 高频回头客商户提醒")
-                topRecurringMerchants.forEach { (merchant, list) ->
-                    sb.appendLine("- **$merchant**：${list.size} 次，共花费 ${fmt(list.sumOf { it.netExpenseCny }, mask)}")
+                sb.appendLine("#### 高频消费项提醒（已自动过滤支付渠道杂项）")
+                topRecurringMerchants.forEach { (item, list) ->
+                    val kind = if (ESSENTIAL_MEAL_WORDS.any { item.contains(it) }) "（日常正餐）" else ""
+                    sb.appendLine("- **$item**$kind：${list.size} 次，共花费 ${fmt(list.sumOf { it.netExpenseCny }, mask)}")
                 }
             }
         }
 
         sb.appendLine()
-        sb.appendLine("> 只要对上述高频项做 **30%–40% 的温和替代**（例如隔天喝一次饮品、合并网购凑单），预计一年可无痛多存 **${fmt(totalMonthlySave * 12.0, mask)}**。")
+        sb.appendLine("> **省钱测算**：已将刚需正餐与可压缩零碎开支分开评估，仅对高弹性项目做温和减频（如减少外卖配送与冲动小单），预计每月可无痛多存 **${fmt(totalMonthlySave, mask)}**，一年多存 **${fmt(totalMonthlySave * 12.0, mask)}**。")
         return sb.toString().trim()
     }
 

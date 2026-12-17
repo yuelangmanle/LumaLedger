@@ -2,6 +2,18 @@
 
 All notable changes to **文文拾光 (ww.folio)** (formerly 光羽记账 / LumaLedger) are documented in this file.
 
+## [5.5.0] - Build 32 (2026-12)
+
+### Bespoke Duotone-Glass Vector Icon System, AI Advisor Fixed Cloud Model Lock, Unclipped Top-Layer Badge + Clear All Sessions, High-Contrast Scope Banner & Smarter Local Small-Expense Analytics
+- **Complete Bespoke Vector Icon Redraw (`LumaIcons.kt`)**:
+  - Redrew all 70+ built-in icons (including the 5 bottom-dock navigation icons, category icons, AI/sync controls, and new `Lock`/`LockOpen` icons) in a unified iOS 26 Duotone-Glass Rounded-Stroke vector language (`fillAlpha = 0.14–0.22` dynamically inheriting Compose tint + crisp `1.85–2.0dp` rounded optical strokes).
+- **AI Advisor Fixed Single Cloud Model Lock & Unclipped Header Badge (`AiAdvisorScreen.kt` / `AdvisorToolsSheets.kt` / `ModelRoutePickerDialog.kt` / `LocalSecureStore.kt` / `LumaViewModel.kt`)**:
+  - Added a dedicated **固定云端模型** button (persisted via `LocalSecureStore`) so multi-turn conversations can stay pinned to a single chosen cloud model or Built-in Gemini without multi-model pool rotation breaking context, with 1-tap **解锁轮换** to return to global scenario routing.
+  - Rebuilt `AdvisorHeaderCircleButton` using an unclipped `48.dp` outer container with the numeric session badge on a top-layer `.zIndex(10f)` sibling, completely eliminating Material 3 `IconButton` clipping; added **清空** with confirmation dialog inside `AdvisorSessionManagerSheet` to reset all history sessions and badge count to zero.
+  - Fixed the unreadable dark-on-dark scope explanation banner under **本周期 / 全年总览** with tinted high-contrast surfaces, split the engine card into 2 spacious rows to eliminate `本地智能规则 · 0...` truncation, and upgraded `LumaMarkdownTableCard` to auto-fill available card width proportionally with tabular numerals.
+- **Plain-Language Local Small-Expense Analytics (`LocalFinancialAdvisorEngine.kt`)**:
+  - Replaced confusing "拿铁因子" jargon with **小额高频与隐形漏财体检**, filtered generic payment channel noise (`微信支付` / `支付宝` / `银行卡`) out of recurring merchant alerts, and switched to mutually exclusive bucketing so overlapping small expenses are never double-counted in monthly/annual savings estimates.
+
 ## [5.4.0] - Build 31 (2026-12)
 
 ### AI Advisor Polish & 0ms Smart Local Engine, Active Account Balance Island Reconciliation, System Screenshot Share Target & Multi-OEM Dynamic Island Adaptation

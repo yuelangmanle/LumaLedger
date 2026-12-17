@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -618,17 +619,31 @@ private fun LumaMarkdownTableCard(
         }
     }
 
-    val headerBg = luma.champagne.copy(alpha = if (luma.isDark) 0.16f else 0.12f)
+    val headerBg = luma.champagne.copy(alpha = if (luma.isDark) 0.16f else 0.11f)
     val evenRowBg = if (luma.isDark) Color(0xFF141B29) else Color(0xFFFFFFFF)
     val oddRowBg = if (luma.isDark) Color(0xFF192234) else Color(0xFFF7F8FB)
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(evenRowBg)
             .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(14.dp))
     ) {
+        // Proportionally expand columns to fill full card width when table is narrower than container
+        val availableWidth = (maxWidth - 8.dp).coerceAtLeast(120.dp)
+        val rawTotalWidth = remember(colWidthsDp) {
+            colWidthsDp.fold(0.dp) { acc, w -> acc + w }.coerceAtLeast(1.dp)
+        }
+        val finalColWidths = remember(colWidthsDp, availableWidth, rawTotalWidth) {
+            if (rawTotalWidth < availableWidth) {
+                val scale = availableWidth.value / rawTotalWidth.value
+                colWidthsDp.map { (it.value * scale).dp }
+            } else {
+                colWidthsDp
+            }
+        }
+
         Column(modifier = Modifier.horizontalScroll(hScroll)) {
             // Header Row
             Row(
@@ -655,7 +670,7 @@ private fun LumaMarkdownTableCard(
                         color = luma.textPrimary,
                         textAlign = align,
                         modifier = Modifier
-                            .widthIn(min = colWidthsDp[colIdx], max = colWidthsDp[colIdx])
+                            .widthIn(min = finalColWidths[colIdx], max = finalColWidths[colIdx])
                             .padding(horizontal = 8.dp)
                     )
                 }
@@ -691,7 +706,7 @@ private fun LumaMarkdownTableCard(
                             color = luma.textPrimary,
                             textAlign = align,
                             modifier = Modifier
-                                .widthIn(min = colWidthsDp[colIdx], max = colWidthsDp[colIdx])
+                                .widthIn(min = finalColWidths[colIdx], max = finalColWidths[colIdx])
                                 .padding(horizontal = 8.dp)
                         )
                     }
