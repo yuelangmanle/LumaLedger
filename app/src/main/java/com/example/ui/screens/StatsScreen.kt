@@ -80,8 +80,12 @@ import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaSpendingCalendarHeatmap
 import com.example.ui.components.StatsChartType
 import com.example.ui.components.LumaWeekdayWeekendCard
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import com.example.ui.components.RollingMoneyText
 import com.example.ui.components.formatMoney
+import com.example.ui.components.lumaElasticEntrance
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.components.lumaTactilePress
 import com.example.ui.sheets.CategoryOrTagDrillDownSheet
@@ -102,6 +106,7 @@ fun StatsScreen(
     onSettleReimburse: (TransactionEntity, Long) -> Unit
 ) {
     val luma = LocalLumaColors.current
+    val haptic = LocalHapticFeedback.current
     var periodIdx by remember { mutableIntStateOf(0) }          // 0 = 周期(月度), 1 = 全年
     var flowTypeIdx by remember { mutableIntStateOf(0) }        // 0 = 净支出, 1 = 收入
     var compositionModeIdx by remember { mutableIntStateOf(0) } // 0 = 按分类, 1 = 按标签
@@ -392,7 +397,11 @@ fun StatsScreen(
 
         // 2. Period Total + MoM / YoY Variance Card (dynamically reflects active Category / #Tag filter!)
         item {
-            LumaGlassCard {
+            LumaGlassCard(
+                modifier = Modifier
+                    .animateItem()
+                    .lumaElasticEntrance(index = 0)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -448,7 +457,11 @@ fun StatsScreen(
 
         // 4. Multi-Form Interactive Distribution Chart Card (5 Switchable Forms × 分类/标签)
         item {
-            LumaGlassCard {
+            LumaGlassCard(
+                modifier = Modifier
+                    .animateItem()
+                    .lumaElasticEntrance(index = 1)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -508,7 +521,11 @@ fun StatsScreen(
 
         // 5. Click-to-Drill-Down Ranking Card (follows 按分类 / 按标签 mode + active filters!)
         item {
-            LumaGlassCard {
+            LumaGlassCard(
+                modifier = Modifier
+                    .animateItem()
+                    .lumaElasticEntrance(index = 2)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -555,6 +572,7 @@ fun StatsScreen(
                                         shape = RoundedCornerShape(14.dp)
                                     )
                                     .clickable(interactionSource = rowInteraction, indication = null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         selectedSliceId = stat.category.id
                                         handleSliceDrillDown(stat.category.id)
                                     }

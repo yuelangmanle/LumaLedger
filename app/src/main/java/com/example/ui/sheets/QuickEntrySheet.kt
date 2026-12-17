@@ -60,7 +60,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -95,6 +97,10 @@ import com.example.ui.components.QuickModelTriggerBar
 import com.example.ui.components.epochMillisToDayKey
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.components.lumaTactilePress
+import com.example.media.TransactionMediaAttachment
+import com.example.media.TransactionMediaCodec
+import com.example.ui.components.MemoryVaultUiBridge
+import com.example.ui.components.TransactionMemorySection
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
 import com.example.viewmodel.AiUiState
@@ -135,6 +141,7 @@ fun QuickEntrySheet(
     onOpenRuleStudio: () -> Unit = {},
     onSetReceiptCloudVisionFallback: (Boolean) -> Unit = {},
     onSetScenarioRoute: (AiScenario, String) -> Unit = { _, _ -> },
+    memoryBridge: MemoryVaultUiBridge? = null,
     wrapInDialogSheet: Boolean = true
 ) {
     val luma = LocalLumaColors.current
@@ -228,6 +235,10 @@ fun QuickEntrySheet(
         }
     }
     var customTagInput by remember(editingTx) { mutableStateOf("") }
+    var journalBody by remember(editingTx) { mutableStateOf(editingTx?.journalBody ?: "") }
+    var mediaAttachments by remember(editingTx) {
+        mutableStateOf(editingTx?.parsedMediaAttachments ?: emptyList())
+    }
     var saveAsTemplate by remember(editingTx) { mutableStateOf(false) }
     var templateTitle by remember(editingTx) { mutableStateOf("") }
 
@@ -535,10 +546,12 @@ fun QuickEntrySheet(
                                 val sel = selectedCategoryId == cat.id
                                 Row(
                                     modifier = Modifier
+                                        .lumaTactilePress(pressedScale = 0.94f) {
+                                            selectedCategoryId = cat.id
+                                        }
                                         .clip(RoundedCornerShape(13.dp))
                                         .background(if (sel) cat.color else luma.glassSurface)
                                         .border(0.7.dp, if (sel) Color.Transparent else luma.glassBorderSubtle, RoundedCornerShape(13.dp))
-                                        .clickable { selectedCategoryId = cat.id }
                                         .padding(horizontal = 10.dp, vertical = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -917,6 +930,16 @@ fun QuickEntrySheet(
                         modifier = Modifier.testTag("manual_note_input")
                     )
 
+                    if (memoryBridge != null) {
+                        TransactionMemorySection(
+                            journalBody = journalBody,
+                            onJournalBodyChange = { journalBody = it },
+                            attachments = mediaAttachments,
+                            onAttachmentsChange = { next, _ -> mediaAttachments = next },
+                            bridge = memoryBridge
+                        )
+                    }
+
                     if (editingTx == null && flowIdx != 2 && onSaveQuickTemplate != null) {
                         Row(
                             modifier = Modifier
@@ -1058,7 +1081,9 @@ fun QuickEntrySheet(
                                     splitAmount = splitCny,
                                     tagsCsv = mergedTagsCsv,
                                     refundTargetTxId = editingTx?.refundTargetTxId,
-                                    refundedAmountCny = editingTx?.refundedAmountCny ?: 0.0
+                                    refundedAmountCny = editingTx?.refundedAmountCny ?: 0.0,
+                                    journalBody = journalBody.trim(),
+                                    mediaAttachmentsJson = TransactionMediaCodec.encode(mediaAttachments)
                                 )
                                 onSaveSingle(tx, editingTx)
 
@@ -2734,6 +2759,7 @@ private fun CalculatorKeypad(
     onConfirm: () -> Unit
 ) {
     val luma = LocalLumaColors.current
+    val haptic = LocalHapticFeedback.current
     val rows = listOf(
         listOf("7", "8", "9", "+"),
         listOf("4", "5", "6", "-"),
@@ -2757,7 +2783,15 @@ private fun CalculatorKeypad(
                             .testTag(if (isSave) "keypad_save_button" else "keypad_key_$key")
                             .lumaTactilePress(
                                 pressedScale = 0.94f,
-                                onClick = { if (isSave) onConfirm() else onKey(key) }
+                                onClick = {
+                                    if (isSave) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onConfirm()
+                                    } else {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onKey(key)
+                                    }
+                                }
                             )
                             .then(
                                 if (isSave) {

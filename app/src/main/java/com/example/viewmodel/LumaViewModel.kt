@@ -76,6 +76,11 @@ import com.example.sync.ApiSyncUiState
 import com.example.sync.DualPhoneSyncCoordinator
 import com.example.sync.DualPhoneSyncUiState
 import com.example.sync.SyncPairingTicket
+import com.example.media.MediaKind
+import com.example.media.MediaVaultManager
+import com.example.media.TransactionMediaAttachment
+import com.example.media.TransactionMediaCodec
+import com.example.media.VoiceMemoRecorder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -256,6 +261,15 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
     private val localModelStore = LocalModelStoreManager(application.applicationContext)
     private val aiRepo: AiRepository = LumaAiRepository(secureStore, localEngineManager, localModelStore)
     private val cloudSyncRepo: CloudSyncRepository by lazy { CloudSyncRepository(application.applicationContext) }
+
+    val mediaVaultManager = MediaVaultManager(application.applicationContext)
+    val voiceMemoRecorder = VoiceMemoRecorder(application.applicationContext)
+    val voiceIsRecording: StateFlow<Boolean> = voiceMemoRecorder.isRecording
+    val voiceElapsedMs: StateFlow<Long> = voiceMemoRecorder.elapsedMs
+    val voiceWaveformBars: StateFlow<List<Float>> = voiceMemoRecorder.waveformBars
+
+    private val _isMigratingMediaVault = MutableStateFlow(false)
+    val isMigratingMediaVault: StateFlow<Boolean> = _isMigratingMediaVault.asStateFlow()
 
     private val _cloudLiveStatus = MutableStateFlow<CloudLiveStatus>(CloudLiveStatus.LocalOnly)
     val cloudLiveStatus: StateFlow<CloudLiveStatus> = _cloudLiveStatus.asStateFlow()
@@ -1106,6 +1120,12 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (isUpdatingExisting && originalIfEditing != null) {
                 financeRepo.updateTransaction(originalIfEditing, tx)
+                cleanupOrphanedAttachments(
+                    removed = originalIfEditing.parsedMediaAttachments.filter { oldAtt ->
+                        tx.parsedMediaAttachments.none { it.vaultFileName == oldAtt.vaultFileName }
+                    },
+                    excludingTxId = tx.id
+                )
                 // Continuous self-learning: teach personal memory when user corrects type, category, or tags
                 if (tx.type != "TRANSFER" && tx.note.isNotBlank() &&
                     (originalIfEditing.type != tx.type || originalIfEditing.categoryId != tx.categoryId || originalIfEditing.tagsCsv != tx.tagsCsv)
@@ -1147,6 +1167,165 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             }
             closeQuickEntry()
             LumaSummaryWidgetProvider.requestRefresh(getApplication())
+        }
+    }
+
+    // --- Rich Transaction Life-Memory & Isolated Media Vault ---
+    fun activeMediaVaultDescription(): String {
+        return mediaVaultManager.describeVaultLocation(dashboard.value.prefs.mediaVaultTreeUri)
+    }
+
+    fun setAndMigrateMediaVaultTree(treeUri: Uri?) {
+        if (_isMigratingMediaVault.value) return
+        viewModelScope.launch {
+            _isMigratingMediaVault.value = true
+            try {
+                val targetUriStr = if (treeUri != null) {
+                    val persisted = mediaVaultManager.persistExternalTreePermission(treeUri)
+                    if (persisted.isFailure) {
+                        showToast("无法获取该目录的持久读写权限，请重新选择", isWarning = true)
+                        return@launch
+                    }
+                    persisted.getOrThrow()
+                } else {
+                    ""
+                }
+                val migratedCount = financeRepo.migrateMediaVaultLocation(mediaVaultManager, targetUriStr)
+                val desc = mediaVaultManager.describeVaultLocation(targetUriStr)
+                val suffix = if (migratedCount > 0) "（已安全迁移 $migratedCount 份媒体）" else "（已写入 .nomedia 防相册重复隔离）"
+                showToast("媒体库位置已切换：$desc$suffix")
+            } catch (e: Exception) {
+                showToast("切换媒体存储路径失败：${e.localizedMessage}", isWarning = true)
+            } finally {
+                _isMigratingMediaVault.value = false
+            }
+        }
+    }
+
+    suspend fun ingestMediaUris(uris: List<Uri>): List<TransactionMediaAttachment> {
+        if (uris.isEmpty()) return emptyList()
+        val treeUriStr = dashboard.value.prefs.mediaVaultTreeUri
+        val results = mutableListOf<TransactionMediaAttachment>()
+        var failCount = 0
+        for (uri in uris) {
+            val res = mediaVaultManager.ingestExternalUri(uri, treeUriStr)
+            res.onSuccess { results.add(it) }
+                .onFailure { failCount++ }
+        }
+        if (results.isNotEmpty()) {
+            val liveCount = results.count { it.isMotionPhoto }
+            val hdrCount = results.count { it.hasHdrGainmap }
+            val extra = buildList {
+                if (liveCount > 0) add("${liveCount} 张实况动图")
+                if (hdrCount > 0) add("${hdrCount} 份 HDR")
+            }.joinToString(" · ")
+            showToast(
+                "已独立转存 ${results.size} 份媒体至隔离库" +
+                    if (extra.isNotBlank()) "（$extra）" else ""
+            )
+        }
+        if (failCount > 0) {
+            showToast("有 $failCount 份媒体未能读取，请重试", isWarning = true)
+        }
+        return results
+    }
+
+    fun createTempCameraCaptureUri(isVideo: Boolean): Pair<File, Uri> {
+        return mediaVaultManager.createTempCaptureUri(if (isVideo) "mp4" else "jpg")
+    }
+
+    suspend fun ingestCapturedTempFile(tempFile: File, isVideo: Boolean): TransactionMediaAttachment? {
+        val treeUriStr = dashboard.value.prefs.mediaVaultTreeUri
+        val res = mediaVaultManager.ingestTempFileAndDelete(
+            tempFile = tempFile,
+            displayName = if (isVideo) "随手拍摄视频.mp4" else "随手拍摄照片.jpg",
+            mimeType = if (isVideo) "video/mp4" else "image/jpeg",
+            kind = if (isVideo) MediaKind.VIDEO else MediaKind.PHOTO,
+            activeTreeUriStr = treeUriStr
+        )
+        res.onSuccess { att ->
+            showToast(
+                if (att.isVideo) "视频已存入隔离记忆库"
+                else if (att.hasHdrGainmap) "HDR 照片已存入隔离记忆库"
+                else "照片已存入隔离记忆库"
+            )
+        }.onFailure {
+            showToast("拍摄媒体转存失败：${it.localizedMessage}", isWarning = true)
+        }
+        return res.getOrNull()
+    }
+
+    fun startVoiceMemoRecording(onError: (String) -> Unit = {}) {
+        val destFile = mediaVaultManager.createTempAudioFile()
+        voiceMemoRecorder.start(destFile, viewModelScope).onFailure { err ->
+            val msg = "无法启动录音：${err.localizedMessage ?: "请检查麦克风权限"}"
+            showToast(msg, isWarning = true)
+            onError(msg)
+        }
+    }
+
+    suspend fun stopVoiceMemoRecordingAndIngest(): TransactionMediaAttachment? {
+        val pair = voiceMemoRecorder.stopAndReturnFile()
+        if (pair == null) {
+            showToast("录音时间太短，已自动放弃", isWarning = true)
+            return null
+        }
+        val (file, durationMs) = pair
+        val treeUriStr = dashboard.value.prefs.mediaVaultTreeUri
+        val res = mediaVaultManager.ingestTempFileAndDelete(
+            tempFile = file,
+            displayName = "随手语音记事.m4a",
+            mimeType = "audio/mp4",
+            kind = MediaKind.AUDIO,
+            activeTreeUriStr = treeUriStr
+        )
+        return res.getOrNull()?.let { att ->
+            val finalAtt = if (att.durationMs <= 0L && durationMs > 0L) att.copy(durationMs = durationMs) else att
+            showToast("语音随笔已独立保存（${finalAtt.formattedDuration()}）")
+            finalAtt
+        } ?: run {
+            showToast("语音转存失败，请重试", isWarning = true)
+            null
+        }
+    }
+
+    fun cancelVoiceMemoRecording() {
+        voiceMemoRecorder.cancelAndClean()
+    }
+
+    fun updateTransactionMemory(
+        tx: TransactionEntity,
+        journalBody: String,
+        attachments: List<TransactionMediaAttachment>,
+        removedAttachments: List<TransactionMediaAttachment>
+    ) {
+        viewModelScope.launch {
+            val json = TransactionMediaCodec.encode(attachments)
+            financeRepo.updateTransactionJournalAndMedia(
+                txId = tx.id,
+                journalBody = journalBody,
+                mediaAttachmentsJson = json
+            )
+            cleanupOrphanedAttachments(removedAttachments, excludingTxId = tx.id)
+            showToast("已保存生活随笔与记忆媒体")
+        }
+    }
+
+    private suspend fun cleanupOrphanedAttachments(
+        removed: List<TransactionMediaAttachment>,
+        excludingTxId: Long
+    ) {
+        if (removed.isEmpty()) return
+        val otherUsedFileNames = dashboard.value.allTransactions
+            .asSequence()
+            .filter { it.id != excludingTxId && it.mediaAttachmentsJson.isNotBlank() }
+            .flatMap { it.parsedMediaAttachments.asSequence() }
+            .map { it.vaultFileName }
+            .toSet()
+        removed.forEach { att ->
+            if (att.vaultFileName !in otherUsedFileNames) {
+                mediaVaultManager.deleteAttachment(att)
+            }
         }
     }
 
@@ -3705,6 +3884,7 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        voiceMemoRecorder.cancelAndClean()
         dualPhoneSyncCoordinator.shutdown()
         localModelStore.shutdown()
         localEngineManager.shutdown()

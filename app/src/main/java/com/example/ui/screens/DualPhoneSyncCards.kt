@@ -192,13 +192,14 @@ internal fun DualPhoneDiffPreviewCard(
                 )
             }
 
-            if (diff.newLedgers.isNotEmpty() || diff.newAccounts.isNotEmpty() || diff.totalOptionalExtrasCount > 0) {
+            if (diff.newLedgers.isNotEmpty() || diff.newAccounts.isNotEmpty() || diff.totalOptionalExtrasCount > 0 || diff.newCheckInDatesCount > 0) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = buildString {
                         val parts = mutableListOf<String>()
                         if (diff.newLedgers.isNotEmpty()) parts += "新账本 ${diff.newLedgers.size} 个"
                         if (diff.newAccounts.isNotEmpty()) parts += "新账户 ${diff.newAccounts.size} 个"
+                        if (diff.newCheckInDatesCount > 0) parts += "连续记录日历 +${diff.newCheckInDatesCount} 天"
                         if (diff.newCustomCategories.isNotEmpty()) parts += "新分类 ${diff.newCustomCategories.size} 个"
                         if (diff.newCustomTags.isNotEmpty()) parts += "新标签 ${diff.newCustomTags.size} 个"
                         if (diff.newCustomRules.isNotEmpty() || diff.newLearnedRules.isNotEmpty()) {
@@ -435,7 +436,7 @@ internal fun DualPhoneDiffPreviewCard(
         val willAlignBalances = diff.hasBalanceBaselineMismatch &&
             balancePolicy == AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES
         val effectiveHasChanges = diff.hasLedgerChanges || diff.totalOptionalExtrasCount > 0 ||
-            willAlignBalances || (importApiProfiles && diff.hasApiChanges)
+            diff.newCheckInDatesCount > 0 || willAlignBalances || (importApiProfiles && diff.hasApiChanges)
         val confirmLabel = when {
             isCommitting -> "正在加密合并写入本机…"
             !effectiveHasChanges -> "双端数据已完全一致 · 完成同步"
@@ -495,6 +496,14 @@ internal fun DualPhoneCompletedCard(
                 SyncMetricBox("新增入账", "+${summary.importedTxCount}", luma.incomeGreen, Modifier.weight(1f))
                 SyncMetricBox("去重跳过", "${summary.skippedDuplicateCount}", luma.sapphire, Modifier.weight(1f))
                 SyncMetricBox("新增账户/账本", "+${summary.createdAccountCount + summary.createdLedgerCount}", luma.champagne, Modifier.weight(1f))
+            }
+            if (summary.importedCheckInDaysCount > 0 || summary.syncedCurrentStreak > 0) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "连续记录同步：${summary.syncedCurrentStreak} 天连续记录（新增合并 ${summary.importedCheckInDaysCount} 个打卡日）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.champagne
+                )
             }
         }
         if (hasApiStats) {

@@ -228,6 +228,56 @@ class FinanceRepository(
         }
     }
 
+    suspend fun updateTransactionJournalAndMedia(
+        txId: Long,
+        journalBody: String,
+        mediaAttachmentsJson: String
+    ): TransactionEntity? {
+        return db.withTransaction {
+            val fresh = dao.getTransactionById(txId) ?: return@withTransaction null
+            val updated = fresh.copy(
+                journalBody = journalBody.trim(),
+                mediaAttachmentsJson = mediaAttachmentsJson
+            )
+            dao.updateTransaction(updated)
+            updated
+        }
+    }
+
+    suspend fun migrateMediaVaultLocation(
+        vaultManager: com.example.media.MediaVaultManager,
+        targetTreeUriStr: String
+    ): Int {
+        val txsWithMedia = dao.getAllTransactionsOnce().filter { it.mediaAttachmentsJson.isNotBlank() }
+        val allAttachments = txsWithMedia.flatMap { it.parsedMediaAttachments }
+        if (allAttachments.isEmpty()) {
+            if (targetTreeUriStr.isNotBlank()) {
+                runCatching { vaultManager.ensureSafNoMedia(android.net.Uri.parse(targetTreeUriStr)) }
+            } else {
+                vaultManager.internalVaultRoot()
+            }
+            secureStore.setMediaVaultTreeUri(targetTreeUriStr)
+            return 0
+        }
+        val (migratedMap, count) = vaultManager.migrateAttachments(allAttachments, targetTreeUriStr)
+        if (migratedMap.isNotEmpty()) {
+            db.withTransaction {
+                val freshTxs = dao.getTransactionsByIds(txsWithMedia.map { it.id })
+                val updatedList = freshTxs.mapNotNull { tx ->
+                    val atts = tx.parsedMediaAttachments
+                    if (atts.none { it.id in migratedMap }) return@mapNotNull null
+                    val nextAtts = atts.map { migratedMap[it.id] ?: it }
+                    tx.copy(mediaAttachmentsJson = com.example.media.TransactionMediaCodec.encode(nextAtts))
+                }
+                if (updatedList.isNotEmpty()) {
+                    dao.updateTransactions(updatedList)
+                }
+            }
+        }
+        secureStore.setMediaVaultTreeUri(targetTreeUriStr)
+        return count
+    }
+
     suspend fun deleteTransaction(tx: TransactionEntity) {
         db.withTransaction {
             deletePersistedTxInternal(tx.id)
@@ -1548,7 +1598,7 @@ class FinanceRepository(
         val txs = dao.getAllTransactionsOnce()
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
         val sb = StringBuilder("\uFEFF")
-        sb.appendLine("日期时间,账本,收支类型,分类,折算人民币(CNY),净支出(CNY),已退款(CNY),原币种,原金额,资金账户,标签,备注,来源,报销/AA状态")
+        sb.appendLine("日期时间,账本,收支类型,分类,折算人民币(CNY),净支出(CNY),已退款(CNY),原币种,原金额,资金账户,标签,备注,生活随笔,来源,报销/AA状态")
         txs.forEach { tx ->
             val ledgerName = ledgers[tx.ledgerId]?.name ?: "默认账本"
             val accountName = if (tx.accountId <= 0L) "不记账户" else (accounts[tx.accountId]?.name ?: "其他账户")
@@ -1561,22 +1611,24 @@ class FinanceRepository(
             }
             val tagsText = tx.parsedTags.joinToString(" ") { "#$it" }
             val safeNote = tx.note.replace(",", "，").replace("\n", " ").replace("\r", " ")
+            val safeJournal = tx.journalBody.replace(",", "，").replace("\n", " ").replace("\r", " ")
             sb.appendLine(
                 "${fmt.format(Date(tx.timestamp))},$ledgerName,$typeCn,$catName," +
                     "${String.format(Locale.US, "%.2f", tx.amountCny)}," +
                     "${String.format(Locale.US, "%.2f", tx.netExpenseCny)}," +
                     "${String.format(Locale.US, "%.2f", tx.refundedAmountCny)}," +
                     "${tx.currencyCode},${String.format(Locale.US, "%.2f", tx.originalAmount)}," +
-                    "$accountName,$tagsText,$safeNote,${tx.entrySource},${tx.reimburseStatus}"
+                    "$accountName,$tagsText,$safeNote,$safeJournal,${tx.entrySource},${tx.reimburseStatus}"
             )
         }
         return sb.toString()
     }
 
-    // JSON Backup & Restore (v3 format with tags, refund links, budgets, quick templates; backward compatible with v1/v2)
+    // JSON Backup & Restore (v4 format with journalBody & continuous check-in streak; backward compatible with v1/v2/v3)
     suspend fun buildJsonBackup(): String {
+        val prefs = secureStore.getPreferencesOnce()
         val root = JSONObject()
-        root.put("version", 3)
+        root.put("version", 4)
         root.put("exportedAt", System.currentTimeMillis())
 
         val ledgersArr = JSONArray()
@@ -1635,8 +1687,9 @@ class FinanceRepository(
         }
         root.put("quickTemplates", templatesArr)
 
+        val allTxs = dao.getAllTransactionsOnce()
         val txArr = JSONArray()
-        dao.getAllTransactionsOnce().forEach { tx ->
+        allTxs.forEach { tx ->
             txArr.put(JSONObject().apply {
                 put("localId", tx.id)
                 put("ledgerId", tx.ledgerId)
@@ -1649,6 +1702,7 @@ class FinanceRepository(
                 put("exchangeRate", tx.exchangeRate)
                 put("categoryId", tx.categoryId)
                 put("note", tx.note)
+                if (tx.journalBody.isNotBlank()) put("journalBody", tx.journalBody)
                 put("timestamp", tx.timestamp)
                 put("entrySource", tx.entrySource)
                 put("reimburseStatus", tx.reimburseStatus)
@@ -1659,6 +1713,18 @@ class FinanceRepository(
             })
         }
         root.put("transactions", txArr)
+
+        val mergedCheckInDates = (prefs.recentCheckInDates +
+            com.example.sync.StreakMergeCalculator.dayKeysFromTimestamps(allTxs.map { it.timestamp }))
+            .sortedDescending()
+            .take(365)
+        root.put("streak", JSONObject().apply {
+            put("currentStreak", prefs.currentStreak)
+            put("bestStreak", prefs.bestStreak)
+            put("lastRecordDate", prefs.lastRecordDate)
+            put("checkInDates", JSONArray(mergedCheckInDates))
+            put("unlockedBadges", JSONArray(prefs.unlockedBadges.sorted()))
+        })
         return root.toString(2)
     }
 
@@ -1833,7 +1899,8 @@ class FinanceRepository(
                         splitAmount = obj.optDouble("splitAmount", 0.0),
                         tagsCsv = obj.optString("tagsCsv", ""),
                         refundTargetTxId = null,
-                        refundedAmountCny = obj.optDouble("refundedAmountCny", 0.0)
+                        refundedAmountCny = obj.optDouble("refundedAmountCny", 0.0),
+                        journalBody = obj.optString("journalBody", "")
                     )
                 )
                 val newId = dao.insertTransaction(tx)
@@ -1856,7 +1923,42 @@ class FinanceRepository(
                     }
                 }
             }
-            imported
+            imported to newlyImportedTxs.map { it.timestamp }
+        }.let { (importedCount, importedTimestamps) ->
+            val backupStreak = root.optJSONObject("streak")?.let { so ->
+                val dates = linkedSetOf<String>()
+                so.optJSONArray("checkInDates")?.let { da ->
+                    for (i in 0 until da.length()) {
+                        val d = da.optString(i, "").trim()
+                        if (d.isNotBlank()) dates.add(d)
+                    }
+                }
+                val badges = linkedSetOf<String>()
+                so.optJSONArray("unlockedBadges")?.let { ba ->
+                    for (i in 0 until ba.length()) {
+                        val b = ba.optString(i, "").trim()
+                        if (b.isNotBlank()) badges.add(b)
+                    }
+                }
+                com.example.sync.SyncStreakDto(
+                    currentStreak = so.optInt("currentStreak", 0),
+                    bestStreak = so.optInt("bestStreak", 0),
+                    lastRecordDate = so.optString("lastRecordDate", ""),
+                    checkInDates = dates,
+                    unlockedBadges = badges
+                )
+            }
+            val inferredDates = com.example.sync.StreakMergeCalculator.dayKeysFromTimestamps(importedTimestamps)
+            if (backupStreak != null || inferredDates.isNotEmpty()) {
+                val (todayKey, yesterdayKey) = com.example.sync.StreakMergeCalculator.todayAndYesterdayKeys()
+                secureStore.mergeSyncedStreakAndBadges(
+                    remoteStreak = backupStreak,
+                    extraInferredDates = inferredDates,
+                    todayKey = todayKey,
+                    yesterdayKey = yesterdayKey
+                )
+            }
+            importedCount
         }
     }
 
@@ -2070,6 +2172,13 @@ class FinanceRepository(
             secureStore.exportCustomApiProfilesForEncryptedSync()
         } else emptyList()
 
+        val allTxsForStreak = if (scope.includeLedgerData) txs else dao.getAllTransactionsOnce()
+        val combinedCheckInDates = (prefs.recentCheckInDates +
+            com.example.sync.StreakMergeCalculator.dayKeysFromTimestamps(allTxsForStreak.map { it.timestamp }))
+            .sortedDescending()
+            .take(365)
+            .toSet()
+
         return com.example.sync.SyncSnapshotPayload(
             protocolVersion = 2,
             deviceName = deviceName,
@@ -2104,7 +2213,14 @@ class FinanceRepository(
             includeApiProfiles = scope.includeApiProfiles,
             apiProfiles = apiProfiles,
             apiRouting = if (scope.includeApiProfiles) prefs.routing else null,
-            cloudModelPool = if (scope.includeApiProfiles) prefs.cloudModelPool else null
+            cloudModelPool = if (scope.includeApiProfiles) prefs.cloudModelPool else null,
+            streakData = com.example.sync.SyncStreakDto(
+                currentStreak = prefs.currentStreak,
+                bestStreak = prefs.bestStreak,
+                lastRecordDate = prefs.lastRecordDate,
+                checkInDates = combinedCheckInDates,
+                unlockedBadges = prefs.unlockedBadges
+            )
         )
     }
 
@@ -2237,7 +2353,8 @@ class FinanceRepository(
                         splitAmount = MoneyMath.roundCents(dto.splitAmount),
                         tagsCsv = normalizeTagsCsv(dto.tagsCsv),
                         refundTargetTxId = refundTargetId,
-                        refundedAmountCny = MoneyMath.roundCents(dto.refundedAmountCny)
+                        refundedAmountCny = MoneyMath.roundCents(dto.refundedAmountCny),
+                        journalBody = dto.journalBody
                     )
                 )
             }
@@ -2346,6 +2463,18 @@ class FinanceRepository(
             )
         } else 0 to 0
 
+        // Merge continuous recording check-in dates, streak counter, and unlocked badges across phones!
+        val (todayKey, yesterdayKey) = com.example.sync.StreakMergeCalculator.todayAndYesterdayKeys()
+        val inferredTxDates = com.example.sync.StreakMergeCalculator.dayKeysFromTimestamps(
+            diff.newTransactions.map { it.timestamp }
+        )
+        val streakOutcome = secureStore.mergeSyncedStreakAndBadges(
+            remoteStreak = diff.incomingStreakData,
+            extraInferredDates = inferredTxDates,
+            todayKey = todayKey,
+            yesterdayKey = yesterdayKey
+        )
+
         return com.example.sync.SyncCommitSummary(
             importedTxCount = dbSummary.first,
             skippedDuplicateCount = diff.totalDuplicateTxCount,
@@ -2359,6 +2488,8 @@ class FinanceRepository(
             importedApiProfileCount = addedApi,
             updatedApiProfileCount = updatedApi,
             skippedDuplicateApiCount = diff.duplicateApiProfileCount,
+            importedCheckInDaysCount = streakOutcome.newlyAddedDatesCount,
+            syncedCurrentStreak = streakOutcome.currentStreak,
             peerDeviceName = diff.peerDeviceName
         )
     }

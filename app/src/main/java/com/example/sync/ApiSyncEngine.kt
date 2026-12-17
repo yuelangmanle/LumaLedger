@@ -1104,6 +1104,7 @@ class ApiSyncCoordinator(
                 val summaryText = buildString {
                     append("合并 +${summary.importedTxCount} 笔")
                     if (summary.skippedDuplicateCount > 0) append(" · 去重 ${summary.skippedDuplicateCount} 笔")
+                    if (summary.importedCheckInDaysCount > 0) append(" · 连续记录 +${summary.importedCheckInDaysCount} 天")
                     if (pushRes != null) append(" · 已推送 ${pushRes.bytesSent / 1024}KB")
                     if (pushRes?.encrypted == true) append(" (E2EE)")
                 }

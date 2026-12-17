@@ -2,6 +2,22 @@
 
 All notable changes to **文文拾光 (ww.folio)** (formerly 光羽记账 / LumaLedger) are documented in this file.
 
+## [5.7.0] - Build 34 (2026-12)
+
+### Transaction Life-Memory Vault (Journal + Photo / Cross-OEM Motion Photo / Video / Voice Memo + HDR Lightbox), Duplicate-Free `.nomedia` Isolated Storage, Continuous Streak Sync & Full-App Tactile Physics Overhaul
+- **Transaction Rich Memory Capsules (`TransactionMediaModels.kt` / `TransactionMemorySection.kt` / `QuickEntrySheet.kt` / `LedgerScreen.kt`)**:
+  - Extended `TransactionEntity` (Room v4 non-destructive `MIGRATION_3_4`) with `journalBody` and `mediaAttachmentsJson`, enabling free-form life notes/rants plus up to multiple **Photos**, **Motion/Live Photos**, **Videos**, and **`.m4a` Voice Memos** directly inside both Manual Entry and the Transaction Detail Editor.
+  - Added an inline `VoiceMemoRecorder` with live 24-bar audio amplitude metering and interactive in-card playback controls.
+- **Duplicate-Free `.nomedia` Media Vault & Custom External SAF Storage (`MediaVaultManager.kt` / `ProfileHubScreen.kt` / `AndroidManifest.xml`)**:
+  - Imported visual media uses the zero-permission Android Photo Picker (`PickMultipleVisualMedia`) and copies raw bytes **1:1** into an isolated `.nomedia`-protected vault (`ww_folio_media_vault` or any user-selected SAF `OpenDocumentTree` folder outside `/Android/data/...` with 1-tap lossless migration). Temp camera captures are deleted immediately after ingestion so Gallery and WeChat never display duplicate media.
+- **Cross-OEM Motion Photo Compatibility & HDR Lightbox Viewer (`MotionPhotoAndHdrParser.kt` / `MediaLightboxViewer.kt`)**:
+  - Added pure raw-byte Motion/Live Photo detection across Google Pixel (`MicroVideoOffset` / XMP v2 `Container:Directory`), Samsung (`MotionPhoto_Data`), Xiaomi, OPPO/realme (`OLive`), and vivo/Honor JPEG/HEIC+`ftyp` trailers.
+  - Built an immersive HDR-enabled Lightbox viewer (`COLOR_MODE_HDR` API 26+, `Bitmap.hasGainmap()` API 34+) supporting `HorizontalPager` swiping, double-tap spring zoom, pinch/pan, swipe-to-dismiss, live Motion Photo MP4 trailer playback, and inline MP4 scrubber controls.
+- **Continuous Check-In Streak Sync (`StreakMergeCalculator` / `LocalSecureStore.kt` / `FinanceRepository.kt` / `SyncModelsAndDiffEngine.kt` / `ApiSyncEngine.kt`)**:
+  - Retained 365 days of check-in history and synchronized `currentStreak`, `bestStreak`, `lastRecordDate`, `checkInDates`, and `unlockedBadges` across Dual-Phone Sync, API/WebDAV Sync, and JSON backups using deterministic date-union merge and streak recalculation.
+- **Full-App 120Hz Physics & Tactile Feedback (`LumaGlassModifiers.kt` / All 5 Screens + Sheets)**:
+  - Unified staggered elastic entrances (`lumaElasticEntrance`), `animateItem()` placement physics, spring press scales, and tactile `HapticFeedbackType` feedback across Ledger, Stats, AI Advisor, Savings & Goals, Profile Hub, and Quick Entry.
+
 ## [5.6.0] - Build 33 (2026-12)
 
 ### Dual-Device Multiset Sync & Exact Balance Alignment, 5-Mode Animated 3D Rich Charts Studio, Status Bar Quick-Capture + Full-Screen Edge Light-Wave Dynamic Island Linkage & AI Advisor Soft Feathered Viewport

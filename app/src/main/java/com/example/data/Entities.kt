@@ -59,7 +59,9 @@ data class TransactionEntity(
     val splitAmount: Double = 0.0, // Pending collectible amount for AA/Reimburse
     val tagsCsv: String = "", // Comma-separated normalized tags without '#', e.g. "出差,报销"
     val refundTargetTxId: Long? = null, // Original EXPENSE transaction ID when type == "REFUND"
-    val refundedAmountCny: Double = 0.0 // Accumulated CNY refunded back onto this EXPENSE
+    val refundedAmountCny: Double = 0.0, // Accumulated CNY refunded back onto this EXPENSE
+    val journalBody: String = "", // Rich free-form life notes, dining/travel diary, or rants
+    val mediaAttachmentsJson: String = "" // JSON array of TransactionMediaAttachment stored in isolated .nomedia vault
 ) {
     /**
      * Net expenditure in CNY after deducting any linked refunds.
@@ -72,6 +74,12 @@ data class TransactionEntity(
 
     val parsedTags: List<String>
         get() = if (tagsCsv.isEmpty()) emptyList() else normalizeTagsList(tagsCsv)
+
+    val parsedMediaAttachments: List<com.example.media.TransactionMediaAttachment>
+        get() = com.example.media.TransactionMediaCodec.decode(mediaAttachmentsJson)
+
+    val hasRichMemory: Boolean
+        get() = journalBody.isNotBlank() || mediaAttachmentsJson.isNotBlank()
 
     companion object {
         const val NO_ACCOUNT_ID: Long = -1L

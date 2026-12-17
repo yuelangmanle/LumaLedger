@@ -118,6 +118,10 @@ import com.example.ui.sheets.BulkTagDialog
 import com.example.ui.sheets.MultiFilterBottomSheet
 import com.example.ui.sheets.QuickTemplateManagerSheet
 import com.example.ui.sheets.RefundOffsetDialog
+import com.example.media.TransactionMediaAttachment
+import com.example.ui.components.MemoryVaultUiBridge
+import com.example.ui.components.TransactionMemorySection
+import com.example.ui.components.lumaElasticEntrance
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaMoneyLargeStyle
 import com.example.ui.theme.LumaMoneySmallStyle
@@ -159,7 +163,9 @@ fun LedgerScreen(
     onPreviewLocalRules: (String) -> RuleTraceReport = { LocalRuleEngine.evaluateWithTrace(it) },
     onInstantBookDrafts: (List<ParsedTransactionDraft>) -> Unit = {},
     onOpenAutoAccountingHub: () -> Unit = {},
-    onRepeatTx: (TransactionEntity) -> Unit = {}
+    onRepeatTx: (TransactionEntity) -> Unit = {},
+    memoryBridge: MemoryVaultUiBridge? = null,
+    onUpdateTransactionMemory: (TransactionEntity, String, List<TransactionMediaAttachment>, List<TransactionMediaAttachment>) -> Unit = { _, _, _, _ -> }
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
@@ -1089,7 +1095,10 @@ fun LedgerScreen(
                     val dayList = group.transactions
                     val dayNetExp = group.netExpense
                     val dayInc = group.totalIncome
-                    LumaGlassCard(contentPadding = 14.dp) {
+                    LumaGlassCard(
+                        contentPadding = 14.dp,
+                        modifier = Modifier.animateItem()
+                    ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1186,17 +1195,32 @@ fun LedgerScreen(
     }
 
     // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal (Liquid Glass)
-    inspectingTx?.let { tx ->
+    inspectingTx?.let { rawTx ->
+        val tx = remember(rawTx.id, state.allTransactions) {
+            state.allTransactions.firstOrNull { it.id == rawTx.id } ?: rawTx
+        }
         val cat = FinanceCatalog.findCategory(tx.categoryId)
         val accName = if (tx.accountId <= 0L) "不记账户" else (accountsMap[tx.accountId]?.name ?: "其他账户")
         val isPendingReimburse = tx.reimburseStatus == "PENDING_REIMBURSE" || tx.reimburseStatus == "PENDING_AA"
+        var detailJournalBody by remember(tx.id) { mutableStateOf(tx.journalBody) }
+        var detailAttachments by remember(tx.id, tx.mediaAttachmentsJson) {
+            mutableStateOf(tx.parsedMediaAttachments)
+        }
+        val hasUnsavedJournal = detailJournalBody.trim() != tx.journalBody.trim()
+        val dismissInspectWithSave: () -> Unit = {
+            if (hasUnsavedJournal) {
+                onUpdateTransactionMemory(tx, detailJournalBody, detailAttachments, emptyList())
+            }
+            inspectingTx = null
+        }
+
         LumaGlassDialog(
             title = tx.note.ifBlank { cat.name },
             eyebrow = "TRANSACTION DETAIL · ${cat.name}",
             subtitle = "账户：$accName · ${entrySourceLabel(tx.entrySource)}",
             icon = cat.icon,
             iconTint = cat.color,
-            onDismiss = { inspectingTx = null }
+            onDismiss = dismissInspectWithSave
         ) {
             Box(
                 modifier = Modifier
@@ -1281,6 +1305,31 @@ fun LedgerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = luma.warningAmber,
                         fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            if (memoryBridge != null) {
+                TransactionMemorySection(
+                    journalBody = detailJournalBody,
+                    onJournalBodyChange = { detailJournalBody = it },
+                    attachments = detailAttachments,
+                    onAttachmentsChange = { next, removed ->
+                        detailAttachments = next
+                        onUpdateTransactionMemory(tx, detailJournalBody, next, removed)
+                    },
+                    bridge = memoryBridge
+                )
+                if (hasUnsavedJournal) {
+                    LumaPrimaryButton(
+                        text = "保存随笔内容",
+                        icon = Icons.Rounded.Check,
+                        onClick = {
+                            onUpdateTransactionMemory(tx, detailJournalBody, detailAttachments, emptyList())
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("tx_detail_save_journal_btn")
                     )
                 }
             }
@@ -1698,14 +1747,29 @@ private fun TransactionRowItem(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (tx.refundedAmountCny > 0.0 || tx.parsedTags.isNotEmpty()) {
+            val txAttachments = remember(tx.mediaAttachmentsJson) { tx.parsedMediaAttachments }
+            val visualCount = remember(txAttachments) { txAttachments.count { it.isVisualMedia } }
+            val liveCount = remember(txAttachments) { txAttachments.count { it.isMotionPhoto } }
+            val audioCount = remember(txAttachments) { txAttachments.count { it.isAudio } }
+            val hasJournal = tx.journalBody.isNotBlank()
+            if (tx.refundedAmountCny > 0.0 || tx.parsedTags.isNotEmpty() || tx.hasRichMemory) {
                 Spacer(Modifier.height(4.dp))
-                Row(
+                FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     if (tx.refundedAmountCny > 0.0) {
                         MiniBadge("已退 ${formatMoney(tx.refundedAmountCny, privacyMask)}", luma.incomeGreen)
+                    }
+                    if (hasJournal) {
+                        MiniBadge("随笔", luma.sapphire)
+                    }
+                    if (visualCount > 0) {
+                        val suffix = if (liveCount > 0) " · 实况" else ""
+                        MiniBadge("影像 $visualCount$suffix", luma.champagne)
+                    }
+                    if (audioCount > 0) {
+                        MiniBadge("语音 $audioCount", luma.warningAmber)
                     }
                     tx.parsedTags.take(3).forEach { tag ->
                         MiniBadge("#$tag", luma.champagne)

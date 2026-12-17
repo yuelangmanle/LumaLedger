@@ -624,8 +624,163 @@ data class SyncTxDto(
     val splitAmount: Double,
     val tagsCsv: String,
     val refundTargetHash: String,
-    val refundedAmountCny: Double
+    val refundedAmountCny: Double,
+    val journalBody: String = ""
 )
+
+@Immutable
+data class SyncStreakDto(
+    val currentStreak: Int = 0,
+    val bestStreak: Int = 0,
+    val lastRecordDate: String = "",
+    val checkInDates: Set<String> = emptySet(),
+    val unlockedBadges: Set<String> = emptySet()
+)
+
+data class StreakMergeResult(
+    val currentStreak: Int,
+    val bestStreak: Int,
+    val lastRecordDate: String,
+    val mergedCheckInDates: Set<String>,
+    val mergedBadges: Set<String>,
+    val newlyAddedDatesCount: Int,
+    val newlyUnlockedBadges: List<String>
+)
+
+/**
+ * Pure deterministic continuous check-in streak & badge merge calculator (API 24+ safe).
+ * Merges check-in day sets by union (`local ∪ remote ∪ inferredTxDays`) and computes the
+ * active continuous streak ending on [todayKey] or [yesterdayKey], ensuring both phones
+ * converge on identical continuous recording stats after bidirectional sync.
+ */
+object StreakMergeCalculator {
+    private val DAY_KEY_REGEX = Regex("""^\d{4}-\d{2}-\d{2}$""")
+
+    fun todayAndYesterdayKeys(nowMs: Long = System.currentTimeMillis()): Pair<String, String> {
+        val cal = java.util.Calendar.getInstance(Locale.US).apply { timeInMillis = nowMs }
+        val today = formatCalendarDay(cal)
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+        val yesterday = formatCalendarDay(cal)
+        return today to yesterday
+    }
+
+    fun dayKeysFromTimestamps(timestamps: Iterable<Long>, maxDays: Int = 365): Set<String> {
+        val cal = java.util.Calendar.getInstance(Locale.US)
+        val out = LinkedHashSet<String>()
+        for (ts in timestamps) {
+            if (ts <= 0L) continue
+            cal.timeInMillis = ts
+            out.add(formatCalendarDay(cal))
+        }
+        return out.sortedDescending().take(maxDays).toSet()
+    }
+
+    fun computeStreakEndingAtTodayOrYesterday(
+        dates: Set<String>,
+        todayKey: String,
+        yesterdayKey: String
+    ): Int {
+        val anchor = when {
+            todayKey in dates -> todayKey
+            yesterdayKey in dates -> yesterdayKey
+            else -> return 0
+        }
+        val cal = parseDayKey(anchor) ?: return 0
+        var count = 0
+        while (true) {
+            val key = formatCalendarDay(cal)
+            if (key in dates) {
+                count++
+                cal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+            } else {
+                break
+            }
+        }
+        return count
+    }
+
+    fun merge(
+        localDates: Set<String>,
+        localCurrentStreak: Int,
+        localBestStreak: Int,
+        localLastRecordDate: String,
+        localBadges: Set<String>,
+        remoteStreak: SyncStreakDto?,
+        extraInferredDates: Set<String> = emptySet(),
+        todayKey: String,
+        yesterdayKey: String
+    ): StreakMergeResult {
+        val cleanLocalDates = localDates.filterTo(LinkedHashSet()) { DAY_KEY_REGEX.matches(it) }
+        val incomingDates = buildSet {
+            remoteStreak?.checkInDates?.forEach { if (DAY_KEY_REGEX.matches(it)) add(it) }
+            extraInferredDates.forEach { if (DAY_KEY_REGEX.matches(it)) add(it) }
+        }
+        val combinedSorted = (cleanLocalDates + incomingDates)
+            .sortedDescending()
+            .take(365)
+            .toSet()
+        val newlyAddedDatesCount = combinedSorted.count { it !in cleanLocalDates }
+
+        val computedConsecutive = computeStreakEndingAtTodayOrYesterday(
+            dates = combinedSorted,
+            todayKey = todayKey,
+            yesterdayKey = yesterdayKey
+        )
+        val localStillActiveFallback =
+            if (localLastRecordDate == todayKey || localLastRecordDate == yesterdayKey) localCurrentStreak else 0
+        val remoteStillActiveFallback =
+            if (remoteStreak != null && (remoteStreak.lastRecordDate == todayKey || remoteStreak.lastRecordDate == yesterdayKey)) {
+                remoteStreak.currentStreak
+            } else 0
+
+        val resolvedCurrent = maxOf(computedConsecutive, localStillActiveFallback, remoteStillActiveFallback)
+        val resolvedBest = maxOf(localBestStreak, remoteStreak?.bestStreak ?: 0, resolvedCurrent)
+        val resolvedLastDate = listOf(
+            localLastRecordDate,
+            remoteStreak?.lastRecordDate.orEmpty(),
+            combinedSorted.firstOrNull().orEmpty()
+        ).filter { DAY_KEY_REGEX.matches(it) }.maxOrNull().orEmpty()
+
+        val mergedBadges = localBadges.toMutableSet()
+        val newlyUnlocked = mutableListOf<String>()
+        val candidateBadges = buildSet {
+            remoteStreak?.unlockedBadges?.forEach { if (it.isNotBlank()) add(it) }
+            if (resolvedBest >= 3) add("streak_3")
+            if (resolvedBest >= 7) add("streak_7")
+        }
+        candidateBadges.forEach { badge ->
+            if (mergedBadges.add(badge)) newlyUnlocked.add(badge)
+        }
+
+        return StreakMergeResult(
+            currentStreak = resolvedCurrent,
+            bestStreak = resolvedBest,
+            lastRecordDate = resolvedLastDate,
+            mergedCheckInDates = combinedSorted,
+            mergedBadges = mergedBadges,
+            newlyAddedDatesCount = newlyAddedDatesCount,
+            newlyUnlockedBadges = newlyUnlocked
+        )
+    }
+
+    private fun parseDayKey(key: String): java.util.Calendar? {
+        if (!DAY_KEY_REGEX.matches(key)) return null
+        val y = key.substring(0, 4).toIntOrNull() ?: return null
+        val m = key.substring(5, 7).toIntOrNull() ?: return null
+        val d = key.substring(8, 10).toIntOrNull() ?: return null
+        return java.util.Calendar.getInstance(Locale.US).apply {
+            clear()
+            set(y, m - 1, d, 12, 0, 0)
+        }
+    }
+
+    private fun formatCalendarDay(cal: java.util.Calendar): String {
+        val y = cal.get(java.util.Calendar.YEAR)
+        val m = cal.get(java.util.Calendar.MONTH) + 1
+        val d = cal.get(java.util.Calendar.DAY_OF_MONTH)
+        return String.format(Locale.US, "%04d-%02d-%02d", y, m, d)
+    }
+}
 
 @Immutable
 data class SyncSnapshotPayload(
@@ -645,7 +800,8 @@ data class SyncSnapshotPayload(
     val includeApiProfiles: Boolean = false,
     val apiProfiles: List<SyncApiProfileDto> = emptyList(),
     val apiRouting: ScenarioRouting? = null,
-    val cloudModelPool: CloudModelPoolConfig? = null
+    val cloudModelPool: CloudModelPoolConfig? = null,
+    val streakData: SyncStreakDto? = null
 )
 
 @Immutable
@@ -696,7 +852,10 @@ data class SyncDiffReport(
     val duplicateApiProfileCount: Int = 0,
     val peerExpectedNewApiProfileCount: Int = 0,
     val incomingApiRouting: ScenarioRouting? = null,
-    val incomingCloudModelPool: CloudModelPoolConfig? = null
+    val incomingCloudModelPool: CloudModelPoolConfig? = null,
+    val incomingStreakData: SyncStreakDto? = null,
+    val newCheckInDatesCount: Int = 0,
+    val peerExpectedNewCheckInDatesCount: Int = 0
 ) {
     val totalDuplicateTxCount: Int get() = exactDuplicateTxCount + fuzzyDuplicateTxCount
     val mergedExistingAccountCount: Int get() = accountDiffs.count { !it.isNewAccount }
@@ -710,10 +869,12 @@ data class SyncDiffReport(
     val hasApiChanges: Boolean
         get() = apiProfileDiffs.isNotEmpty() || incomingApiRouting != null ||
             (incomingCloudModelPool != null && incomingCloudModelPool.routeIds.isNotEmpty())
+    val hasStreakChanges: Boolean
+        get() = newCheckInDatesCount > 0 || (incomingStreakData != null && incomingStreakData.unlockedBadges.isNotEmpty())
     val totalOptionalExtrasCount: Int
         get() = newCustomCategories.size + newCustomTags.size + newCustomRules.size + newLearnedRules.size
     val hasAnyLocalChanges: Boolean
-        get() = hasLedgerChanges || hasBalanceBaselineMismatch || totalOptionalExtrasCount > 0 || hasApiChanges
+        get() = hasLedgerChanges || hasBalanceBaselineMismatch || totalOptionalExtrasCount > 0 || hasApiChanges || newCheckInDatesCount > 0
 }
 
 @Immutable
@@ -730,6 +891,8 @@ data class SyncCommitSummary(
     val importedApiProfileCount: Int = 0,
     val updatedApiProfileCount: Int = 0,
     val skippedDuplicateApiCount: Int = 0,
+    val importedCheckInDaysCount: Int = 0,
+    val syncedCurrentStreak: Int = 0,
     val peerDeviceName: String
 )
 
@@ -906,7 +1069,8 @@ object SyncFingerprint {
                 splitAmount = MoneyMath.roundCents(tx.splitAmount),
                 tagsCsv = normalizeTagsCsv(tx.tagsCsv),
                 refundTargetHash = tx.refundTargetTxId?.let { hashById[it].orEmpty() }.orEmpty(),
-                refundedAmountCny = MoneyMath.roundCents(tx.refundedAmountCny)
+                refundedAmountCny = MoneyMath.roundCents(tx.refundedAmountCny),
+                journalBody = tx.journalBody
             )
         }
     }
@@ -1250,6 +1414,21 @@ object SyncDiffEngine {
         val incomingRouting = if (remote.includeApiProfiles) remote.apiRouting else null
         val incomingPool = if (remote.includeApiProfiles) remote.cloudModelPool else null
 
+        val localDatesSet = buildSet {
+            local.streakData?.checkInDates?.forEach { add(it) }
+            if (syncLedgerData) {
+                addAll(StreakMergeCalculator.dayKeysFromTimestamps(local.transactions.map { it.timestamp }))
+            }
+        }
+        val remoteDatesSet = buildSet {
+            remote.streakData?.checkInDates?.forEach { add(it) }
+            if (syncLedgerData) {
+                addAll(StreakMergeCalculator.dayKeysFromTimestamps(acceptedNewTxs.map { it.timestamp }))
+            }
+        }
+        val newCheckInDatesCount = remoteDatesSet.count { it !in localDatesSet }
+        val peerExpectedNewCheckInDatesCount = localDatesSet.count { it !in remoteDatesSet }
+
         return SyncDiffReport(
             peerDeviceName = remote.deviceName,
             transportLabel = transportLabel,
@@ -1268,7 +1447,10 @@ object SyncDiffEngine {
             duplicateApiProfileCount = duplicateApiCount,
             peerExpectedNewApiProfileCount = peerExpectedNewApi,
             incomingApiRouting = incomingRouting,
-            incomingCloudModelPool = incomingPool
+            incomingCloudModelPool = incomingPool,
+            incomingStreakData = remote.streakData,
+            newCheckInDatesCount = newCheckInDatesCount,
+            peerExpectedNewCheckInDatesCount = peerExpectedNewCheckInDatesCount
         )
     }
 
@@ -1359,9 +1541,20 @@ object SyncPayloadCodec {
                         if (t.tagsCsv.isNotBlank()) put("tg", t.tagsCsv)
                         if (t.refundTargetHash.isNotBlank()) put("rth", t.refundTargetHash)
                         if (t.refundedAmountCny != 0.0) put("ra", t.refundedAmountCny)
+                        if (t.journalBody.isNotBlank()) put("jb", t.journalBody)
                     })
                 }
             })
+
+            payload.streakData?.let { st ->
+                put("streak", JSONObject().apply {
+                    put("cur", st.currentStreak)
+                    put("best", st.bestStreak)
+                    put("last", st.lastRecordDate)
+                    put("dates", JSONArray(st.checkInDates.sortedDescending()))
+                    put("badges", JSONArray(st.unlockedBadges.sorted()))
+                })
+            }
 
             if (payload.includeCategoriesAndTags) {
                 put("customCategoriesJson", CustomCategorySpec.serializeList(payload.customCategories))
@@ -1494,7 +1687,8 @@ object SyncPayloadCodec {
                     splitAmount = o.optDouble("sa", 0.0),
                     tagsCsv = o.optString("tg", ""),
                     refundTargetHash = o.optString("rth", ""),
-                    refundedAmountCny = o.optDouble("ra", 0.0)
+                    refundedAmountCny = o.optDouble("ra", 0.0),
+                    journalBody = o.optString("jb", "")
                 )
             }
         }
@@ -1609,6 +1803,30 @@ object SyncPayloadCodec {
             }
         } else null
 
+        val streakData = root.optJSONObject("streak")?.let { so ->
+            val dates = linkedSetOf<String>()
+            so.optJSONArray("dates")?.let { da ->
+                for (i in 0 until da.length()) {
+                    val d = da.optString(i, "").trim()
+                    if (d.isNotBlank()) dates.add(d)
+                }
+            }
+            val badges = linkedSetOf<String>()
+            so.optJSONArray("badges")?.let { ba ->
+                for (i in 0 until ba.length()) {
+                    val b = ba.optString(i, "").trim()
+                    if (b.isNotBlank()) badges.add(b)
+                }
+            }
+            SyncStreakDto(
+                currentStreak = so.optInt("cur", 0),
+                bestStreak = so.optInt("best", 0),
+                lastRecordDate = so.optString("last", ""),
+                checkInDates = dates,
+                unlockedBadges = badges
+            )
+        }
+
         return SyncSnapshotPayload(
             protocolVersion = root.optInt("v", 1),
             deviceName = root.optString("deviceName", "对端光羽设备"),
@@ -1626,7 +1844,8 @@ object SyncPayloadCodec {
             includeApiProfiles = includeApi,
             apiProfiles = apiProfiles,
             apiRouting = apiRouting,
-            cloudModelPool = cloudPool
+            cloudModelPool = cloudPool,
+            streakData = streakData
         )
     }
 }

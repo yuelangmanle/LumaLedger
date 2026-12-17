@@ -1474,6 +1474,130 @@ object LumaIcons {
         }
     }
 
+    // ---- Memory Vault, Video, Motion Photo, HDR & Voice Memo Icons ----
+    val Videocam: ImageVector by lazy {
+        duotoneIcon(
+            name = "Videocam",
+            fillPath = { roundRectPath(3.2f, 6.8f, 15.6f, 17.2f, 2.6f) },
+            strokePath = {
+                roundRectPath(3.2f, 6.8f, 15.6f, 17.2f, 2.6f)
+                moveTo(15.6f, 10.6f); lineTo(20.8f, 7.6f); lineTo(20.8f, 16.4f); lineTo(15.6f, 13.4f); close()
+            }
+        )
+    }
+    val Mic: ImageVector by lazy {
+        duotoneIcon(
+            name = "Mic",
+            fillPath = { roundRectPath(9f, 3.6f, 15f, 14f, 3f) },
+            strokePath = {
+                roundRectPath(9f, 3.6f, 15f, 14f, 3f)
+                moveTo(6.2f, 11.2f); arcTo(5.8f, 5.8f, 0f, false, false, 17.8f, 11.2f)
+                moveTo(12f, 17f); lineTo(12f, 20.4f)
+                moveTo(8.8f, 20.4f); lineTo(15.2f, 20.4f)
+            }
+        )
+    }
+    val PlayArrow: ImageVector by lazy {
+        duotoneIcon(
+            name = "PlayArrow",
+            fillAlpha = 0.24f,
+            fillPath = {
+                moveTo(7.4f, 5.2f); lineTo(18.6f, 12f); lineTo(7.4f, 18.8f); close()
+            },
+            strokePath = {
+                moveTo(7.4f, 5.2f); lineTo(18.6f, 12f); lineTo(7.4f, 18.8f); close()
+            }
+        )
+    }
+    val Pause: ImageVector by lazy {
+        duotoneIcon(
+            name = "Pause",
+            fillPath = {
+                roundRectPath(6.6f, 5.2f, 10.2f, 18.8f, 1.2f)
+                roundRectPath(13.8f, 5.2f, 17.4f, 18.8f, 1.2f)
+            },
+            strokePath = {
+                roundRectPath(6.6f, 5.2f, 10.2f, 18.8f, 1.2f)
+                roundRectPath(13.8f, 5.2f, 17.4f, 18.8f, 1.2f)
+            }
+        )
+    }
+    val Stop: ImageVector by lazy {
+        duotoneIcon(
+            name = "Stop",
+            fillAlpha = 0.24f,
+            fillPath = { roundRectPath(6f, 6f, 18f, 18f, 2.4f) },
+            strokePath = { roundRectPath(6f, 6f, 18f, 18f, 2.4f) }
+        )
+    }
+    val MotionPhoto: ImageVector by lazy {
+        duotoneIcon(
+            name = "MotionPhoto",
+            fillPath = { circlePath(12f, 12f, 4.4f) },
+            strokePath = {
+                circlePath(12f, 12f, 4.4f)
+                moveTo(12f, 3.6f); arcTo(8.4f, 8.4f, 0f, true, true, 5.4f, 7.2f)
+                moveTo(4.2f, 10.5f); arcTo(8.4f, 8.4f, 0f, false, true, 4.8f, 8.4f)
+                moveTo(10.6f, 9.8f); lineTo(14.8f, 12f); lineTo(10.6f, 14.2f); close()
+            }
+        )
+    }
+    val VolumeUp: ImageVector by lazy {
+        duotoneIcon(
+            name = "VolumeUp",
+            fillPath = {
+                moveTo(4.5f, 9.5f); lineTo(8.2f, 9.5f); lineTo(13f, 5.2f); lineTo(13f, 18.8f); lineTo(8.2f, 14.5f); lineTo(4.5f, 14.5f); close()
+            },
+            strokePath = {
+                moveTo(4.5f, 9.5f); lineTo(8.2f, 9.5f); lineTo(13f, 5.2f); lineTo(13f, 18.8f); lineTo(8.2f, 14.5f); lineTo(4.5f, 14.5f); close()
+                moveTo(16f, 9.2f); quadTo(18.2f, 12f, 16f, 14.8f)
+                moveTo(18.4f, 6.8f); quadTo(21.6f, 12f, 18.4f, 17.2f)
+            }
+        )
+    }
+    val VolumeOff: ImageVector by lazy {
+        duotoneIcon(
+            name = "VolumeOff",
+            fillPath = {
+                moveTo(4.5f, 9.5f); lineTo(8.2f, 9.5f); lineTo(13f, 5.2f); lineTo(13f, 18.8f); lineTo(8.2f, 14.5f); lineTo(4.5f, 14.5f); close()
+            },
+            strokePath = {
+                moveTo(4.5f, 9.5f); lineTo(8.2f, 9.5f); lineTo(13f, 5.2f); lineTo(13f, 18.8f); lineTo(8.2f, 14.5f); lineTo(4.5f, 14.5f); close()
+                moveTo(16.2f, 9.5f); lineTo(20.2f, 14.5f)
+                moveTo(20.2f, 9.5f); lineTo(16.2f, 14.5f)
+            }
+        )
+    }
+    val Article: ImageVector by lazy {
+        duotoneIcon(
+            name = "Article",
+            fillPath = { roundRectPath(4.5f, 3.8f, 19.5f, 20.2f, 2.6f) },
+            strokePath = {
+                roundRectPath(4.5f, 3.8f, 19.5f, 20.2f, 2.6f)
+                moveTo(8f, 8.6f); lineTo(16f, 8.6f)
+                moveTo(8f, 12.2f); lineTo(16f, 12.2f)
+                moveTo(8f, 15.8f); lineTo(13.2f, 15.8f)
+            }
+        )
+    }
+    val FolderShield: ImageVector by lazy {
+        duotoneIcon(
+            name = "FolderShield",
+            fillPath = {
+                moveTo(3.6f, 6.2f); quadTo(3.6f, 4.8f, 5f, 4.8f); lineTo(9.4f, 4.8f); lineTo(11.4f, 7f)
+                lineTo(19f, 7f); quadTo(20.4f, 7f, 20.4f, 8.4f); lineTo(20.4f, 17.8f); quadTo(20.4f, 19.2f, 19f, 19.2f)
+                lineTo(5f, 19.2f); quadTo(3.6f, 19.2f, 3.6f, 17.8f); close()
+            },
+            strokePath = {
+                moveTo(3.6f, 6.2f); quadTo(3.6f, 4.8f, 5f, 4.8f); lineTo(9.4f, 4.8f); lineTo(11.4f, 7f)
+                lineTo(19f, 7f); quadTo(20.4f, 7f, 20.4f, 8.4f); lineTo(20.4f, 17.8f); quadTo(20.4f, 19.2f, 19f, 19.2f)
+                lineTo(5f, 19.2f); quadTo(3.6f, 19.2f, 3.6f, 17.8f); close()
+                moveTo(12f, 10f); lineTo(15.2f, 11.2f); lineTo(15.2f, 13.6f); quadTo(15.2f, 15.6f, 12f, 16.8f)
+                quadTo(8.8f, 15.6f, 8.8f, 13.6f); lineTo(8.8f, 11.2f); close()
+            }
+        )
+    }
+
     /**
      * 37 curated icons available for built-in and custom user categories.
      */

@@ -4,4 +4,8 @@
     <cache-path
         name="apilot_transfer"
         path="apilot_transfer/" />
+    <!-- Scoped temporary capture file deleted immediately after ingestion into isolated .nomedia vault -->
+    <cache-path
+        name="media_capture_temp"
+        path="media_capture_temp/" />
 </paths>

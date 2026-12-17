@@ -53,6 +53,7 @@ import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
+import com.example.ui.components.lumaElasticEntrance
 import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.FinanceDashboardState
@@ -87,7 +88,10 @@ fun ProfileHubScreen(
     onSetBiometricLock: (Boolean) -> Unit,
     onExportCsv: (Uri) -> Unit,
     onExportBackup: (Uri) -> Unit,
-    onRestoreBackup: (Uri) -> Unit
+    onRestoreBackup: (Uri) -> Unit,
+    vaultLocationDesc: String = "",
+    isMigratingMediaVault: Boolean = false,
+    onChangeVaultTreeUri: (Uri?) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     val context = LocalContext.current
@@ -104,6 +108,10 @@ fun ProfileHubScreen(
     val jsonRestoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri -> if (uri != null) onRestoreBackup(uri) }
+
+    val vaultTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri -> if (uri != null) onChangeVaultTreeUri(uri) }
 
     val last7Days = remember(state.prefs.recentCheckInDates) {
         val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
@@ -134,7 +142,10 @@ fun ProfileHubScreen(
 
         // Zone 1: Matte Obsidian Streak Hero Card
         item {
-            LumaAuroraHeroCard(accentPrimary = luma.champagne) {
+            LumaAuroraHeroCard(
+                accentPrimary = luma.champagne,
+                modifier = Modifier.lumaElasticEntrance(index = 0)
+            ) {
                 Column {
                     Text(
                         text = "文文拾光 · 连续记录",
@@ -192,10 +203,13 @@ fun ProfileHubScreen(
             }
         }
 
-        // Zone 2: Clean 4-Item Grouped Core Centers (Apple Settings-style)
+        // Zone 2: Clean Grouped Core Centers (Apple Settings-style)
         item {
             val gCfg = state.prefs.gestureConfig
-            LumaGlassCard(contentPadding = 6.dp) {
+            LumaGlassCard(
+                contentPadding = 6.dp,
+                modifier = Modifier.lumaElasticEntrance(index = 1)
+            ) {
                 val pool = state.prefs.cloudModelPool
                 HubNavigationRow(
                     icon = LumaIcons.Memory,
@@ -344,7 +358,7 @@ fun ProfileHubScreen(
 
         // Zone 3: Appearance, Privacy Security & Local Backup
         item {
-            LumaGlassCard {
+            LumaGlassCard(modifier = Modifier.lumaElasticEntrance(index = 2)) {
                 Text("外观、隐私与本地备份", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
                 Spacer(Modifier.height(10.dp))
                 PreferenceSwitchRow(
@@ -392,12 +406,76 @@ fun ProfileHubScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+
+                Spacer(Modifier.height(14.dp))
+                HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
+                Spacer(Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(luma.incomeGreen.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = LumaIcons.FolderShield,
+                            contentDescription = null,
+                            tint = luma.incomeGreen,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "独立记忆媒体库存储位置",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = luma.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = vaultLocationDesc.ifBlank { "应用独立隔离库（内置 .nomedia 防相册/微信重复）" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    LumaFrostedButton(
+                        text = if (isMigratingMediaVault) "迁移中…" else "更换外部目录",
+                        icon = LumaIcons.FolderShield,
+                        enabled = !isMigratingMediaVault,
+                        onClick = { vaultTreeLauncher.launch(null) },
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .testTag("change_media_vault_dir_btn")
+                    )
+                    if (state.prefs.mediaVaultTreeUri.isNotBlank()) {
+                        LumaFrostedButton(
+                            text = "恢复内置库",
+                            enabled = !isMigratingMediaVault,
+                            tint = luma.textSecondary,
+                            onClick = { onChangeVaultTreeUri(null) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
 
         // Zone 4: Version Update & Changelog
         item {
-            LumaGlassCard(modifier = Modifier.fillMaxWidth()) {
+            LumaGlassCard(modifier = Modifier.fillMaxWidth().lumaElasticEntrance(index = 3)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,

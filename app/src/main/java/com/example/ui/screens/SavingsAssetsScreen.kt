@@ -81,10 +81,13 @@ import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.LumaTextField
 import com.example.ui.components.RollingMoneyText
+import androidx.compose.material3.minimumInteractiveComponentSize
 import com.example.ui.components.SavingsCelebrationEvent
 import com.example.ui.components.SavingsCelebrationOverlay
 import com.example.ui.components.SavingsVaultHeroCard
 import com.example.ui.components.formatMoney
+import com.example.ui.components.lumaElasticEntrance
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.sheets.ChallengeStepConfirmDialog
 import com.example.ui.sheets.CreateChallengeDialog
 import com.example.ui.sheets.GoalEditorDialog
@@ -374,7 +377,7 @@ fun SavingsAssetsScreen(
                             else -> "绿灯健康"
                         }
                         val title = if (isAll) "账本周期总预算" else FinanceCatalog.findCategory(budget.categoryId).name
-                        LumaGlassCard {
+                        LumaGlassCard(modifier = Modifier.animateItem().lumaElasticEntrance(index = 0)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -393,8 +396,8 @@ fun SavingsAssetsScreen(
                                     ) {
                                         Text(statusTag, style = MaterialTheme.typography.labelSmall, color = lightColor, fontWeight = FontWeight.Bold)
                                     }
-                                    IconButton(onClick = { onDeleteBudget(budget) }, modifier = Modifier.size(26.dp)) {
-                                        Icon(LumaIcons.DeleteOutline, contentDescription = "删除预算", tint = luma.textTertiary, modifier = Modifier.size(17.dp))
+                                    IconButton(onClick = { onDeleteBudget(budget) }) {
+                                        Icon(LumaIcons.DeleteOutline, contentDescription = "删除预算", tint = luma.textTertiary, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -458,7 +461,10 @@ fun SavingsAssetsScreen(
                 } else {
                     items(state.recurringRules, key = { "rec_${it.id}" }) { rule ->
                         val cat = FinanceCatalog.findCategory(rule.categoryId)
-                        LumaGlassCard(contentPadding = 14.dp) {
+                        LumaGlassCard(
+                            contentPadding = 14.dp,
+                            modifier = Modifier.animateItem().lumaElasticEntrance(index = 1)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -488,20 +494,22 @@ fun SavingsAssetsScreen(
                                 )
                                 Box(
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .size(34.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(luma.sapphire.copy(alpha = 0.13f))
-                                        .clickable { onTriggerRecurringNow(rule) },
+                                        .lumaTactilePress { onTriggerRecurringNow(rule) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(Icons.Rounded.PlayArrow, contentDescription = "立即入账", tint = luma.sapphire, modifier = Modifier.size(18.dp))
                                 }
                                 Box(
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .size(34.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(luma.subtleFill)
-                                        .clickable { onDeleteRecurring(rule) },
+                                        .lumaTactilePress { onDeleteRecurring(rule) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(LumaIcons.DeleteOutline, contentDescription = "删除", tint = luma.textTertiary, modifier = Modifier.size(17.dp))
@@ -589,7 +597,11 @@ fun SavingsAssetsScreen(
                 items(state.accounts, key = { "acc_${it.id}" }) { acc ->
                     val accColor = Color(acc.accentHex)
                     val aliases = state.prefs.accountBankAliases[acc.id].orEmpty()
-                    LumaGlassCard(onClick = { editingAccount = acc }, contentPadding = 16.dp) {
+                    LumaGlassCard(
+                        onClick = { editingAccount = acc },
+                        contentPadding = 16.dp,
+                        modifier = Modifier.animateItem().lumaElasticEntrance(index = 0)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,

@@ -58,6 +58,10 @@ object LumaMotionSpecs {
     val DepthCorner: SpringSpec<Dp> = spring(dampingRatio = 0.90f, stiffness = 460f)
     val PagerSnap: SpringSpec<Float> = spring(dampingRatio = 0.86f, stiffness = 440f)
     val TiltReturn: SpringSpec<Float> = spring(dampingRatio = 0.60f, stiffness = 320f)
+    val MediaBloom: SpringSpec<Float> = spring(dampingRatio = 0.64f, stiffness = 380f)
+    val RibbonSettle: SpringSpec<Float> = spring(dampingRatio = 0.72f, stiffness = 510f)
+    val CardFloat: SpringSpec<Float> = spring(dampingRatio = 0.76f, stiffness = 420f)
+    val PulseSpring: SpringSpec<Float> = spring(dampingRatio = 0.56f, stiffness = 340f)
 }
 
 /**
@@ -577,3 +581,31 @@ fun Modifier.lumaOpticalTilt(
             }
         }
 }
+
+/**
+ * Staggered, physically-damped elastic reveal modifier for cards, media tiles, and dashboard blocks.
+ * Runs a single spring pass once on mount (zero idle cost afterwards) with subtle vertical rise + scale bloom.
+ */
+fun Modifier.lumaElasticEntrance(
+    index: Int = 0,
+    initialOffsetYDp: Float = 14f,
+    initialScale: Float = 0.965f
+): Modifier = composed {
+    val progress = remember { Animatable(0f) }
+    val density = LocalDensity.current
+    val offsetPx = with(density) { initialOffsetYDp.dp.toPx() }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val staggerDelay = (index.coerceIn(0, 6) * 26L)
+        if (staggerDelay > 0L) kotlinx.coroutines.delay(staggerDelay)
+        progress.animateTo(1f, LumaMotionSpecs.CardFloat)
+    }
+    this.graphicsLayer {
+        val p = progress.value.coerceIn(0f, 1.06f)
+        alpha = p.coerceIn(0f, 1f)
+        translationY = (1f - p) * offsetPx
+        val s = initialScale + (1f - initialScale) * p
+        scaleX = s
+        scaleY = s
+    }
+}
+

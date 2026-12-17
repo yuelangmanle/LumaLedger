@@ -67,8 +67,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +86,7 @@ import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaMarkdownText
 import com.example.ui.components.ModelRoutePickerDialog
 import com.example.ui.components.formatMoney
+import com.example.ui.components.lumaElasticEntrance
 import com.example.ui.components.lumaImeBottomPadding
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.components.lumaTactilePress
@@ -127,6 +130,7 @@ fun AiAdvisorScreen(
 ) {
     val luma = LocalLumaColors.current
     val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     val inputBarBottomPad by animateDpAsState(
@@ -673,12 +677,12 @@ fun AiAdvisorScreen(
                         }
 
                         // 2x2 Airy Bento Glass Grid (visually balanced, breathable, 1-tap efficient)
-                        bentoTools.chunked(2).forEach { rowTools ->
+                        bentoTools.chunked(2).forEachIndexed { rowIdx, rowTools ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                rowTools.forEach { tool ->
+                                rowTools.forEachIndexed { colIdx, tool ->
                                     val accent = when (tool.accentKind) {
                                         1 -> luma.incomeGreen
                                         2 -> luma.warningAmber
@@ -688,7 +692,9 @@ fun AiAdvisorScreen(
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
+                                            .lumaElasticEntrance(index = rowIdx * 2 + colIdx)
                                             .lumaTactilePress(onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 if (tool.isPurchaseCheck) {
                                                     purchaseDialogOpen = true
                                                 } else if (tool.prompt != null) {

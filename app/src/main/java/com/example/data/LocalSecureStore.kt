@@ -69,6 +69,7 @@ data class UserPreferencesState(
     val localModelUseGpu: Boolean = false,
     val localModelSupportsVision: Boolean = false,
     val modelStorageTreeUri: String = "",
+    val mediaVaultTreeUri: String = "",
     val apiProfiles: List<ApiProfile> = defaultApiProfiles(),
     val routing: ScenarioRouting = ScenarioRouting(),
     val updateRepoSlug: String = LocalSecureStore.DEFAULT_UPDATE_REPO_SLUG,
@@ -147,6 +148,7 @@ class LocalSecureStore(private val context: Context) {
         val LOCAL_MODEL_GPU = booleanPreferencesKey("local_model_gpu")
         val LOCAL_MODEL_VISION = booleanPreferencesKey("local_model_vision")
         val MODEL_STORAGE_TREE_URI = stringPreferencesKey("model_storage_tree_uri")
+        val MEDIA_VAULT_TREE_URI = stringPreferencesKey("media_vault_tree_uri")
         val API_PROFILES_JSON = stringPreferencesKey("api_profiles_json")
         val ROUTING_ADVISOR = stringPreferencesKey("routing_advisor")
         val ROUTING_BATCH = stringPreferencesKey("routing_batch")
@@ -261,6 +263,7 @@ class LocalSecureStore(private val context: Context) {
                 localModelUseGpu = prefs[Keys.LOCAL_MODEL_GPU] ?: false,
                 localModelSupportsVision = prefs[Keys.LOCAL_MODEL_VISION] ?: false,
                 modelStorageTreeUri = prefs[Keys.MODEL_STORAGE_TREE_URI] ?: "",
+                mediaVaultTreeUri = prefs[Keys.MEDIA_VAULT_TREE_URI] ?: "",
                 apiProfiles = allProfiles,
                 routing = ScenarioRouting(
                     advisorProfileId = prefs[Keys.ROUTING_ADVISOR] ?: ApiProfile.BUILTIN_GEMINI_ID,
@@ -749,6 +752,12 @@ class LocalSecureStore(private val context: Context) {
         }
     }
 
+    suspend fun setMediaVaultTreeUri(treeUri: String) {
+        context.lumaDataStore.edit {
+            it[Keys.MEDIA_VAULT_TREE_URI] = treeUri
+        }
+    }
+
     suspend fun setUpdateRepoSlug(slug: String) {
         val clean = slug.trim().removePrefix("https://github.com/").removeSuffix("/")
         if (clean.contains("/")) {
@@ -968,7 +977,7 @@ class LocalSecureStore(private val context: Context) {
             val existingDates = (prefs[Keys.RECENT_DATES_CSV] ?: "")
                 .split(",").filter { it.isNotBlank() }.toMutableSet()
             existingDates.add(todayKey)
-            val trimmedDates = existingDates.sortedDescending().take(30)
+            val trimmedDates = existingDates.sortedDescending().take(365)
             prefs[Keys.RECENT_DATES_CSV] = trimmedDates.joinToString(",")
 
             val badges = (prefs[Keys.BADGES_CSV] ?: "")
@@ -982,6 +991,40 @@ class LocalSecureStore(private val context: Context) {
             prefs[Keys.BADGES_CSV] = badges.joinToString(",")
         }
         return streakResult to newlyUnlocked
+    }
+
+    suspend fun mergeSyncedStreakAndBadges(
+        remoteStreak: com.example.sync.SyncStreakDto?,
+        extraInferredDates: Set<String> = emptySet(),
+        todayKey: String,
+        yesterdayKey: String
+    ): com.example.sync.StreakMergeResult {
+        lateinit var outcome: com.example.sync.StreakMergeResult
+        context.lumaDataStore.edit { prefs ->
+            val localDates = (prefs[Keys.RECENT_DATES_CSV] ?: "")
+                .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            val localBadges = (prefs[Keys.BADGES_CSV] ?: "")
+                .split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            outcome = com.example.sync.StreakMergeCalculator.merge(
+                localDates = localDates,
+                localCurrentStreak = prefs[Keys.CURRENT_STREAK] ?: 0,
+                localBestStreak = prefs[Keys.BEST_STREAK] ?: 0,
+                localLastRecordDate = prefs[Keys.LAST_RECORD_DATE] ?: "",
+                localBadges = localBadges,
+                remoteStreak = remoteStreak,
+                extraInferredDates = extraInferredDates,
+                todayKey = todayKey,
+                yesterdayKey = yesterdayKey
+            )
+            prefs[Keys.CURRENT_STREAK] = outcome.currentStreak
+            prefs[Keys.BEST_STREAK] = outcome.bestStreak
+            if (outcome.lastRecordDate.isNotBlank()) {
+                prefs[Keys.LAST_RECORD_DATE] = outcome.lastRecordDate
+            }
+            prefs[Keys.RECENT_DATES_CSV] = outcome.mergedCheckInDates.sortedDescending().joinToString(",")
+            prefs[Keys.BADGES_CSV] = outcome.mergedBadges.sorted().joinToString(",")
+        }
+        return outcome
     }
 
     suspend fun unlockBadge(badgeId: String): Boolean {

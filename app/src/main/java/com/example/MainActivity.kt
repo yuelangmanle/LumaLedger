@@ -151,6 +151,36 @@ class MainActivity : FragmentActivity() {
             val apiSyncOpen by viewModel.apiSyncOpen.collectAsStateWithLifecycle()
             val pendingSharedImages by viewModel.pendingSharedImages.collectAsStateWithLifecycle()
             val pendingSharedBalances by viewModel.pendingSharedBalances.collectAsStateWithLifecycle()
+            val voiceIsRecording by viewModel.voiceIsRecording.collectAsStateWithLifecycle()
+            val voiceElapsedMs by viewModel.voiceElapsedMs.collectAsStateWithLifecycle()
+            val voiceWaveformBars by viewModel.voiceWaveformBars.collectAsStateWithLifecycle()
+            val isMigratingMediaVault by viewModel.isMigratingMediaVault.collectAsStateWithLifecycle()
+
+            val vaultLocationDesc = remember(dashboard.prefs.mediaVaultTreeUri) {
+                viewModel.activeMediaVaultDescription()
+            }
+            val memoryBridge = remember(
+                vaultLocationDesc,
+                voiceIsRecording,
+                voiceElapsedMs,
+                voiceWaveformBars
+            ) {
+                com.example.ui.components.MemoryVaultUiBridge(
+                    mediaVaultManager = viewModel.mediaVaultManager,
+                    vaultLocationDesc = vaultLocationDesc,
+                    isVoiceRecording = voiceIsRecording,
+                    voiceElapsedMs = voiceElapsedMs,
+                    voiceWaveformBars = voiceWaveformBars,
+                    onIngestUris = viewModel::ingestMediaUris,
+                    onCreateTempCameraCaptureUri = viewModel::createTempCameraCaptureUri,
+                    onIngestCapturedTempFile = viewModel::ingestCapturedTempFile,
+                    onStartVoiceRecording = { viewModel.startVoiceMemoRecording() },
+                    onStopVoiceRecordingAndIngest = viewModel::stopVoiceMemoRecordingAndIngest,
+                    onCancelVoiceRecording = viewModel::cancelVoiceMemoRecording,
+                    onPickVaultTreeUri = viewModel::setAndMigrateMediaVaultTree,
+                    onShowWarningToast = { msg -> viewModel.showToast(msg, isWarning = true) }
+                )
+            }
 
             val scope = rememberCoroutineScope()
             var apiHubOpen by remember { mutableStateOf(false) }
@@ -334,7 +364,9 @@ class MainActivity : FragmentActivity() {
                                                         ),
                                                         null
                                                     )
-                                                }
+                                                },
+                                                memoryBridge = memoryBridge,
+                                                onUpdateTransactionMemory = viewModel::updateTransactionMemory
                                             )
 
                                             MainTab.STATS -> StatsScreen(
@@ -414,7 +446,10 @@ class MainActivity : FragmentActivity() {
                                                 onSetBiometricLock = viewModel::setBiometricLock,
                                                 onExportCsv = viewModel::exportCsvToUri,
                                                 onExportBackup = viewModel::exportJsonBackupToUri,
-                                                onRestoreBackup = viewModel::restoreJsonBackupFromUri
+                                                onRestoreBackup = viewModel::restoreJsonBackupFromUri,
+                                                vaultLocationDesc = vaultLocationDesc,
+                                                isMigratingMediaVault = isMigratingMediaVault,
+                                                onChangeVaultTreeUri = viewModel::setAndMigrateMediaVaultTree
                                             )
                                         }
                                     }
@@ -656,6 +691,7 @@ class MainActivity : FragmentActivity() {
                                 },
                                 onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
                                 onSetScenarioRoute = viewModel::setScenarioRouting,
+                                memoryBridge = memoryBridge,
                                 wrapInDialogSheet = false
                             )
                         }
