@@ -13,6 +13,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+/**
+ * Regression suite for multiset sync deduplication, peer balance convergence, and 5-mode chart studio.
+ */
 class V56SyncAndChartsTest {
 
     private fun makeTx(
