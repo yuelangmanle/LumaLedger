@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.lumaledger.vxqkmz"
     minSdk = 24
     targetSdk = 36
-    versionCode = 34
-    versionName = "5.7.0"
+    versionCode = 35
+    versionName = "5.8.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
