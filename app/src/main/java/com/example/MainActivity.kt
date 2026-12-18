@@ -119,6 +119,7 @@ class MainActivity : FragmentActivity() {
         // CRITICAL: Configure Firebase App Check FIRST before any Firebase.ai or Firestore usage
         configureAppCheck(this, intent)
         enableEdgeToEdge()
+        com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window)
         credentialManager = CredentialManager.create(this)
         NotificationHelper.ensureChannel(this)
         com.example.auto.LumaKeepAliveService.startIfEnabled(this)
@@ -322,6 +323,8 @@ class MainActivity : FragmentActivity() {
                                                 onCreateAccount = viewModel::createAccount,
                                                 onUpdateAccount = viewModel::updateAccount,
                                                 onDeleteAccount = viewModel::deleteAccount,
+                                                onSaveCreditCardCycle = viewModel::saveCreditCardCycle,
+                                                onRemoveCreditCardCycle = viewModel::removeCreditCardCycle,
                                                 onOpenTransferEntry = { viewModel.openQuickEntry(QuickEntryTab.MANUAL, initialFlowIdx = 2) }
                                             )
 
@@ -559,6 +562,18 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.onAppForegrounded()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window)
+        }
     }
 
     override fun onStop() {
@@ -1000,6 +1015,10 @@ private fun ProfileTabHost(
         onExportCsv = viewModel::exportCsvToUri,
         onExportBackup = viewModel::exportJsonBackupToUri,
         onRestoreBackup = viewModel::restoreJsonBackupFromUri,
+        onExportEncryptedBackup = viewModel::exportEncryptedBackupToUri,
+        onRestoreEncryptedBackup = viewModel::restoreEncryptedBackupFromUri,
+        onExportMonthlyPdf = viewModel::exportMonthlyPdfToUri,
+        onShowMessage = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
         vaultLocationDesc = vaultLocationDesc,
         isMigratingMediaVault = isMigratingMediaVault,
         onChangeVaultTreeUri = viewModel::setAndMigrateMediaVaultTree,

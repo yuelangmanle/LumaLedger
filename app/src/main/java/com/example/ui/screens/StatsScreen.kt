@@ -268,6 +268,30 @@ fun StatsScreen(
             }
         }
 
+        // 0.5 End-of-Month Cashflow Forecast & Budget Traffic-Light Card
+        if (periodIdx == 0 && flowTypeIdx == 0) {
+            item(key = "cashflow_forecast_item", contentType = "forecast") {
+                val forecastReport = remember(
+                    state.allTransactions,
+                    ledgerId,
+                    state.activeCycle,
+                    state.dailyAllowance
+                ) {
+                    com.example.domain.CashflowForecastEngine.computeForecast(
+                        allTransactions = state.allTransactions,
+                        ledgerId = ledgerId,
+                        activeCycle = state.activeCycle,
+                        dailyAllowance = state.dailyAllowance
+                    )
+                }
+                com.example.ui.components.LumaCashflowForecastCard(
+                    report = forecastReport,
+                    privacyMask = state.prefs.privacyMask,
+                    modifier = Modifier.lumaElasticEntrance(index = 0)
+                )
+            }
+        }
+
         // 1. Precision Composition Filter Bar (Compact by default so Donut Chart lands above the fold!)
         if (allPeriodCategories.isNotEmpty() || tagStats.isNotEmpty()) {
             item(key = "stats_filter_bar", contentType = "filter_bar") {

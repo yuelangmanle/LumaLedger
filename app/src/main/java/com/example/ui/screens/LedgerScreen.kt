@@ -182,9 +182,19 @@ fun LedgerScreen(
 
     var ledgerMenuOpen by remember { mutableStateOf(false) }
     var calendarPickerOpen by remember { mutableStateOf(false) }
+    var showMemoryTimeline by remember { mutableStateOf(false) }
     var filterCriteria by remember { mutableStateOf(LedgerFilterCriteria()) }
     var showMultiFilterSheet by remember { mutableStateOf(false) }
     var showTemplateManager by remember { mutableStateOf(false) }
+
+    val ledgerMemoryCount = remember(state.allTransactions, state.selectedLedgerId) {
+        val lId = state.selectedLedger?.id ?: 1L
+        state.allTransactions.count { it.ledgerId == lId && it.hasRichMemory }
+    }
+
+    BackHandler(enabled = showMemoryTimeline) {
+        showMemoryTimeline = false
+    }
 
     var inspectingTx by remember { mutableStateOf<TransactionEntity?>(null) }
     var refundTargetTx by remember { mutableStateOf<TransactionEntity?>(null) }
@@ -332,6 +342,67 @@ fun LedgerScreen(
 
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Box(modifier = Modifier.fillMaxSize()) {
+        if (showMemoryTimeline) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+            ) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LumaScreenHeader(
+                        eyebrow = "WW.FOLIO · SHIGUANG JOURNAL",
+                        title = "拾光手账",
+                        trailing = {
+                            val privacyInteraction = remember { MutableInteractionSource() }
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .lumaTactilePress(privacyInteraction, pressedScale = 0.93f)
+                                    .size(42.dp)
+                                    .lumaLiquidGlass(shape = CircleShape, elevation = 3.dp)
+                                    .clickable(interactionSource = privacyInteraction, indication = null) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onTogglePrivacy()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (state.prefs.privacyMask) LumaIcons.VisibilityOff else LumaIcons.Visibility,
+                                    contentDescription = "隐私隐藏金额",
+                                    tint = luma.textPrimary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    )
+                    com.example.ui.components.LumaSegmentedControl(
+                        items = listOf(
+                            "账单明细",
+                            if (ledgerMemoryCount > 0) "拾光手账 ($ledgerMemoryCount)" else "拾光手账"
+                        ),
+                        selectedIndex = 1,
+                        onSelect = { idx ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showMemoryTimeline = idx == 1
+                        }
+                    )
+                }
+                MemoryTimelineContent(
+                    state = state,
+                    mediaVaultManager = memoryBridge?.mediaVaultManager,
+                    onOpenTransactionDetail = { tx -> inspectingTx = tx },
+                    onCreateMemoryTx = { onOpenQuickEntry(QuickEntryTab.MANUAL, null) },
+                    onShowToast = { msg, isWarn ->
+                        if (isWarn) memoryBridge?.onShowWarningToast?.invoke(msg)
+                        else android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        } else {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -414,6 +485,19 @@ fun LedgerScreen(
                                 }
                             }
                         }
+                    )
+
+                    com.example.ui.components.LumaSegmentedControl(
+                        items = listOf(
+                            "账单明细",
+                            if (ledgerMemoryCount > 0) "拾光手账 ($ledgerMemoryCount)" else "拾光手账"
+                        ),
+                        selectedIndex = 0,
+                        onSelect = { idx ->
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showMemoryTimeline = idx == 1
+                        },
+                        modifier = Modifier.testTag("ledger_mode_switch")
                     )
 
                     // Zero-Wait Clipboard Instant-Parse Pill (appears only when clipboard contains a high-confidence bill)
@@ -1179,6 +1263,7 @@ fun LedgerScreen(
                     }
                 }
             }
+        }
         }
 
         // Batch Multi-Select Action Dock

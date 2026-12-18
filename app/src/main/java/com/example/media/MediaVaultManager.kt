@@ -346,6 +346,25 @@ class MediaVaultManager(private val context: Context) {
             MediaProbeHelper.extractVideoPosterFrame(file)
         }
 
+    suspend fun loadThumbnail(
+        attachment: TransactionMediaAttachment,
+        maxDimensionPx: Int = 480
+    ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        if (attachment.isVideo) {
+            loadVideoPosterBitmap(attachment)
+        } else {
+            val file = resolveReadableFile(attachment) ?: return@withContext null
+            MediaProbeHelper.decodeHdrCapableBitmap(file, maxDimensionPx = maxDimensionPx).first
+        }
+    }
+
+    fun loadThumbnailSync(
+        attachment: TransactionMediaAttachment,
+        maxDimensionPx: Int = 480
+    ): android.graphics.Bitmap? = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+        loadThumbnail(attachment, maxDimensionPx)
+    }
+
     suspend fun overwriteAttachmentFile(
         existing: TransactionMediaAttachment,
         compressedTempFile: File,

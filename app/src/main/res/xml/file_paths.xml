@@ -8,4 +8,8 @@
     <cache-path
         name="media_capture_temp"
         path="media_capture_temp/" />
+    <!-- Scoped monthly commemorative poster PNG exports for system share sheet -->
+    <cache-path
+        name="shared_posters"
+        path="shared_posters/" />
 </paths>

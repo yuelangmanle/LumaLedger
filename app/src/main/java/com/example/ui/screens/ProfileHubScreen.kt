@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,8 +30,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,25 +50,29 @@ import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
 import com.example.ai.LocalModelRuntimeState
 import com.example.auto.NotificationHelper
+import com.example.ui.components.EncryptedBackupDialog
 import com.example.ui.components.LumaAuroraHeroCard
 import com.example.ui.components.LumaFrostedButton
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
+import com.example.ui.components.MonthlyPdfExportDialog
 import com.example.ui.components.lumaElasticEntrance
 import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.FinanceDashboardState
 import com.example.viewmodel.UpdateCheckUiState
+import com.example.widget.LumaSummaryWidgetProvider
 import com.google.firebase.auth.FirebaseUser
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
 /**
- * Calm, Apple-Settings-style 4-Zone Profile & Preferences Hub.
- * Consolidates dense controls into dedicated glass centers so the screen breathes effortlessly.
+ * Calm, decluttered Bento + Grouped Settings Hub (v6.0.0).
+ * Surfaces the 4 most-used tools in a tactile 2x2 Bento Grid, puts 1-tap Widget pinning in the Hero,
+ * and organizes deep capabilities into two clean, scannable sections.
  */
 @Composable
 fun ProfileHubScreen(
@@ -89,6 +96,10 @@ fun ProfileHubScreen(
     onExportCsv: (Uri) -> Unit,
     onExportBackup: (Uri) -> Unit,
     onRestoreBackup: (Uri) -> Unit,
+    onExportEncryptedBackup: (Uri, String, Boolean) -> Unit = { _, _, _ -> },
+    onRestoreEncryptedBackup: (Uri, String) -> Unit = { _, _ -> },
+    onExportMonthlyPdf: (Uri, Boolean) -> Unit = { _, _ -> },
+    onShowMessage: (String, Boolean) -> Unit = { _, _ -> },
     vaultLocationDesc: String = "",
     isMigratingMediaVault: Boolean = false,
     onChangeVaultTreeUri: (Uri?) -> Unit = {},
@@ -97,6 +108,9 @@ fun ProfileHubScreen(
     val luma = LocalLumaColors.current
     val context = LocalContext.current
     val listenerEnabled = NotificationHelper.isNotificationListenerEnabled(context)
+
+    var showEncryptedBackupDialog by remember { mutableStateOf(false) }
+    var showPdfExportDialog by remember { mutableStateOf(false) }
 
     val csvExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -125,6 +139,12 @@ fun ProfileHubScreen(
         }
     }
 
+    val mediaCount = remember(state.allTransactions) {
+        state.allTransactions.sumOf { tx ->
+            if (tx.mediaAttachmentsJson.isBlank()) 0 else tx.parsedMediaAttachments.size
+        }
+    }
+
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyColumn(
         modifier = Modifier
@@ -141,40 +161,85 @@ fun ProfileHubScreen(
             )
         }
 
-        // Zone 1: Matte Obsidian Streak Hero Card
+        // Zone 1: Matte Obsidian Streak Hero Card + 1-Tap Home Screen Widget Pin
         item {
             LumaAuroraHeroCard(
                 accentPrimary = luma.champagne,
                 modifier = Modifier.lumaElasticEntrance(index = 0)
             ) {
-                Column {
-                    Text(
-                        text = "文文拾光 · 连续记录",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color(0xFFD4B98C)
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(
-                            imageVector = LumaIcons.LocalFireDepartment,
-                            contentDescription = null,
-                            tint = Color(0xFFD4B98C),
-                            modifier = Modifier.size(28.dp)
-                        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "${state.prefs.currentStreak} 天",
-                            style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
-                            color = Color(0xFFF6F5F1)
+                            text = "文文拾光 · 连续记录",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color(0xFFD4B98C)
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                imageVector = LumaIcons.LocalFireDepartment,
+                                contentDescription = null,
+                                tint = Color(0xFFD4B98C),
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = "${state.prefs.currentStreak} 天",
+                                style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
+                                color = Color(0xFFF6F5F1)
+                            )
+                        }
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = "最高 ${state.prefs.bestStreak} 天 · 累计 ${state.allTransactions.size} 笔",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White.copy(alpha = 0.68f),
-                            modifier = Modifier.padding(bottom = 4.dp)
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.68f)
                         )
                     }
+
+                    // 1-tap Desktop Widget Pin pill
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .border(0.8.dp, Color(0xFFD4B98C).copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .clickable {
+                                val launched = LumaSummaryWidgetProvider.requestPinWidget(context)
+                                if (launched) {
+                                    onShowMessage("已唤起系统桌面，确认即可添加文文拾光小组件", false)
+                                } else {
+                                    onShowMessage("当前桌面不支持自动添加，请长按桌面空白处添加「文文拾光」小组件", false)
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("pin_home_widget_btn"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = LumaIcons.Smartphone,
+                                contentDescription = "添加桌面小组件",
+                                tint = Color(0xFFD4B98C),
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "桌面小组件",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color(0xFFF6F5F1),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
-                Spacer(Modifier.height(16.dp))
+
+                Spacer(Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -204,377 +269,425 @@ fun ProfileHubScreen(
             }
         }
 
-        // Zone 2: Clean Grouped Core Centers (Apple Settings-style)
+        // Zone 2: 2x2 High-Frequency Bento Quick Tiles
         item {
-            val gCfg = state.prefs.gestureConfig
-            LumaGlassCard(
-                contentPadding = 6.dp,
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.lumaElasticEntrance(index = 1)
             ) {
-                val pool = state.prefs.cloudModelPool
-                HubNavigationRow(
-                    icon = LumaIcons.Memory,
-                    iconTint = luma.sapphire,
-                    title = "智能引擎与云端配置",
-                    subtitle = buildString {
-                        append("0ms 轻引擎 + PP-OCRv5 · ${state.prefs.apiProfiles.size} 套云端方案")
-                        if (pool.enabled && pool.routeIds.isNotEmpty()) {
-                            append(" · ${pool.strategy.label}池(${pool.routeIds.size})")
-                        }
-                        if (localModelState.isReady) {
-                            append(" · 端侧 ${localModelState.modelDisplayName}")
-                        }
-                    },
-                    badgeText = if (pool.enabled && pool.routeIds.isNotEmpty()) "多模型池" else "轻引擎",
-                    badgeColor = if (pool.enabled && pool.routeIds.isNotEmpty()) luma.champagne else luma.sapphire,
-                    onClick = onOpenApiHub,
-                    modifier = Modifier.testTag("open_api_hub_card")
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
-                    thickness = 0.5.dp,
-                    color = luma.hairline
-                )
-
-                val enabledRuleCount = remember(state.prefs.customRules) { state.prefs.customRules.count { it.enabled } }
-                HubNavigationRow(
-                    icon = LumaIcons.Speed,
-                    iconTint = luma.incomeGreen,
-                    title = "本地规则工坊与自学习记忆",
-                    subtitle = "已启用 $enabledRuleCount 条零延迟规则 · ${state.prefs.learnedRules.size} 条自学习记忆 · 实时测试沙盒",
-                    badgeText = "0ms",
-                    badgeColor = luma.incomeGreen,
-                    onClick = onOpenRuleStudio,
-                    modifier = Modifier.testTag("open_rule_studio_card")
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
-                    thickness = 0.5.dp,
-                    color = luma.hairline
-                )
-
-                val a11yEnabled = remember(context) { NotificationHelper.isAccessibilityServiceEnabled(context) }
-                val autoAnyActive = listenerEnabled || a11yEnabled
-                HubNavigationRow(
-                    icon = LumaIcons.NotificationsActive,
-                    iconTint = if (autoAnyActive) luma.incomeGreen else luma.warningAmber,
-                    title = "全平台自动记账与无障碍直读",
-                    subtitle = buildString {
-                        append(if (state.prefs.autoBookImmediately) "极速直记（可撤回）" else "待审确认模式")
-                        append(" · 通知")
-                        append(if (listenerEnabled) "已开" else "未开")
-                        append(" · 支付页无障碍")
-                        append(if (a11yEnabled) "已开" else "可选")
-                    },
-                    badgeText = if (autoAnyActive) "运行中" else "待开启",
-                    badgeColor = if (autoAnyActive) luma.incomeGreen else luma.warningAmber,
-                    onClick = onOpenAutoAccountingHub,
-                    modifier = Modifier.testTag("open_auto_accounting_card")
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
-                    thickness = 0.5.dp,
-                    color = luma.hairline
-                )
-
-                val islandCap = remember(context) { NotificationHelper.detectHyperOsIslandCapability(context) }
-                HubNavigationRow(
-                    icon = LumaIcons.Gesture,
-                    iconTint = luma.champagne,
-                    title = "多厂商灵动岛、保活与跨应用补记",
-                    subtitle = "小米/OPPO/vivo/荣耀/魅族实况胶囊 · 余额校准与音量键补记 · 游戏屏蔽${if (gCfg.smartBlockGamesAndVideo) "已开" else "已关"}",
-                    badgeText = islandCap.badgeLabel,
-                    badgeColor = if (islandCap.canRenderSuperIsland) luma.incomeGreen else luma.champagne,
-                    onClick = onOpenGestureStudio,
-                    modifier = Modifier.testTag("open_gesture_studio_card")
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
-                    thickness = 0.5.dp,
-                    color = luma.hairline
-                )
-
-                HubNavigationRow(
-                    icon = LumaIcons.Sync,
-                    iconTint = luma.sapphire,
-                    title = "双机近场同步与去重互传",
-                    subtitle = "应用内 NFC 碰一碰 · 扫码/口令 · 信任设备防误触 · 自动兜底",
-                    badgeText = "碰一碰",
-                    badgeColor = luma.sapphire,
-                    onClick = onOpenDualPhoneSync,
-                    modifier = Modifier.testTag("open_dual_phone_sync_card")
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
-                    thickness = 0.5.dp,
-                    color = luma.hairline
-                )
-
-                HubNavigationRow(
-                    icon = LumaIcons.CloudUpload,
-                    iconTint = if (apiSyncConfig.hasE2eeEnabled) luma.incomeGreen else luma.sapphire,
-                    title = "API 云端同步与端到端加密",
-                    subtitle = when {
-                        apiSyncConfig.isConfigured && apiSyncConfig.hasE2eeEnabled ->
-                            "${apiSyncConfig.protocol.label} · AES-256-GCM 零知识加密 · ${apiSyncConfig.lastSyncSummary.ifBlank { "就绪" }}"
-                        apiSyncConfig.isConfigured ->
-                            "${apiSyncConfig.protocol.label} · Keystore 加密凭证 · ${apiSyncConfig.lastSyncSummary.ifBlank { "就绪" }}"
-                        else ->
-                            "自定义 REST API / WebDAV 双向去重同步 · HTTPS + HMAC + E2EE"
-                    },
-                    badgeText = when {
-                        apiSyncConfig.isConfigured && apiSyncConfig.hasE2eeEnabled -> "E2EE"
-                        apiSyncConfig.isConfigured -> "已配置"
-                        else -> "API"
-                    },
-                    badgeColor = if (apiSyncConfig.hasE2eeEnabled) luma.incomeGreen else luma.sapphire,
-                    onClick = onOpenApiSync,
-                    modifier = Modifier.testTag("open_api_sync_card")
-                )
-
-                HorizontalDivider(
-                    modifier = Modifier.padding(start = 62.dp, end = 12.dp),
-                    thickness = 0.5.dp,
-                    color = luma.hairline
-                )
-
-                HubNavigationRow(
-                    icon = LumaIcons.CalendarMonth,
-                    iconTint = luma.champagne,
-                    title = "账本周期、模板与云同步",
-                    subtitle = "每月 ${state.prefs.paydayStartDay} 日起算 · ${state.ledgers.size} 个账本 · ${state.quickTemplates.size} 个速记模板" +
-                        if (currentUser != null) " · 云端已连" else "",
-                    badgeText = null,
-                    badgeColor = luma.incomeGreen,
-                    onClick = onOpenLedgerPreferences,
-                    modifier = Modifier.testTag("open_ledger_prefs_card")
-                )
-            }
-        }
-
-        // Zone 3: Appearance, Privacy Security & Local Backup
-        item {
-            LumaGlassCard(modifier = Modifier.lumaElasticEntrance(index = 2)) {
-                Text("外观、隐私与本地备份", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                Spacer(Modifier.height(10.dp))
-                PreferenceSwitchRow(
-                    icon = LumaIcons.DarkMode,
-                    iconTint = luma.textSecondary,
-                    label = "曜石拉丝暗夜主题",
-                    checked = state.prefs.darkMode,
-                    onCheckedChange = onSetDarkMode
-                )
-                PreferenceSwitchRow(
-                    icon = LumaIcons.VisibilityOff,
-                    iconTint = luma.textSecondary,
-                    label = "隐藏敏感金额（**** 模式）",
-                    checked = state.prefs.privacyMask,
-                    onCheckedChange = { onTogglePrivacyMask() }
-                )
-                PreferenceSwitchRow(
-                    icon = LumaIcons.Fingerprint,
-                    iconTint = luma.incomeGreen,
-                    label = "指纹 / 面容 / 设备锁保护",
-                    checked = state.prefs.biometricLockEnabled,
-                    onCheckedChange = onSetBiometricLock
-                )
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    LumaFrostedButton(
-                        text = "导出CSV",
-                        icon = LumaIcons.Download,
-                        horizontalPadding = 10.dp,
-                        onClick = { csvExportLauncher.launch("文文拾光_${state.monthKey}.csv") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    LumaFrostedButton(
-                        text = "JSON备份",
-                        icon = LumaIcons.Backup,
-                        horizontalPadding = 10.dp,
-                        onClick = { jsonBackupLauncher.launch("文文拾光备份_${state.monthKey}.json") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    LumaFrostedButton(
-                        text = "恢复",
-                        icon = LumaIcons.Restore,
-                        horizontalPadding = 10.dp,
-                        onClick = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-                HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
-                Spacer(Modifier.height(12.dp))
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
+                    QuickBentoTile(
+                        icon = LumaIcons.PhotoLibrary,
+                        iconTint = luma.champagne,
+                        title = "拾光媒体库",
+                        subtitle = if (mediaCount > 0) "$mediaCount 份影像与录音" else "独立加密舱管理",
+                        onClick = onOpenFileManager,
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(luma.incomeGreen.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = LumaIcons.FolderShield,
-                            contentDescription = null,
-                            tint = luma.incomeGreen,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "独立记忆媒体库存储位置",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = luma.textPrimary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = vaultLocationDesc.ifBlank { "应用独立隔离库（内置 .nomedia 防相册/微信重复）" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = luma.textSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                            .weight(1f)
+                            .testTag("open_media_file_manager_btn")
+                    )
+                    QuickBentoTile(
+                        icon = LumaIcons.Sync,
+                        iconTint = luma.sapphire,
+                        title = "双机近场互传",
+                        subtitle = "NFC / 局域网影音同步",
+                        onClick = onOpenDualPhoneSync,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_dual_phone_sync_card")
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    LumaFrostedButton(
-                        text = if (isMigratingMediaVault) "迁移中…" else "更换外部目录",
-                        icon = LumaIcons.FolderShield,
-                        enabled = !isMigratingMediaVault,
-                        onClick = { vaultTreeLauncher.launch(null) },
+                    QuickBentoTile(
+                        icon = LumaIcons.Lock,
+                        iconTint = luma.incomeGreen,
+                        title = "加密全量备份",
+                        subtitle = "AES-256 含随笔媒体",
+                        onClick = { showEncryptedBackupDialog = true },
                         modifier = Modifier
-                            .weight(1.3f)
-                            .testTag("change_media_vault_dir_btn")
+                            .weight(1f)
+                            .testTag("open_encrypted_backup_tile")
                     )
-                    if (state.prefs.mediaVaultTreeUri.isNotBlank()) {
-                        LumaFrostedButton(
-                            text = "恢复内置库",
-                            enabled = !isMigratingMediaVault,
-                            tint = luma.textSecondary,
-                            onClick = { onChangeVaultTreeUri(null) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                    QuickBentoTile(
+                        icon = LumaIcons.Article,
+                        iconTint = luma.expenseCoral,
+                        title = "PDF 月度账单",
+                        subtitle = "A4 排版 · 可打印归档",
+                        onClick = { showPdfExportDialog = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("open_pdf_export_tile")
+                    )
                 }
-                Spacer(Modifier.height(10.dp))
-                val mediaCount = remember(state.allTransactions) {
-                    state.allTransactions.sumOf { tx ->
-                        if (tx.mediaAttachmentsJson.isBlank()) 0 else tx.parsedMediaAttachments.size
-                    }
-                }
-                LumaPrimaryButton(
-                    text = if (mediaCount > 0) "打开记忆媒体文件管理（$mediaCount 份）" else "打开记忆媒体文件管理",
-                    icon = LumaIcons.PhotoLibrary,
-                    onClick = onOpenFileManager,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_media_file_manager_btn")
-                )
             }
         }
 
-        // Zone 4: Version Update & Changelog
+        // Zone 3: Group A — Smart Accounting & Automation
         item {
-            LumaGlassCard(modifier = Modifier.fillMaxWidth().lumaElasticEntrance(index = 3)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+            val gCfg = state.prefs.gestureConfig
+            val pool = state.prefs.cloudModelPool
+            val enabledRuleCount = remember(state.prefs.customRules) { state.prefs.customRules.count { it.enabled } }
+            val a11yEnabled = remember(context) { NotificationHelper.isAccessibilityServiceEnabled(context) }
+            val autoAnyActive = listenerEnabled || a11yEnabled
+            val islandCap = remember(context) { NotificationHelper.detectHyperOsIslandCapability(context) }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsGroupCaption("智能记账与自动化")
+                LumaGlassCard(
+                    contentPadding = 6.dp,
+                    modifier = Modifier.lumaElasticEntrance(index = 2)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        luma.champagne.copy(alpha = if (luma.isDark) 0.28f else 0.22f),
-                                        luma.champagne.copy(alpha = if (luma.isDark) 0.14f else 0.09f)
-                                    )
-                                )
-                            )
-                            .border(
-                                width = 0.9.dp,
-                                brush = Brush.verticalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = if (luma.isDark) 0.24f else 0.72f),
-                                        luma.champagne.copy(alpha = 0.24f)
-                                    )
-                                ),
-                                shape = RoundedCornerShape(13.dp)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(LumaIcons.SystemUpdate, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(20.dp))
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
+                    HubNavigationRow(
+                        icon = LumaIcons.Memory,
+                        iconTint = luma.sapphire,
+                        title = "智能引擎与云端模型",
+                        subtitle = if (localModelState.isReady) {
+                            "${state.prefs.apiProfiles.size} 套云端方案 · 端侧 ${localModelState.modelDisplayName}"
+                        } else {
+                            "0ms 轻引擎 + PP-OCRv5 · ${state.prefs.apiProfiles.size} 套云端方案"
+                        },
+                        badgeText = if (pool.enabled && pool.routeIds.isNotEmpty()) "多模型池" else "轻引擎",
+                        badgeColor = if (pool.enabled && pool.routeIds.isNotEmpty()) luma.champagne else luma.sapphire,
+                        onClick = onOpenApiHub,
+                        modifier = Modifier.testTag("open_api_hub_card")
+                    )
+                    SettingsRowDivider()
+                    HubNavigationRow(
+                        icon = LumaIcons.Speed,
+                        iconTint = luma.incomeGreen,
+                        title = "本地规则与自学习记忆",
+                        subtitle = "$enabledRuleCount 条规则 · ${state.prefs.learnedRules.size} 条自学习记忆",
+                        badgeText = "0ms",
+                        badgeColor = luma.incomeGreen,
+                        onClick = onOpenRuleStudio,
+                        modifier = Modifier.testTag("open_rule_studio_card")
+                    )
+                    SettingsRowDivider()
+                    HubNavigationRow(
+                        icon = LumaIcons.NotificationsActive,
+                        iconTint = if (autoAnyActive) luma.incomeGreen else luma.warningAmber,
+                        title = "全平台自动记账与无障碍",
+                        subtitle = "${if (state.prefs.autoBookImmediately) "极速直记" else "待审确认"} · 通知${if (listenerEnabled) "已开" else "未开"} · 无障碍${if (a11yEnabled) "已开" else "可选"}",
+                        badgeText = if (autoAnyActive) "运行中" else "待开启",
+                        badgeColor = if (autoAnyActive) luma.incomeGreen else luma.warningAmber,
+                        onClick = onOpenAutoAccountingHub,
+                        modifier = Modifier.testTag("open_auto_accounting_card")
+                    )
+                    SettingsRowDivider()
+                    HubNavigationRow(
+                        icon = LumaIcons.Gesture,
+                        iconTint = luma.champagne,
+                        title = "灵动岛、保活与跨应用补记",
+                        subtitle = "实况胶囊 · 余额校准 · 游戏屏蔽${if (gCfg.smartBlockGamesAndVideo) "已开" else "已关"}",
+                        badgeText = islandCap.badgeLabel,
+                        badgeColor = if (islandCap.canRenderSuperIsland) luma.incomeGreen else luma.champagne,
+                        onClick = onOpenGestureStudio,
+                        modifier = Modifier.testTag("open_gesture_studio_card")
+                    )
+                }
+            }
+        }
+
+        // Zone 4: Group B — Cloud Sync, Ledger & Storage
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsGroupCaption("云同步、账本与本地存储")
+                LumaGlassCard(
+                    contentPadding = 6.dp,
+                    modifier = Modifier.lumaElasticEntrance(index = 3)
+                ) {
+                    HubNavigationRow(
+                        icon = LumaIcons.CloudUpload,
+                        iconTint = if (apiSyncConfig.hasE2eeEnabled) luma.incomeGreen else luma.sapphire,
+                        title = "API / WebDAV 云端同步",
+                        subtitle = when {
+                            apiSyncConfig.isConfigured && apiSyncConfig.hasE2eeEnabled ->
+                                "${apiSyncConfig.protocol.label} · 零知识加密 · ${apiSyncConfig.lastSyncSummary.ifBlank { "就绪" }}"
+                            apiSyncConfig.isConfigured ->
+                                "${apiSyncConfig.protocol.label} · ${apiSyncConfig.lastSyncSummary.ifBlank { "就绪" }}"
+                            else -> "自定义 REST API / WebDAV 双向去重同步"
+                        },
+                        badgeText = when {
+                            apiSyncConfig.isConfigured && apiSyncConfig.hasE2eeEnabled -> "E2EE"
+                            apiSyncConfig.isConfigured -> "已配置"
+                            else -> "API"
+                        },
+                        badgeColor = if (apiSyncConfig.hasE2eeEnabled) luma.incomeGreen else luma.sapphire,
+                        onClick = onOpenApiSync,
+                        modifier = Modifier.testTag("open_api_sync_card")
+                    )
+                    SettingsRowDivider()
+                    HubNavigationRow(
+                        icon = LumaIcons.CalendarMonth,
+                        iconTint = luma.champagne,
+                        title = "账本周期、模板与云端账号",
+                        subtitle = "每月 ${state.prefs.paydayStartDay} 日起算 · ${state.ledgers.size} 个账本 · ${state.quickTemplates.size} 个模板" +
+                            if (currentUser != null) " · 云端已连" else "",
+                        badgeText = null,
+                        badgeColor = luma.incomeGreen,
+                        onClick = onOpenLedgerPreferences,
+                        modifier = Modifier.testTag("open_ledger_prefs_card")
+                    )
+                    SettingsRowDivider()
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("文文拾光 v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
-                            if (updateCheckState is UpdateCheckUiState.UpdateAvailable) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(luma.champagne.copy(alpha = 0.18f))
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "新版本 ${updateCheckState.release.versionTag}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = luma.champagne,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                            Icon(
+                                imageVector = LumaIcons.FolderShield,
+                                contentDescription = null,
+                                tint = luma.incomeGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = vaultLocationDesc.ifBlank { "媒体库：应用独立加密舱（.nomedia 隔离）" },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            LumaFrostedButton(
+                                text = if (isMigratingMediaVault) "迁移中…" else "媒体目录",
+                                icon = LumaIcons.FolderShield,
+                                horizontalPadding = 8.dp,
+                                enabled = !isMigratingMediaVault,
+                                onClick = { vaultTreeLauncher.launch(null) },
+                                modifier = Modifier
+                                    .weight(1.1f)
+                                    .testTag("change_media_vault_dir_btn")
+                            )
+                            LumaFrostedButton(
+                                text = "CSV",
+                                icon = LumaIcons.Download,
+                                horizontalPadding = 8.dp,
+                                onClick = { csvExportLauncher.launch("文文拾光_${state.monthKey}.csv") },
+                                modifier = Modifier.weight(0.85f)
+                            )
+                            LumaFrostedButton(
+                                text = "JSON",
+                                icon = LumaIcons.Backup,
+                                horizontalPadding = 8.dp,
+                                onClick = { jsonBackupLauncher.launch("文文拾光备份_${state.monthKey}.json") },
+                                modifier = Modifier.weight(0.9f)
+                            )
+                            LumaFrostedButton(
+                                text = "恢复",
+                                icon = LumaIcons.Restore,
+                                horizontalPadding = 8.dp,
+                                onClick = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
+                                modifier = Modifier.weight(0.9f)
+                            )
+                        }
+                        if (state.prefs.mediaVaultTreeUri.isNotBlank()) {
+                            Spacer(Modifier.height(6.dp))
+                            LumaFrostedButton(
+                                text = "切回内置加密舱",
+                                enabled = !isMigratingMediaVault,
+                                tint = luma.textSecondary,
+                                onClick = { onChangeVaultTreeUri(null) },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Zone 5: Appearance, Privacy & Version
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SettingsGroupCaption("外观、安全与版本")
+                LumaGlassCard(modifier = Modifier.lumaElasticEntrance(index = 4)) {
+                    PreferenceSwitchRow(
+                        icon = LumaIcons.DarkMode,
+                        iconTint = luma.textSecondary,
+                        label = "曜石拉丝暗夜主题",
+                        checked = state.prefs.darkMode,
+                        onCheckedChange = onSetDarkMode
+                    )
+                    PreferenceSwitchRow(
+                        icon = LumaIcons.VisibilityOff,
+                        iconTint = luma.textSecondary,
+                        label = "隐藏敏感金额（**** 模式）",
+                        checked = state.prefs.privacyMask,
+                        onCheckedChange = { onTogglePrivacyMask() }
+                    )
+                    PreferenceSwitchRow(
+                        icon = LumaIcons.Fingerprint,
+                        iconTint = luma.incomeGreen,
+                        label = "指纹 / 面容 / 设备锁保护",
+                        checked = state.prefs.biometricLockEnabled,
+                        onCheckedChange = onSetBiometricLock
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    HorizontalDivider(thickness = 0.5.dp, color = luma.hairline)
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(luma.champagne.copy(alpha = if (luma.isDark) 0.24f else 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(LumaIcons.SystemUpdate, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(19.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text("文文拾光 v${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
+                                if (updateCheckState is UpdateCheckUiState.UpdateAvailable) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(luma.champagne.copy(alpha = 0.18f))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "新版本 ${updateCheckState.release.versionTag}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = luma.champagne,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
                                 }
                             }
+                            Text(
+                                text = "Build ${BuildConfig.VERSION_CODE} · 本地优先 · 开源透明",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.textSecondary
+                            )
                         }
-                        Text(
-                            text = "Build ${BuildConfig.VERSION_CODE} · 本地优先 · 开源透明",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = luma.textSecondary
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LumaPrimaryButton(
+                            text = "检查更新",
+                            icon = LumaIcons.SystemUpdate,
+                            onClick = onCheckForUpdate,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("check_update_button")
+                        )
+                        LumaFrostedButton(
+                            text = "更新日志",
+                            icon = LumaIcons.HistoryEdu,
+                            onClick = onOpenChangelog,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_changelog_card")
                         )
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LumaPrimaryButton(
-                        text = "检查更新",
-                        icon = LumaIcons.SystemUpdate,
-                        onClick = onCheckForUpdate,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("check_update_button")
-                    )
-                    LumaFrostedButton(
-                        text = "更新日志",
-                        icon = LumaIcons.HistoryEdu,
-                        onClick = onOpenChangelog,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("open_changelog_card")
-                    )
-                }
             }
         }
+    }
+
+    if (showEncryptedBackupDialog) {
+        EncryptedBackupDialog(
+            monthKey = state.monthKey,
+            mediaCount = mediaCount,
+            onExportEncryptedBackup = onExportEncryptedBackup,
+            onRestoreEncryptedBackup = onRestoreEncryptedBackup,
+            onDismiss = { showEncryptedBackupDialog = false }
+        )
+    }
+
+    if (showPdfExportDialog) {
+        MonthlyPdfExportDialog(
+            state = state,
+            onExportPdf = onExportMonthlyPdf,
+            onDismiss = { showPdfExportDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun SettingsGroupCaption(label: String) {
+    val luma = LocalLumaColors.current
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelMedium,
+        color = luma.textSecondary,
+        fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
+    )
+}
+
+@Composable
+private fun SettingsRowDivider() {
+    val luma = LocalLumaColors.current
+    HorizontalDivider(
+        modifier = Modifier.padding(start = 62.dp, end = 12.dp),
+        thickness = 0.5.dp,
+        color = luma.hairline
+    )
+}
+
+@Composable
+private fun QuickBentoTile(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val luma = LocalLumaColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    LumaGlassCard(
+        contentPadding = 12.dp,
+        modifier = modifier
+            .lumaTactilePress(interactionSource, pressedScale = 0.97f)
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconTint.copy(alpha = if (luma.isDark) 0.22f else 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(18.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = luma.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = luma.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -597,35 +710,35 @@ private fun HubNavigationRow(
             .lumaTactilePress(interactionSource, pressedScale = 0.985f)
             .clip(RoundedCornerShape(16.dp))
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .size(38.dp)
+                .clip(RoundedCornerShape(11.dp))
                 .background(
                     Brush.verticalGradient(
                         listOf(
-                            iconTint.copy(alpha = if (luma.isDark) 0.26f else 0.20f),
-                            iconTint.copy(alpha = if (luma.isDark) 0.13f else 0.08f)
+                            iconTint.copy(alpha = if (luma.isDark) 0.25f else 0.18f),
+                            iconTint.copy(alpha = if (luma.isDark) 0.12f else 0.07f)
                         )
                     )
                 )
                 .border(
-                    width = 0.9.dp,
+                    width = 0.8.dp,
                     brush = Brush.verticalGradient(
                         listOf(
-                            Color.White.copy(alpha = if (luma.isDark) 0.22f else 0.72f),
-                            iconTint.copy(alpha = 0.22f)
+                            Color.White.copy(alpha = if (luma.isDark) 0.20f else 0.70f),
+                            iconTint.copy(alpha = 0.20f)
                         )
                     ),
-                    shape = RoundedCornerShape(12.dp)
+                    shape = RoundedCornerShape(11.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = null, tint = iconTint, modifier = Modifier.size(19.dp))
         }
         Column(modifier = Modifier.weight(1f)) {
             Row(

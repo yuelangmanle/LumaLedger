@@ -4058,6 +4058,178 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- v6.0.0: Credit Card Billing Cycle Config ---
+    fun saveCreditCardCycle(config: com.example.domain.CreditCardCycleConfig) {
+        viewModelScope.launch {
+            secureStore.saveCreditCardCycle(config)
+            com.example.widget.LumaSummaryWidgetProvider.requestRefresh(getApplication())
+            showToast("已保存信用卡账单日（每月 ${config.statementDay} 日出账 / ${config.repaymentDay} 日还款）")
+        }
+    }
+
+    fun removeCreditCardCycle(accountId: Long) {
+        viewModelScope.launch {
+            secureStore.removeCreditCardCycle(accountId)
+            showToast("已移除该账户的账单日提醒")
+        }
+    }
+
+    // --- v6.0.0: Encrypted Full Backup (.luma.bak, PBKDF2 + AES-256-GCM) ---
+    fun exportEncryptedBackupToUri(uri: Uri, passphrase: String, includeMedia: Boolean) {
+        viewModelScope.launch {
+            if (passphrase.length < 4) {
+                showToast("备份密码至少需要 4 位字符", isWarning = true)
+                return@launch
+            }
+            try {
+                showToast(if (includeMedia) "正在打包账单与加密舱媒体…" else "正在生成 AES-256-GCM 加密备份…")
+                val stats = withContext(Dispatchers.IO) {
+                    val json = financeRepo.buildJsonBackup()
+                    val mediaPairs = mutableListOf<Pair<String, java.io.File>>()
+                    if (includeMedia) {
+                        val seenNames = HashSet<String>()
+                        val allTxs = dashboard.value.allTransactions
+                        for (tx in allTxs) {
+                            if (tx.mediaAttachmentsJson.isBlank()) continue
+                            for (att in tx.parsedMediaAttachments) {
+                                if (att.vaultFileName.isBlank() || !seenNames.add(att.vaultFileName)) continue
+                                val resolved = mediaVaultManager.resolveReadableFile(att)
+                                if (resolved != null && resolved.exists() && resolved.length() > 0L) {
+                                    mediaPairs.add(att.vaultFileName to resolved)
+                                }
+                            }
+                        }
+                    }
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        com.example.data.EncryptedFullBackupEngine.writeEncryptedBackup(
+                            ledgerSnapshotJson = json,
+                            mediaFiles = mediaPairs,
+                            passphrase = passphrase,
+                            output = out
+                        )
+                    } ?: throw IllegalStateException("无法写入加密备份文件")
+                }
+                val sizeKb = (stats.totalEncryptedBytes / 1024L).coerceAtLeast(1L)
+                val sizeLabel = if (sizeKb >= 1024L) {
+                    String.format(Locale.US, "%.1f MB", sizeKb / 1024.0)
+                } else {
+                    "$sizeKb KB"
+                }
+                val mediaHint = if (stats.mediaFilesPacked > 0) "（含 ${stats.mediaFilesPacked} 份影像/语音，$sizeLabel）" else "（$sizeLabel）"
+                showToast("已导出 AES-256 加密全量备份$mediaHint")
+            } catch (e: Exception) {
+                showToast("加密备份失败：${e.localizedMessage}", isWarning = true)
+            }
+        }
+    }
+
+    fun restoreEncryptedBackupFromUri(uri: Uri, passphrase: String) {
+        viewModelScope.launch {
+            if (passphrase.length < 4) {
+                showToast("请输入正确的备份密码（至少 4 位）", isWarning = true)
+                return@launch
+            }
+            val app = getApplication<Application>()
+            val extractDir = java.io.File(app.cacheDir, "ebak_restore_${System.currentTimeMillis()}")
+            try {
+                showToast("正在校验并解密备份包…")
+                val (restoredTxCount, restoredMediaCount) = withContext(Dispatchers.IO) {
+                    val payload = app.contentResolver.openInputStream(uri)?.use { input ->
+                        com.example.data.EncryptedFullBackupEngine.readEncryptedBackup(
+                            input = input,
+                            passphrase = passphrase,
+                            mediaExtractDir = extractDir
+                        )
+                    } ?: throw IllegalStateException("无法读取加密备份文件")
+
+                    val activeTreeUri = dashboard.value.prefs.mediaVaultTreeUri
+                    val extractedByName = payload.restoredMediaFiles.associateBy { it.name }
+                    val remappedMap = mutableMapOf<String, com.example.media.TransactionMediaAttachment>()
+
+                    if (extractedByName.isNotEmpty()) {
+                        val rootObj = org.json.JSONObject(payload.ledgerSnapshotJson)
+                        val txArr = rootObj.optJSONArray("transactions")
+                        if (txArr != null) {
+                            for (i in 0 until txArr.length()) {
+                                val txObj = txArr.optJSONObject(i) ?: continue
+                                val rawMedia = txObj.optString("mediaAttachmentsJson", "")
+                                if (rawMedia.isBlank()) continue
+                                val atts = com.example.media.TransactionMediaCodec.decode(rawMedia)
+                                for (att in atts) {
+                                    if (att.vaultFileName.isBlank() || remappedMap.containsKey(att.vaultFileName)) continue
+                                    val safeName = com.example.sync.SyncFramedChannel.sanitizeMediaFileName(att.vaultFileName)
+                                    val staged = extractedByName[safeName] ?: extractedByName[att.vaultFileName] ?: continue
+                                    mediaVaultManager.importSyncedMediaFile(
+                                        stagedFile = staged,
+                                        remoteAttachment = att,
+                                        activeTreeUriStr = activeTreeUri
+                                    ).onSuccess { importedAtt ->
+                                        remappedMap[att.vaultFileName] = importedAtt
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val txCount = financeRepo.restoreFromJsonBackup(
+                        jsonStr = payload.ledgerSnapshotJson,
+                        remappedMediaByFileName = remappedMap
+                    )
+                    txCount to remappedMap.size
+                }
+                com.example.widget.LumaSummaryWidgetProvider.requestRefresh(app)
+                val mediaHint = if (restoredMediaCount > 0) "及 $restoredMediaCount 份影像/语音" else ""
+                showToast("解密恢复成功：共导入 $restoredTxCount 笔账单$mediaHint")
+            } catch (e: Exception) {
+                showToast("加密备份恢复失败：${e.localizedMessage ?: "密码错误或文件损坏"}", isWarning = true)
+            } finally {
+                withContext(Dispatchers.IO) {
+                    runCatching { extractDir.deleteRecursively() }
+                }
+            }
+        }
+    }
+
+    // --- v6.0.0: Native Android A4 PDF Monthly / Yearly Financial Statement ---
+    fun exportMonthlyPdfToUri(uri: Uri, fullYear: Boolean = false) {
+        viewModelScope.launch {
+            try {
+                val state = dashboard.value
+                val ledgerName = state.selectedLedger?.name ?: "日常账本"
+                val targetTxs = if (fullYear) state.yearTransactions else state.cycleTransactions
+                val periodTitle = if (fullYear) "${state.selectedYear}年 全年财务与拾光账单" else state.activeCycle.displayTitle
+                val shortRange = if (fullYear) "${state.selectedYear}.01.01 - ${state.selectedYear}.12.31" else state.activeCycle.shortRangeLabel
+                val forecast = if (!fullYear) {
+                    com.example.domain.CashflowForecastEngine.computeForecast(
+                        allTransactions = state.allTransactions,
+                        ledgerId = state.selectedLedgerId,
+                        activeCycle = state.activeCycle,
+                        dailyAllowance = state.dailyAllowance
+                    )
+                } else null
+                val accountsById = state.accounts.associateBy { it.id }
+
+                val pages = withContext(Dispatchers.IO) {
+                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                        com.example.data.MonthlyPdfStatementExporter.writeMonthlyStatementPdf(
+                            ledgerName = ledgerName,
+                            periodTitle = periodTitle,
+                            shortRange = shortRange,
+                            transactions = targetTxs,
+                            accountsById = accountsById,
+                            streakDays = state.prefs.currentStreak,
+                            forecast = forecast,
+                            output = out
+                        )
+                    } ?: throw IllegalStateException("无法写入 PDF 文件")
+                }
+                showToast("已导出精美 PDF 账单（共 $pages 页 · ${targetTxs.size} 笔记录）")
+            } catch (e: Exception) {
+                showToast("PDF 导出失败：${e.localizedMessage}", isWarning = true)
+            }
+        }
+    }
+
     private fun decodeBitmapFromUri(uri: Uri): Bitmap {
         val cr = getApplication<Application>().contentResolver
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -4120,6 +4292,40 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             "${g.title}(¥${String.format(Locale.US, "%.0f", g.currentAmount)}/¥${String.format(Locale.US, "%.0f", g.targetAmount)}, ${String.format(Locale.US, "%.0f", pct)}%)"
         }.ifBlank { "暂无心愿罐" }
 
+        val forecast = com.example.domain.CashflowForecastEngine.computeForecast(
+            allTransactions = state.allTransactions,
+            ledgerId = state.selectedLedgerId,
+            activeCycle = state.activeCycle,
+            dailyAllowance = state.dailyAllowance
+        )
+        val forecastLine = buildString {
+            append("- 月末智能预测（${forecast.trafficLight.badgeLabel}）：")
+            append("预计月末总支出 ¥${String.format(Locale.US, "%.0f", forecast.projectedMonthExpense)}")
+            append("，预计结余 ¥${String.format(Locale.US, "%.0f", forecast.projectedMonthBalance)}")
+            append("，日均消费 ¥${String.format(Locale.US, "%.1f", forecast.dailyBurnRate)}")
+            if ((forecast.effectiveBudget ?: 0.0) > 0.01) {
+                append("，剩余 ${forecast.remainingDays} 天安全日均额度 ¥${String.format(Locale.US, "%.0f", forecast.safeDailyLimit)}")
+            }
+        }
+
+        val billRadar = com.example.domain.BillRadarEngine.computeRadar(
+            accounts = state.accounts,
+            creditCycles = state.prefs.creditCardCycles,
+            recurringRules = state.recurringRules
+        )
+        val upcomingLine = if (billRadar.upcomingBills.isNotEmpty()) {
+            val preview = billRadar.upcomingBills.take(4).joinToString("；") { item ->
+                val dayText = if (item.daysUntilDue == 0) "今天" else "${item.daysUntilDue}天后"
+                val amt = item.amount ?: 0.0
+                val amtText = if (amt > 0.01) " ¥${String.format(Locale.US, "%.0f", amt)}" else ""
+                "${item.title}($dayText$amtText)"
+            }
+            "- 近期账单与订阅雷达（固定月耗 ¥${String.format(Locale.US, "%.0f", billRadar.monthlyFixedExpenseTotal)}）：$preview"
+        } else ""
+
+        val memoryCount = targetTxs.count { it.hasRichMemory }
+        val memoryLine = if (memoryCount > 0) "- 本范围生活随笔/影像记忆：共 $memoryCount 条" else ""
+
         val dailyTip = state.dailyAllowance?.let { d ->
             "- 剩余预算日均可用：¥${String.format(Locale.US, "%.2f", d.dailyAllowance)}/天（剩余 ${d.remainingDays} 天，月预算 ¥${String.format(Locale.US, "%.0f", d.effectiveBudget)}）"
         }.orEmpty()
@@ -4130,16 +4336,19 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             "${state.activeCycle.displayTitle}（共 ${targetTxs.size} 笔）"
         }
 
-        return """
-            - 当前账本：$ledgerName · 统计范围：$periodHeader
-            - 范围内净支出：¥${String.format(Locale.US, "%.2f", totalScopedExp)}，收入：¥${String.format(Locale.US, "%.2f", totalScopedInc)}，净结余：¥${String.format(Locale.US, "%.2f", totalScopedInc - totalScopedExp)}（本周期储蓄率：$savingsRateText）
-            $dailyTip
-            - 账户净资产：¥${String.format(Locale.US, "%.2f", state.netWorth)}（总资产 ¥${String.format(Locale.US, "%.2f", state.totalAssets)}，负债 ¥${String.format(Locale.US, "%.2f", state.totalLiabilities)}）
-            - 待报销/AA待收：¥${String.format(Locale.US, "%.2f", state.pendingReimburseTotal)}
-            - 支出分类结构（Top8）：$topCats
-            - 高频消费标签：$topTags
-            - 心愿储蓄罐：$goalsText
-        """.trimIndent()
+        return listOf(
+            "- 当前账本：$ledgerName · 统计范围：$periodHeader",
+            "- 范围内净支出：¥${String.format(Locale.US, "%.2f", totalScopedExp)}，收入：¥${String.format(Locale.US, "%.2f", totalScopedInc)}，净结余：¥${String.format(Locale.US, "%.2f", totalScopedInc - totalScopedExp)}（本周期储蓄率：$savingsRateText）",
+            forecastLine,
+            dailyTip,
+            upcomingLine,
+            memoryLine,
+            "- 账户净资产：¥${String.format(Locale.US, "%.2f", state.netWorth)}（总资产 ¥${String.format(Locale.US, "%.2f", state.totalAssets)}，负债 ¥${String.format(Locale.US, "%.2f", state.totalLiabilities)}）",
+            "- 待报销/AA待收：¥${String.format(Locale.US, "%.2f", state.pendingReimburseTotal)}",
+            "- 支出分类结构（Top8）：$topCats",
+            "- 高频消费标签：$topTags",
+            "- 心愿储蓄罐：$goalsText"
+        ).filter { it.isNotBlank() }.joinToString("\n")
     }
 
     override fun onCleared() {

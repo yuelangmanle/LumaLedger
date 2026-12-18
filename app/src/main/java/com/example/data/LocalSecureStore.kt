@@ -86,7 +86,8 @@ data class UserPreferencesState(
     val accountBankAliases: Map<Long, List<String>> = emptyMap(),
     val localOcrTuning: LocalOcrTuningConfig = LocalOcrTuningConfig(),
     val cloudModelPool: CloudModelPoolConfig = CloudModelPoolConfig(),
-    val savingsFundingConfig: com.example.domain.SavingsFundingConfig = com.example.domain.SavingsFundingConfig()
+    val savingsFundingConfig: com.example.domain.SavingsFundingConfig = com.example.domain.SavingsFundingConfig(),
+    val creditCardCycles: Map<Long, com.example.domain.CreditCardCycleConfig> = emptyMap()
 )
 
 fun defaultApiProfiles(): List<ApiProfile> = listOf(
@@ -184,6 +185,7 @@ class LocalSecureStore(private val context: Context) {
         val STRICT_TRUSTED_ONLY_MODE = booleanPreferencesKey("strict_trusted_only_mode")
         val API_SYNC_CONFIG_JSON = stringPreferencesKey("api_sync_config_json")
         val SAVINGS_FUNDING_CONFIG_JSON = stringPreferencesKey("savings_funding_config_json")
+        val CREDIT_CARD_CYCLES_JSON = stringPreferencesKey("credit_card_cycles_json")
     }
 
     val preferencesFlow: Flow<UserPreferencesState> = context.lumaDataStore.data
@@ -287,7 +289,8 @@ class LocalSecureStore(private val context: Context) {
                 accountBankAliases = parseAccountBankAliases(prefs[Keys.ACCOUNT_BANK_ALIASES_JSON]),
                 localOcrTuning = parseLocalOcrTuning(prefs[Keys.LOCAL_OCR_TUNING_JSON]),
                 cloudModelPool = parseCloudModelPool(prefs[Keys.CLOUD_MODEL_POOL_JSON]),
-                savingsFundingConfig = parseSavingsFundingConfig(prefs[Keys.SAVINGS_FUNDING_CONFIG_JSON])
+                savingsFundingConfig = parseSavingsFundingConfig(prefs[Keys.SAVINGS_FUNDING_CONFIG_JSON]),
+                creditCardCycles = com.example.domain.CreditCardCycleConfig.deserializeMap(prefs[Keys.CREDIT_CARD_CYCLES_JSON])
             )
         }
 
@@ -337,6 +340,26 @@ class LocalSecureStore(private val context: Context) {
             put("visionOverrides", cleanVision)
         }.toString()
         context.lumaDataStore.edit { it[Keys.CLOUD_MODEL_POOL_JSON] = json }
+    }
+
+    suspend fun saveCreditCardCycle(config: com.example.domain.CreditCardCycleConfig) {
+        context.lumaDataStore.edit { prefs ->
+            val current = com.example.domain.CreditCardCycleConfig
+                .deserializeMap(prefs[Keys.CREDIT_CARD_CYCLES_JSON])
+                .toMutableMap()
+            current[config.accountId] = config
+            prefs[Keys.CREDIT_CARD_CYCLES_JSON] = com.example.domain.CreditCardCycleConfig.serializeMap(current)
+        }
+    }
+
+    suspend fun removeCreditCardCycle(accountId: Long) {
+        context.lumaDataStore.edit { prefs ->
+            val current = com.example.domain.CreditCardCycleConfig
+                .deserializeMap(prefs[Keys.CREDIT_CARD_CYCLES_JSON])
+                .toMutableMap()
+            current.remove(accountId)
+            prefs[Keys.CREDIT_CARD_CYCLES_JSON] = com.example.domain.CreditCardCycleConfig.serializeMap(current)
+        }
     }
 
     suspend fun saveSavingsFundingConfig(config: com.example.domain.SavingsFundingConfig) {

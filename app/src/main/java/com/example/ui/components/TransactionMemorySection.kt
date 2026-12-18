@@ -382,29 +382,42 @@ fun TransactionMemorySection(
             }
         }
 
-        // Quick Story / Rant Starter Pills
+        // Interactive Mood Stamp Chips (indexed by 拾光手账流 mood filters)
+        val detectedMood = remember(journalBody) {
+            com.example.domain.MemoryMoodPreset.detect(journalBody, "", emptyList())
+        }
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            items(JOURNAL_QUICK_STARTERS, key = { it.first }) { (label, prefix) ->
+            items(com.example.domain.MemoryMoodPreset.entries, key = { it.id }) { mood ->
+                val isSelected = detectedMood == mood
+                val accent = Color(mood.accentHex)
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(luma.subtleFill)
-                        .border(0.6.dp, luma.glassBorderSubtle, RoundedCornerShape(10.dp))
+                        .background(
+                            if (isSelected) accent.copy(alpha = if (luma.isDark) 0.24f else 0.16f)
+                            else luma.subtleFill
+                        )
+                        .border(
+                            width = if (isSelected) 1.dp else 0.6.dp,
+                            color = if (isSelected) accent.copy(alpha = 0.65f) else luma.glassBorderSubtle,
+                            shape = RoundedCornerShape(10.dp)
+                        )
                         .lumaTactilePress {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val next = if (journalBody.isBlank()) prefix else "${journalBody.trimEnd()}\n$prefix"
+                            val next = com.example.domain.MemoryMoodPreset.applyMoodPrefix(journalBody, mood)
                             onJournalBodyChange(next)
                         }
                         .padding(horizontal = 9.dp, vertical = 5.dp)
                 ) {
                     Text(
-                        text = label,
+                        text = "${mood.emoji} ${mood.label}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = luma.textSecondary,
-                        fontWeight = FontWeight.Medium
+                        color = if (isSelected) accent else luma.textSecondary,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
                     )
                 }
             }

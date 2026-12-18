@@ -120,7 +120,7 @@ fun Modifier.lumaImeBottomPadding(): Modifier = composed {
  * top seam below the status bar, never double-dim, and let our 120Hz Compose springs drive enter/exit.
  */
 @Composable
-fun LumaEdgeToEdgeDialogWindowEffect() {
+fun LumaEdgeToEdgeDialogWindowEffect(forceDarkSystemBars: Boolean = false) {
     val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
     SideEffect {
         dialogWindow?.let { window ->
@@ -133,13 +133,34 @@ fun LumaEdgeToEdgeDialogWindowEffect() {
             window.setDimAmount(0f)
             window.setWindowAnimations(0)
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
+            @Suppress("DEPRECATION")
+            run {
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isNavigationBarContrastEnforced = false
+                window.isStatusBarContrastEnforced = false
+            }
+            if (forceDarkSystemBars) {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = false
+                    isAppearanceLightNavigationBars = false
+                }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 val attrs = window.attributes
-                if (attrs.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
-                    attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                val cutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+                if (attrs.layoutInDisplayCutoutMode != cutoutMode) {
+                    attrs.layoutInDisplayCutoutMode = cutoutMode
                     window.attributes = attrs
                 }
             }
+            com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window)
         }
     }
 }

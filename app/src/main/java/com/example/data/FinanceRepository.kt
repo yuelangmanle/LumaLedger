@@ -1873,6 +1873,8 @@ class FinanceRepository(
                 put("categoryId", tx.categoryId)
                 put("note", tx.note)
                 if (tx.journalBody.isNotBlank()) put("journalBody", tx.journalBody)
+                if (tx.mediaAttachmentsJson.isNotBlank()) put("mediaAttachmentsJson", tx.mediaAttachmentsJson)
+                if (tx.memoryUpdatedAt > 0L) put("memoryUpdatedAt", tx.memoryUpdatedAt)
                 put("timestamp", tx.timestamp)
                 put("entrySource", tx.entrySource)
                 put("reimburseStatus", tx.reimburseStatus)
@@ -1898,7 +1900,10 @@ class FinanceRepository(
         return root.toString(2)
     }
 
-    suspend fun restoreFromJsonBackup(jsonStr: String): Int {
+    suspend fun restoreFromJsonBackup(
+        jsonStr: String,
+        remappedMediaByFileName: Map<String, com.example.media.TransactionMediaAttachment> = emptyMap()
+    ): Int {
         val root = JSONObject(jsonStr)
         val arr = root.optJSONArray("transactions") ?: return 0
         return db.withTransaction {
@@ -2051,6 +2056,16 @@ class FinanceRepository(
 
                 val oldLocalId = obj.optLong("localId", -1L)
                 val oldRefundTarget = if (obj.has("refundTargetTxId")) obj.optLong("refundTargetTxId", -1L) else -1L
+                val rawMediaJson = obj.optString("mediaAttachmentsJson", "")
+                val resolvedMediaJson = if (rawMediaJson.isNotBlank() && remappedMediaByFileName.isNotEmpty()) {
+                    val decoded = com.example.media.TransactionMediaCodec.decode(rawMediaJson)
+                    val mapped = decoded.map { att ->
+                        remappedMediaByFileName[att.vaultFileName] ?: att
+                    }
+                    com.example.media.TransactionMediaCodec.encode(mapped)
+                } else {
+                    rawMediaJson
+                }
                 val tx = normalizeTx(
                     TransactionEntity(
                         ledgerId = mappedLedgerId,
@@ -2070,7 +2085,9 @@ class FinanceRepository(
                         tagsCsv = obj.optString("tagsCsv", ""),
                         refundTargetTxId = null,
                         refundedAmountCny = obj.optDouble("refundedAmountCny", 0.0),
-                        journalBody = obj.optString("journalBody", "")
+                        journalBody = obj.optString("journalBody", ""),
+                        mediaAttachmentsJson = resolvedMediaJson,
+                        memoryUpdatedAt = obj.optLong("memoryUpdatedAt", 0L)
                     )
                 )
                 val newId = dao.insertTransaction(tx)

@@ -128,7 +128,9 @@ fun SavingsAssetsScreen(
     onCreateAccount: (String, String, Double, Long, String, Boolean, List<String>) -> Unit,
     onUpdateAccount: (AccountEntity, List<String>) -> Unit,
     onDeleteAccount: (AccountEntity) -> Unit,
-    onOpenTransferEntry: () -> Unit
+    onOpenTransferEntry: () -> Unit,
+    onSaveCreditCardCycle: (com.example.domain.CreditCardCycleConfig) -> Unit = {},
+    onRemoveCreditCardCycle: (Long) -> Unit = {}
 ) {
     val luma = LocalLumaColors.current
     var sectionIdx by remember { mutableIntStateOf(0) } // 0: 资产账户, 1: 预算与周期, 2: 心愿与挑战
@@ -151,6 +153,7 @@ fun SavingsAssetsScreen(
     var showAddAccountDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountEntity?>(null) }
     var pendingDeleteAccount by remember { mutableStateOf<AccountEntity?>(null) }
+    var editingCreditCard by remember { mutableStateOf<AccountEntity?>(null) }
 
     val fundingConfig = state.prefs.savingsFundingConfig
     val defaultSavingsRoute = remember(fundingConfig, state.accounts, state.prefs.lastUsedAccountId) {
@@ -448,6 +451,27 @@ fun SavingsAssetsScreen(
                             onClick = { showRecurringDialog = true }
                         )
                     }
+                }
+
+                item(key = "bill_radar_card_item") {
+                    val creditAccounts = remember(state.accounts) {
+                        state.accounts.filter { it.isLiability || it.type.equals("CREDIT", ignoreCase = true) }
+                    }
+                    val billRadar = remember(state.accounts, state.prefs.creditCardCycles, state.recurringRules) {
+                        com.example.domain.BillRadarEngine.computeRadar(
+                            accounts = state.accounts,
+                            creditCycles = state.prefs.creditCardCycles,
+                            recurringRules = state.recurringRules
+                        )
+                    }
+                    com.example.ui.components.LumaBillRadarCard(
+                        radar = billRadar,
+                        creditAccounts = creditAccounts,
+                        creditCycles = state.prefs.creditCardCycles,
+                        privacyMask = state.prefs.privacyMask,
+                        onConfigureCreditCard = { editingCreditCard = it },
+                        onTriggerRecurringNow = onTriggerRecurringNow
+                    )
                 }
 
                 if (state.recurringRules.isEmpty()) {
@@ -773,6 +797,22 @@ fun SavingsAssetsScreen(
             onCreateDedicatedAccount = onCreateDedicatedSavingsAccount,
             onSave = onUpdateFundingConfig,
             onDismiss = { showFundingRuleDialog = false }
+        )
+    }
+
+    editingCreditCard?.let { card ->
+        com.example.ui.components.CreditCardCycleEditorDialog(
+            account = card,
+            initialConfig = state.prefs.creditCardCycles[card.id],
+            onDismiss = { editingCreditCard = null },
+            onSave = { cfg ->
+                onSaveCreditCardCycle(cfg)
+                editingCreditCard = null
+            },
+            onRemove = {
+                onRemoveCreditCardCycle(card.id)
+                editingCreditCard = null
+            }
         )
     }
 

@@ -2,14 +2,23 @@ package com.example.ui.components
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
+import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.os.Build
 import android.util.Range
+import android.util.Size
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
@@ -21,6 +30,7 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.FileOutputOptions
@@ -50,7 +60,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -59,15 +68,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -95,9 +105,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -113,9 +121,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.media.CameraOpticsMath
 import com.example.media.MotionPhotoMuxer
+import com.example.media.PhotoResolutionTier
 import com.example.ui.theme.LocalLumaColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -153,14 +164,19 @@ private enum class VideoHdrOption(val label: String, val dynamicRange: DynamicRa
     HDR10("HDR10", DynamicRange.HDR10_10_BIT)
 }
 
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
 /**
- * Pro-Grade Camera & Video Studio (v5.9.0):
- * - Zero-truncation structured Column architecture (`Top Pro Bar` + `weight(1f) Viewfinder` + `Guaranteed-Visible Bottom Control Deck`).
- * - Hardware-probed optics via Camera2 Interop: real `minZoom..maxZoom`, 35mm-eq focal length readout (`14mm / 24mm / 48mm...`),
- *   real supported Video FPS (`24 / 30 / 60 fps`), Resolution (`720P / 1080P / 4K`), and HDR (`SDR / HLG / HDR10`).
- * - Tactile interactive **Focal-Length Zoom Dial Wheel (焦段轮盘)** with logarithmic precision, haptic detents, and pinch-to-zoom.
- * - Tap-to-focus with animated spring reticle, EV exposure compensation slider, rule-of-thirds composition grid,
- *   Live Motion Photo muxing, and 1-tap OEM System Camera handoff.
+ * Flagship Pro Camera & Video Studio (v6.0.0):
+ * - True full-bleed pure-black edge-to-edge system bars with guaranteed Activity-inset fallback so the
+ *   bottom shutter row is NEVER clipped on HyperOS / ColorOS / OriginOS gesture bars.
+ * - Sleek single-row Leica/flagship top bar with hardware-probed native **25MP (2500万像素)** /
+ *   high-resolution JPEG output selector (`SCALER_STREAM_CONFIGURATION_MAP` + API 31+ `MAXIMUM_RESOLUTION`).
+ * - True **Curved Semi-Circular Rotary Arc Zoom Wheel (半圆弧形旋转变焦轮盘)** arching over the viewfinder.
  */
 @OptIn(ExperimentalCamera2Interop::class)
 @Composable
@@ -191,6 +207,11 @@ fun LumaCameraStudioDialog(
     var videoFps by remember { mutableIntStateOf(30) }
     var micEnabled by remember { mutableStateOf(true) }
 
+    // Hardware-probed native 25MP / high-res still output tiers
+    var photoResTiers by remember { mutableStateOf<List<PhotoResolutionTier>>(emptyList()) }
+    var selectedPhotoResIdx by remember { mutableIntStateOf(-1) }
+    val activePhotoTier = photoResTiers.getOrNull(selectedPhotoResIdx)
+
     // Hardware-probed optical & exposure parameters
     var zoomRatio by remember { mutableFloatStateOf(1f) }
     var minZoom by remember { mutableFloatStateOf(1f) }
@@ -200,6 +221,7 @@ fun LumaCameraStudioDialog(
     var supportedQualities by remember { mutableStateOf(listOf(VideoQualityOption.FHD, VideoQualityOption.HD)) }
     var supportedHdrOptions by remember { mutableStateOf(listOf(VideoHdrOption.SDR)) }
     var liveSupportedOnLens by remember { mutableStateOf(true) }
+    var externalDialTriggerMs by remember { mutableLongStateOf(0L) }
 
     var evMin by remember { mutableIntStateOf(0) }
     var evMax by remember { mutableIntStateOf(0) }
@@ -265,8 +287,13 @@ fun LumaCameraStudioDialog(
         }
     }
 
-    // Bind CameraX whenever camera configuration changes & probe REAL Camera2 optical specs
-    LaunchedEffect(mode, useFrontCamera, photoAspect, videoQuality, videoHdr, videoFps) {
+    // Reset resolution selection when lens or aspect changes so we re-probe native 25MP cleanly
+    LaunchedEffect(useFrontCamera, photoAspect) {
+        selectedPhotoResIdx = -1
+    }
+
+    // Bind CameraX whenever camera configuration changes & probe REAL Camera2 optical + 25MP specs
+    LaunchedEffect(mode, useFrontCamera, photoAspect, selectedPhotoResIdx, videoQuality, videoHdr, videoFps) {
         val provider = runCatching {
             val future = ProcessCameraProvider.getInstance(context)
             suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
@@ -282,7 +309,46 @@ fun LumaCameraStudioDialog(
         }.getOrNull() ?: return@LaunchedEffect
 
         val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        val resolutionSelector = ResolutionSelector.Builder()
+
+        // Pre-probe Camera2 JPEG sizes (including API 31+ MAXIMUM_RESOLUTION for native 25MP/50MP!)
+        var resolvedTier: PhotoResolutionTier? = activePhotoTier
+        if (mode != ProCameraMode.VIDEO) {
+            runCatching {
+                val matchingInfo = selector.filter(provider.availableCameraInfos).firstOrNull()
+                if (matchingInfo != null) {
+                    val c2 = Camera2CameraInfo.from(matchingInfo)
+                    val stdMap = c2.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                    val stdSizes = stdMap?.getOutputSizes(ImageFormat.JPEG)
+                        ?.map { it.width to it.height }
+                        .orEmpty()
+                    val maxResSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        val maxMap = c2.getCameraCharacteristic(
+                            CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION
+                        )
+                        maxMap?.getOutputSizes(ImageFormat.JPEG)
+                            ?.map { it.width to it.height }
+                            .orEmpty()
+                    } else emptyList()
+
+                    val tiers = CameraOpticsMath.selectPhotoResolutionTiers(
+                        standardJpegSizes = stdSizes,
+                        maxResJpegSizes = maxResSizes,
+                        preferAspect43 = photoAspect == PhotoAspectOption.RATIO_4_3
+                    )
+                    photoResTiers = tiers
+                    if (selectedPhotoResIdx !in tiers.indices) {
+                        // Prefer native 25MP automatically when the sensor exposes it!
+                        val defaultIdx = tiers.indexOfFirst { it.isNative25Mp }
+                            .takeIf { it >= 0 }
+                            ?: tiers.lastIndex.coerceAtLeast(0)
+                        selectedPhotoResIdx = defaultIdx
+                    }
+                    resolvedTier = tiers.getOrNull(selectedPhotoResIdx)
+                }
+            }
+        }
+
+        val previewResSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(
                 AspectRatioStrategy(
                     if (mode == ProCameraMode.VIDEO) AspectRatio.RATIO_16_9 else photoAspect.ratio,
@@ -291,16 +357,44 @@ fun LumaCameraStudioDialog(
             )
             .build()
 
+        val imageResSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(
+                AspectRatioStrategy(photoAspect.ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+            )
+            .apply {
+                val tier = resolvedTier
+                if (tier != null && tier.width >= 1200 && tier.height >= 900) {
+                    setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(tier.width, tier.height),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER
+                        )
+                    )
+                }
+            }
+            .build()
+
         val preview = Preview.Builder()
-            .setResolutionSelector(resolutionSelector)
+            .setResolutionSelector(previewResSelector)
             .build()
             .also { it.surfaceProvider = previewView.surfaceProvider }
 
-        val imgCap = ImageCapture.Builder()
+        val imgCapBuilder = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .setJpegQuality(97)
             .setFlashMode(flashMode)
-            .setResolutionSelector(resolutionSelector)
-            .build()
+            .setResolutionSelector(imageResSelector)
+
+        // Engage Android 12+ Maximum Resolution Sensor Pixel Mode when 25MP/50MP comes from MAX_RES stream map
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && resolvedTier?.usesMaximumResolutionMode == true) {
+            runCatching {
+                Camera2Interop.Extender(imgCapBuilder).setCaptureRequestOption(
+                    CaptureRequest.SENSOR_PIXEL_MODE,
+                    CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+                )
+            }
+        }
+        val imgCap = imgCapBuilder.build()
 
         fun buildVideoCap(quality: Quality, dynRange: DynamicRange, fps: Int): VideoCapture<Recorder> {
             val qualitySelector = QualitySelector.fromOrderedList(
@@ -325,8 +419,19 @@ fun LumaCameraStudioDialog(
             ProCameraMode.PHOTO -> {
                 camera = runCatching {
                     provider.bindToLifecycle(lifecycleOwner, selector, preview, imgCap)
+                }.getOrNull() ?: runCatching {
+                    // Graceful fallback if sensor rejected MAX_RES capture session
+                    provider.unbindAll()
+                    val fallbackImg = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                        .setJpegQuality(96)
+                        .setFlashMode(flashMode)
+                        .setResolutionSelector(previewResSelector)
+                        .build()
+                    boundImage = fallbackImg
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackImg)
                 }.getOrNull()
-                boundImage = imgCap
+                if (boundImage == null) boundImage = imgCap
             }
 
             ProCameraMode.LIVE -> {
@@ -387,7 +492,6 @@ fun LumaCameraStudioDialog(
                 runCatching { camera.cameraControl.setZoomRatio(clamped) }
             }
 
-            // Exposure compensation range
             val expState = info.exposureState
             if (expState.isExposureCompensationSupported) {
                 evMin = expState.exposureCompensationRange.lower
@@ -399,7 +503,6 @@ fun LumaCameraStudioDialog(
                 evIndex = 0
             }
 
-            // Probe Camera2 physical focal length, sensor size, and supported AE FPS ranges
             runCatching {
                 val c2 = Camera2CameraInfo.from(info)
                 val focalArr = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
@@ -418,7 +521,6 @@ fun LumaCameraStudioDialog(
                 }
             }
 
-            // Probe Video dynamic range & resolution capabilities
             runCatching {
                 val caps = Recorder.getVideoCapabilities(info)
                 val dynList = buildList {
@@ -443,17 +545,12 @@ fun LumaCameraStudioDialog(
         }
     }
 
-    // Live hardware controls (no rebind needed)
-    LaunchedEffect(flashMode) {
-        imageCaptureUseCase?.flashMode = flashMode
-    }
+    LaunchedEffect(flashMode) { imageCaptureUseCase?.flashMode = flashMode }
     LaunchedEffect(torchEnabled, boundCamera) {
         runCatching { boundCamera?.cameraControl?.enableTorch(torchEnabled) }
     }
     LaunchedEffect(zoomRatio, boundCamera) {
-        runCatching {
-            boundCamera?.cameraControl?.setZoomRatio(zoomRatio.coerceIn(minZoom, maxZoom))
-        }
+        runCatching { boundCamera?.cameraControl?.setZoomRatio(zoomRatio.coerceIn(minZoom, maxZoom)) }
     }
     LaunchedEffect(evIndex, boundCamera) {
         if (evMax > evMin) {
@@ -470,8 +567,8 @@ fun LumaCameraStudioDialog(
 
     fun triggerShutterFlash() {
         scope.launch {
-            shutterFlashAlpha = 0.72f
-            delay(65L)
+            shutterFlashAlpha = 0.70f
+            delay(60L)
             shutterFlashAlpha = 0f
         }
     }
@@ -633,7 +730,8 @@ fun LumaCameraStudioDialog(
             dismissOnClickOutside = false
         )
     ) {
-        LumaEdgeToEdgeDialogWindowEffect()
+        // Force pure transparent black status & nav bars with crisp white system icons!
+        LumaEdgeToEdgeDialogWindowEffect(forceDarkSystemBars = true)
         BackHandler {
             if (activeRecording != null) {
                 runCatching { activeRecording?.stop() }
@@ -643,54 +741,58 @@ fun LumaCameraStudioDialog(
         }
 
         val density = LocalDensity.current
+        // Guaranteed reliable system bar insets even on OEM ROMs where Dialog WindowInsets report 0dp!
+        val composeStatusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val composeNavBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val (activityTopDp, activityBottomDp) = remember(context, density) {
+            val decor = context.findHostActivity()?.window?.decorView
+            val rootInsets = decor?.let { ViewCompat.getRootWindowInsets(it) }
+            val topPx = rootInsets?.getInsets(WindowInsetsCompat.Type.statusBars())?.top ?: 0
+            val botPx = rootInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+            with(density) { topPx.toDp() to botPx.toDp() }
+        }
+        val safeTopPadding = maxOf(composeStatusTop, activityTopDp, 12.dp)
+        val safeBottomPadding = maxOf(composeNavBottom, activityBottomDp, 22.dp)
+
         val opticalPresets = remember(minZoom, maxZoom) {
             CameraOpticsMath.deriveOpticalPresets(minZoom, maxZoom)
         }
-        val currentEqMm = remember(zoomRatio, baseEqFocalMm) {
-            CameraOpticsMath.computeEquivalentMm(zoomRatio, baseEqFocalMm)
-        }
 
-        // Structured non-overlapping Column guarantees the bottom shutter, flip button, and zoom wheel
-        // are NEVER truncated on any screen aspect ratio, foldable, or gesture navigation bar!
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .statusBarsPadding()
-                .navigationBarsPadding()
+                .padding(top = safeTopPadding, bottom = safeBottomPadding)
         ) {
-            // 1. Top Pro Instrument Strip
-            Column(
+            // 1. Sleek Single-Row Flagship Top Bar
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                IconButton(
+                    onClick = { if (!isCapturing && activeRecording == null) onDismiss() },
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .testTag("camera_studio_close_btn")
                 ) {
-                    IconButton(
-                        onClick = { if (!isCapturing && activeRecording == null) onDismiss() },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .testTag("camera_studio_close_btn")
-                    ) {
-                        Icon(LumaIcons.Close, contentDescription = "关闭相机", tint = Color.White)
-                    }
+                    Icon(LumaIcons.Close, contentDescription = "关闭相机", tint = Color.White, modifier = Modifier.size(20.dp))
+                }
 
-                    // Center Status / Quick Hardware Controls
-                    if (activeRecording != null) {
-                        val sec = recordingElapsedMs / 1000L
-                        val recPulse = rememberInfiniteTransition(label = "rec_dot_pulse")
-                        val dotAlpha by recPulse.animateFloat(
-                            initialValue = 1f,
-                            targetValue = 0.25f,
-                            animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
-                            label = "rec_dot_alpha"
-                        )
+                // Center unified translucent parameter capsule
+                if (activeRecording != null) {
+                    val sec = recordingElapsedMs / 1000L
+                    val recPulse = rememberInfiniteTransition(label = "rec_dot_pulse")
+                    val dotAlpha by recPulse.animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0.25f,
+                        animationSpec = infiniteRepeatable(tween(550), RepeatMode.Reverse),
+                        label = "rec_dot_alpha"
+                    )
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
@@ -712,177 +814,188 @@ fun LumaCameraStudioDialog(
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                    } else {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (mode != ProCameraMode.VIDEO) {
-                                val flashLabel = when (flashMode) {
-                                    ImageCapture.FLASH_MODE_ON -> "闪光开"
-                                    ImageCapture.FLASH_MODE_OFF -> "闪光关"
-                                    else -> "闪光自动"
-                                }
-                                StudioProChip(
-                                    text = flashLabel,
-                                    active = flashMode == ImageCapture.FLASH_MODE_ON,
-                                    accent = luma.champagne,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        flashMode = when (flashMode) {
-                                            ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
-                                            ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
-                                            else -> ImageCapture.FLASH_MODE_AUTO
-                                        }
-                                    }
-                                )
-                            } else {
-                                StudioProChip(
-                                    text = if (torchEnabled) "补光开" else "补光关",
-                                    active = torchEnabled,
-                                    accent = luma.champagne,
-                                    onClick = { torchEnabled = !torchEnabled }
-                                )
-                                StudioProChip(
-                                    text = if (micEnabled && hasAudioPermission) "收音开" else "静音",
-                                    active = micEnabled && hasAudioPermission,
-                                    accent = luma.incomeGreen,
-                                    onClick = {
-                                        if (!hasAudioPermission) {
-                                            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                                        } else {
-                                            micEnabled = !micEnabled
-                                        }
-                                    }
-                                )
-                            }
-
-                            StudioProChip(
-                                text = "网格",
-                                active = showGrid,
-                                accent = Color.White,
-                                onClick = { showGrid = !showGrid }
-                            )
-
-                            if (evMax > evMin) {
-                                StudioProChip(
-                                    text = if (evIndex == 0) "EV" else String.format(Locale.US, "EV %+d", evIndex),
-                                    active = evPanelOpen || evIndex != 0,
-                                    accent = luma.champagne,
-                                    onClick = { evPanelOpen = !evPanelOpen }
-                                )
-                            }
-                        }
                     }
-
-                    // 1-Tap OEM System Camera Handoff
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(Color.White.copy(alpha = 0.12f))
-                            .border(0.75.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
-                            .clickable(enabled = activeRecording == null && !isCapturing) {
-                                val isVid = mode == ProCameraMode.VIDEO
-                                onDismiss()
-                                onFallbackSystemCamera(isVid)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
-                            .testTag("camera_studio_system_fallback"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "系统相机",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
-
-                // Secondary Pro Parameter Strip (Aspect Ratio OR Video Quality + FPS + HDR)
-                if (activeRecording == null) {
+                } else {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.08f))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.14f), CircleShape)
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (mode != ProCameraMode.VIDEO) {
-                            PhotoAspectOption.entries.forEach { opt ->
-                                StudioProChip(
-                                    text = opt.label,
-                                    active = photoAspect == opt,
-                                    accent = luma.champagne,
-                                    onClick = { photoAspect = opt }
-                                )
+                            // Flash cycle
+                            val flashLabel = when (flashMode) {
+                                ImageCapture.FLASH_MODE_ON -> "闪光开"
+                                ImageCapture.FLASH_MODE_OFF -> "闪光关"
+                                else -> "自动闪光"
                             }
-                            if (mode == ProCameraMode.LIVE) {
-                                StudioProChip(
-                                    text = "LIVE 动态照片 · 约1.1秒",
-                                    active = true,
-                                    accent = luma.champagne,
-                                    onClick = {}
-                                )
-                            }
+                            StudioProChip(
+                                text = flashLabel,
+                                active = flashMode == ImageCapture.FLASH_MODE_ON,
+                                accent = luma.champagne,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    flashMode = when (flashMode) {
+                                        ImageCapture.FLASH_MODE_AUTO -> ImageCapture.FLASH_MODE_ON
+                                        ImageCapture.FLASH_MODE_ON -> ImageCapture.FLASH_MODE_OFF
+                                        else -> ImageCapture.FLASH_MODE_AUTO
+                                    }
+                                }
+                            )
+
+                            // Native 25MP / High-Res Output Selector Pill
+                            val tierLabel = activePhotoTier?.label ?: "25MP"
+                            StudioProChip(
+                                text = tierLabel,
+                                active = (activePhotoTier?.megaPixels ?: 0) >= 20,
+                                accent = luma.champagne,
+                                onClick = {
+                                    if (photoResTiers.size > 1) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        selectedPhotoResIdx = (selectedPhotoResIdx + 1) % photoResTiers.size
+                                        val next = photoResTiers[selectedPhotoResIdx]
+                                        onShowToast("已切换至原生 ${next.label}（${next.width}×${next.height}）输出", false)
+                                    } else {
+                                        val cur = activePhotoTier
+                                        if (cur != null) {
+                                            onShowToast("当前镜头最高原生直出 ${cur.label}（${cur.width}×${cur.height}）", false)
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("camera_studio_mp_chip")
+                            )
+
+                            // Aspect Ratio toggle
+                            StudioProChip(
+                                text = photoAspect.label,
+                                active = photoAspect == PhotoAspectOption.RATIO_16_9,
+                                accent = luma.champagne,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    photoAspect = if (photoAspect == PhotoAspectOption.RATIO_4_3) {
+                                        PhotoAspectOption.RATIO_16_9
+                                    } else {
+                                        PhotoAspectOption.RATIO_4_3
+                                    }
+                                }
+                            )
                         } else {
-                            // Video Resolution
-                            supportedQualities.forEach { qOpt ->
+                            // Video Resolution toggle
+                            StudioProChip(
+                                text = videoQuality.label,
+                                active = videoQuality == VideoQualityOption.UHD,
+                                accent = luma.champagne,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val idx = supportedQualities.indexOf(videoQuality)
+                                    videoQuality = supportedQualities[(idx + 1) % supportedQualities.size]
+                                }
+                            )
+                            // Video FPS toggle (24 / 30 / 60 fps)
+                            StudioProChip(
+                                text = "${videoFps}fps",
+                                active = videoFps >= 60,
+                                accent = luma.incomeGreen,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val idx = supportedFpsOptions.indexOf(videoFps)
+                                    videoFps = supportedFpsOptions[(idx + 1) % supportedFpsOptions.size]
+                                },
+                                modifier = Modifier.testTag("camera_studio_fps_$videoFps")
+                            )
+                            if (supportedHdrOptions.size > 1) {
                                 StudioProChip(
-                                    text = qOpt.label,
-                                    active = videoQuality == qOpt,
-                                    accent = Color.White,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        videoQuality = qOpt
-                                    }
-                                )
-                            }
-                            Spacer(Modifier.width(2.dp))
-                            // Video Frame Rate (24 / 30 / 60 fps)
-                            supportedFpsOptions.forEach { fpsOpt ->
-                                StudioProChip(
-                                    text = "${fpsOpt}fps",
-                                    active = videoFps == fpsOpt,
-                                    accent = luma.incomeGreen,
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        videoFps = fpsOpt
-                                    },
-                                    modifier = Modifier.testTag("camera_studio_fps_$fpsOpt")
-                                )
-                            }
-                            Spacer(Modifier.width(2.dp))
-                            // Video HDR Format
-                            supportedHdrOptions.forEach { hdrOpt ->
-                                StudioProChip(
-                                    text = hdrOpt.label,
-                                    active = videoHdr == hdrOpt,
+                                    text = videoHdr.label,
+                                    active = videoHdr != VideoHdrOption.SDR,
                                     accent = luma.champagne,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        videoHdr = hdrOpt
+                                        val idx = supportedHdrOptions.indexOf(videoHdr)
+                                        videoHdr = supportedHdrOptions[(idx + 1) % supportedHdrOptions.size]
                                     }
                                 )
                             }
+                            StudioProChip(
+                                text = if (torchEnabled) "补光" else "关灯",
+                                active = torchEnabled,
+                                accent = luma.champagne,
+                                onClick = { torchEnabled = !torchEnabled }
+                            )
+                            StudioProChip(
+                                text = if (micEnabled && hasAudioPermission) "收音" else "静音",
+                                active = micEnabled && hasAudioPermission,
+                                accent = luma.incomeGreen,
+                                onClick = {
+                                    if (!hasAudioPermission) {
+                                        audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    } else {
+                                        micEnabled = !micEnabled
+                                    }
+                                }
+                            )
+                        }
+
+                        StudioProChip(
+                            text = "网格",
+                            active = showGrid,
+                            accent = Color.White,
+                            onClick = { showGrid = !showGrid }
+                        )
+
+                        if (evMax > evMin) {
+                            StudioProChip(
+                                text = if (evIndex == 0) "EV" else String.format(Locale.US, "EV%+d", evIndex),
+                                active = evPanelOpen || evIndex != 0,
+                                accent = luma.champagne,
+                                onClick = { evPanelOpen = !evPanelOpen }
+                            )
                         }
                     }
                 }
+
+                // Right compact System Camera trigger
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.10f))
+                        .border(0.7.dp, Color.White.copy(alpha = 0.20f), CircleShape)
+                        .clickable(enabled = activeRecording == null && !isCapturing) {
+                            val isVid = mode == ProCameraMode.VIDEO
+                            onDismiss()
+                            onFallbackSystemCamera(isVid)
+                        }
+                        .padding(horizontal = 11.dp, vertical = 8.dp)
+                        .testTag("camera_studio_system_fallback"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "原相机",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
 
-            // 2. Weight(1f) Rounded Live Viewfinder (Pinch-to-Zoom + Tap-to-Focus + 3x3 Grid + EV Slider + Focal HUD)
+            // 2. Weight(1f) Rounded Live Viewfinder + Integrated Curved Rotary Arc Zoom Wheel
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .padding(horizontal = 6.dp)
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(Color(0xFF0A0A0C))
                     .pointerInput(boundCamera) {
                         detectTransformGestures { _, _, zoomChange, _ ->
                             if (abs(zoomChange - 1f) > 0.002f) {
                                 zoomRatio = (currentZoom * zoomChange).coerceIn(currentMinZoom, currentMaxZoom)
+                                externalDialTriggerMs = System.currentTimeMillis()
                             }
                         }
                     }
@@ -907,7 +1020,7 @@ fun LumaCameraStudioDialog(
                 // Rule-of-Thirds Pro Composition Grid
                 if (showGrid) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val gridColor = Color.White.copy(alpha = 0.22f)
+                        val gridColor = Color.White.copy(alpha = 0.20f)
                         val stroke = 0.75.dp.toPx()
                         val thirdW = size.width / 3f
                         val thirdH = size.height / 3f
@@ -915,6 +1028,34 @@ fun LumaCameraStudioDialog(
                         drawLine(gridColor, Offset(thirdW * 2f, 0f), Offset(thirdW * 2f, size.height), stroke)
                         drawLine(gridColor, Offset(0f, thirdH), Offset(size.width, thirdH), stroke)
                         drawLine(gridColor, Offset(0f, thirdH * 2f), Offset(size.width, thirdH * 2f), stroke)
+                    }
+                }
+
+                // Subtle Top-Left Live Spec Badge (25MP / LIVE / Video Spec)
+                if (activeRecording == null) {
+                    val specText = when (mode) {
+                        ProCameraMode.VIDEO -> "${videoQuality.label} · ${videoFps}fps · ${videoHdr.label}"
+                        ProCameraMode.LIVE -> "LIVE 动态 · ${activePhotoTier?.label ?: "高清"}"
+                        ProCameraMode.PHOTO -> activePhotoTier?.let { "${it.label} 原生 · ${photoAspect.label}" } ?: photoAspect.label
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.44f))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = specText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = luma.champagne,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
 
@@ -946,20 +1087,20 @@ fun LumaCameraStudioDialog(
                     }
                 }
 
-                // EV Exposure Compensation Bar (Overlay at top of viewfinder when toggled)
+                // EV Exposure Compensation Bar
                 androidx.compose.animation.AnimatedVisibility(
                     visible = evPanelOpen && evMax > evMin,
                     enter = fadeIn(tween(150)),
                     exit = fadeOut(tween(120)),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 10.dp, start = 16.dp, end = 16.dp)
+                        .padding(top = 42.dp, start = 16.dp, end = 16.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
-                            .background(Color.Black.copy(alpha = 0.66f))
+                            .background(Color.Black.copy(alpha = 0.72f))
                             .border(0.7.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -994,48 +1135,25 @@ fun LumaCameraStudioDialog(
                     }
                 }
 
-                // Floating 35mm-eq Focal Length & Live Specs HUD at bottom of viewfinder
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 10.dp)
-                        .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.58f))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.20f), CircleShape)
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
-                ) {
-                    Text(
-                        text = "${currentEqMm}mm",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        color = luma.champagne,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "·",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.55f)
-                    )
-                    Text(
-                        text = CameraOpticsMath.formatZoomLabel(zoomRatio),
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    if (mode == ProCameraMode.VIDEO) {
-                        Text(
-                            text = "· ${videoQuality.label} ${videoFps}fps",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = Color.White.copy(alpha = 0.80f)
-                        )
-                    }
-                }
+                // Curved Semi-Circular Rotary Arc Zoom Dial floating cleanly at bottom of viewfinder!
+                LumaArcZoomDialOverlay(
+                    zoomRatio = zoomRatio,
+                    minZoom = minZoom,
+                    maxZoom = maxZoom,
+                    baseEqFocalMm = baseEqFocalMm,
+                    presets = opticalPresets,
+                    accentColor = luma.champagne,
+                    externalDialTriggerMs = externalDialTriggerMs,
+                    onZoomChange = { nextZoom ->
+                        zoomRatio = nextZoom.coerceIn(minZoom, maxZoom)
+                    },
+                    modifier = Modifier.align(Alignment.BottomCenter)
+                )
 
-                // Brief shutter blink feedback on capture
+                // Brief shutter blink feedback
                 val animatedFlashAlpha by animateFloatAsState(
                     targetValue = shutterFlashAlpha,
-                    animationSpec = tween(durationMillis = 90),
+                    animationSpec = tween(durationMillis = 85),
                     label = "shutter_flash_alpha"
                 )
                 if (animatedFlashAlpha > 0.01f) {
@@ -1047,32 +1165,19 @@ fun LumaCameraStudioDialog(
                 }
             }
 
-            // 3. Guaranteed-Visible Bottom Pro Control Deck (Zoom Dial Wheel + Mode Strip + Shutter Row)
+            // 3. Compact, Guaranteed-Visible Bottom Deck (Mode Strip + Full Shutter Row with Generous Clearance)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Black)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Hardware-Probed Optical Stops + Interactive Focal-Length Zoom Wheel
-                LumaFocalZoomWheel(
-                    zoomRatio = zoomRatio,
-                    minZoom = minZoom,
-                    maxZoom = maxZoom,
-                    baseEqFocalMm = baseEqFocalMm,
-                    presets = opticalPresets,
-                    accentColor = luma.champagne,
-                    onZoomChange = { nextZoom ->
-                        zoomRatio = nextZoom.coerceIn(minZoom, maxZoom)
-                    }
-                )
-
                 // Mode Switcher (拍照 · 实况 · 录像)
                 if (activeRecording == null) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(18.dp),
+                        horizontalArrangement = Arrangement.spacedBy(22.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         ProCameraMode.entries.forEach { m ->
@@ -1114,15 +1219,14 @@ fun LumaCameraStudioDialog(
                     }
                 }
 
-                // Bottom Shutter Row (Guaranteed 48dp+ touch targets, never clipped!)
+                // Bottom Shutter Row (Guaranteed 100% visible above gesture navigation bar)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left quick button: Toggle System OEM Camera directly
                     IconButton(
                         onClick = {
                             if (activeRecording == null && !isCapturing) {
@@ -1132,6 +1236,7 @@ fun LumaCameraStudioDialog(
                             }
                         },
                         modifier = Modifier
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.13f))
                     ) {
@@ -1143,14 +1248,13 @@ fun LumaCameraStudioDialog(
                         )
                     }
 
-                    // Center Morphing Pro Shutter / Video Record Button
                     val innerCorner by animateDpAsState(
-                        targetValue = if (mode == ProCameraMode.VIDEO && activeRecording != null) 8.dp else 32.dp,
+                        targetValue = if (mode == ProCameraMode.VIDEO && activeRecording != null) 8.dp else 30.dp,
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                         label = "shutter_corner"
                     )
                     val innerSize by animateDpAsState(
-                        targetValue = if (mode == ProCameraMode.VIDEO && activeRecording != null) 26.dp else 54.dp,
+                        targetValue = if (mode == ProCameraMode.VIDEO && activeRecording != null) 26.dp else 56.dp,
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                         label = "shutter_size"
                     )
@@ -1158,7 +1262,7 @@ fun LumaCameraStudioDialog(
 
                     Box(
                         modifier = Modifier
-                            .size(68.dp)
+                            .size(70.dp)
                             .graphicsLayer {
                                 scaleX = shutterScale.value
                                 scaleY = shutterScale.value
@@ -1167,7 +1271,7 @@ fun LumaCameraStudioDialog(
                             .border(3.dp, Color.White, CircleShape)
                             .clickable(enabled = !isCapturing) {
                                 scope.launch {
-                                    shutterScale.animateTo(0.88f, tween(65))
+                                    shutterScale.animateTo(0.88f, tween(60))
                                     shutterScale.animateTo(1f, spring(0.55f, Spring.StiffnessMedium))
                                 }
                                 if (mode == ProCameraMode.VIDEO) {
@@ -1201,7 +1305,6 @@ fun LumaCameraStudioDialog(
                         }
                     }
 
-                    // Right button: Flip Front / Back Camera
                     IconButton(
                         onClick = {
                             if (activeRecording == null) {
@@ -1210,6 +1313,7 @@ fun LumaCameraStudioDialog(
                             }
                         },
                         modifier = Modifier
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.13f))
                             .testTag("camera_studio_flip_btn")
@@ -1227,148 +1331,6 @@ fun LumaCameraStudioDialog(
     }
 }
 
-/**
- * Tactile Optical Focal-Length Zoom Wheel (焦段轮盘):
- * - Top row: Hardware-probed lens presets (e.g., 0.6x / 1x / 2x / 3x / 5x) adapted to the actual phone.
- * - Bottom precision ruler: Swipe left/right to smoothly scrub zoom logarithmically across [minZoom..maxZoom],
- *   with crisp haptic detents as you cross major focal stops!
- */
-@Composable
-private fun LumaFocalZoomWheel(
-    zoomRatio: Float,
-    minZoom: Float,
-    maxZoom: Float,
-    baseEqFocalMm: Float,
-    presets: List<Float>,
-    accentColor: Color,
-    onZoomChange: (Float) -> Unit
-) {
-    val haptic = LocalHapticFeedback.current
-    val currentZoom by rememberUpdatedState(zoomRatio)
-    val currentMin by rememberUpdatedState(minZoom)
-    val currentMax by rememberUpdatedState(maxZoom)
-    var lastHapticTick by remember { mutableIntStateOf(-1) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("camera_studio_zoom_wheel"),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        // Hardware-adapted quick focal preset pills
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            presets.forEach { preset ->
-                val active = abs(zoomRatio - preset) < (if (preset < 1f) 0.14f else 0.22f)
-                val eqMm = CameraOpticsMath.computeEquivalentMm(preset, baseEqFocalMm)
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (active) accentColor else Color.White.copy(alpha = 0.13f))
-                        .border(
-                            width = 0.7.dp,
-                            color = if (active) accentColor else Color.White.copy(alpha = 0.16f),
-                            shape = CircleShape
-                        )
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onZoomChange(preset.coerceIn(minZoom, maxZoom))
-                        }
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (active) "${eqMm}mm" else CameraOpticsMath.formatZoomLabel(preset),
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = if (active) Color.Black else Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        // Precision Horizontal Dial Wheel Ruler
-        if (maxZoom > minZoom + 0.05f) {
-            val fraction = CameraOpticsMath.zoomToWheelFraction(zoomRatio, minZoom, maxZoom)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color.White.copy(alpha = 0.07f))
-                    .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-                    .pointerInput(minZoom, maxZoom) {
-                        detectHorizontalDragGestures { change, dragAmount ->
-                            change.consume()
-                            val curFrac = CameraOpticsMath.zoomToWheelFraction(currentZoom, currentMin, currentMax)
-                            // Dragging left zooms in (like rotating a physical lens ring clockwise)
-                            val deltaFrac = -dragAmount / (size.width.toFloat().coerceAtLeast(180f) * 1.15f)
-                            val nextFrac = (curFrac + deltaFrac).coerceIn(0f, 1f)
-                            val nextZoom = CameraOpticsMath.wheelFractionToZoom(nextFrac, currentMin, currentMax)
-                            val tickBucket = (nextFrac * 36f).roundToInt()
-                            if (tickBucket != lastHapticTick) {
-                                lastHapticTick = tickBucket
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onZoomChange(nextZoom)
-                        }
-                    }
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val centerX = size.width / 2f
-                    val totalTicks = 48
-                    val spanPx = size.width * 1.25f
-                    val activeOffsetPx = fraction * spanPx
-
-                    for (i in 0..totalTicks) {
-                        val tickFrac = i / totalTicks.toFloat()
-                        val x = centerX + (tickFrac * spanPx - activeOffsetPx)
-                        if (x < 6f || x > size.width - 6f) continue
-
-                        val edgeFade = (1f - abs(x - centerX) / (size.width * 0.52f)).coerceIn(0.08f, 1f)
-                        val isMajor = i % 6 == 0
-                        val tickH = if (isMajor) size.height * 0.46f else size.height * 0.25f
-                        val yTop = (size.height - tickH) / 2f
-
-                        drawLine(
-                            color = Color.White.copy(alpha = (if (isMajor) 0.78f else 0.38f) * edgeFade),
-                            start = Offset(x, yTop),
-                            end = Offset(x, yTop + tickH),
-                            strokeWidth = if (isMajor) 1.6.dp.toPx() else 1.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-
-                    // Center Golden Optical Alignment Needle
-                    drawLine(
-                        color = accentColor,
-                        start = Offset(centerX, 3.dp.toPx()),
-                        end = Offset(centerX, size.height - 3.dp.toPx()),
-                        strokeWidth = 2.2.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-
-                    // Subtle side vignette gradient inside dial
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0f to Color.Black.copy(alpha = 0.55f),
-                            0.18f to Color.Transparent,
-                            0.82f to Color.Transparent,
-                            1f to Color.Black.copy(alpha = 0.55f)
-                        )
-                    )
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun StudioProChip(
     text: String,
@@ -1379,12 +1341,12 @@ private fun StudioProChip(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(11.dp))
-            .background(if (active) accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.10f))
+            .clip(CircleShape)
+            .background(if (active) accent.copy(alpha = 0.24f) else Color.Transparent)
             .border(
-                width = if (active) 0.95.dp else 0.65.dp,
-                color = if (active) accent.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.20f),
-                shape = RoundedCornerShape(11.dp)
+                width = if (active) 0.9.dp else 0.dp,
+                color = if (active) accent.copy(alpha = 0.80f) else Color.Transparent,
+                shape = CircleShape
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 9.dp, vertical = 5.dp),
@@ -1392,8 +1354,11 @@ private fun StudioProChip(
     ) {
         Text(
             text = text,
-            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-            color = if (active) accent else Color.White,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontFeatureSettings = "tnum"
+            ),
+            color = if (active) accent else Color.White.copy(alpha = 0.88f),
             fontWeight = FontWeight.SemiBold,
             maxLines = 1
         )
