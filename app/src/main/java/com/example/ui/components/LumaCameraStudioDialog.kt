@@ -8,6 +8,7 @@ import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
 import android.os.Build
@@ -207,10 +208,27 @@ fun LumaCameraStudioDialog(
     var videoFps by remember { mutableIntStateOf(30) }
     var micEnabled by remember { mutableStateOf(true) }
 
-    // Hardware-probed native 25MP / high-res still output tiers
+    // Hardware-probed native 25MP / 50MP / 1亿 / 2亿 high-res still output tiers + default Ultra HDR
     var photoResTiers by remember { mutableStateOf<List<PhotoResolutionTier>>(emptyList()) }
     var selectedPhotoResIdx by remember { mutableIntStateOf(-1) }
+    var sensorNativeMaxMp by remember { mutableIntStateOf(0) }
+    var hdrPhotoEnabled by remember { mutableStateOf(true) }
+    var ultraHdrSupported by remember { mutableStateOf(false) }
     val activePhotoTier = photoResTiers.getOrNull(selectedPhotoResIdx)
+
+    // In-camera floating glass toast (NEVER hidden behind the Dialog window!)
+    var cameraHudToast by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var cameraHudToastSeq by remember { mutableLongStateOf(0L) }
+    fun showCameraToast(msg: String, isWarning: Boolean = false) {
+        cameraHudToast = msg to isWarning
+        cameraHudToastSeq = System.currentTimeMillis()
+    }
+    LaunchedEffect(cameraHudToastSeq) {
+        if (cameraHudToast != null) {
+            delay(2600L)
+            cameraHudToast = null
+        }
+    }
 
     // Hardware-probed optical & exposure parameters
     var zoomRatio by remember { mutableFloatStateOf(1f) }
@@ -218,6 +236,7 @@ fun LumaCameraStudioDialog(
     var maxZoom by remember { mutableFloatStateOf(4f) }
     var baseEqFocalMm by remember { mutableFloatStateOf(24f) }
     var supportedFpsOptions by remember { mutableStateOf(listOf(30)) }
+    var availableFpsRanges by remember { mutableStateOf<List<Pair<Int, Int>>>(emptyList()) }
     var supportedQualities by remember { mutableStateOf(listOf(VideoQualityOption.FHD, VideoQualityOption.HD)) }
     var supportedHdrOptions by remember { mutableStateOf(listOf(VideoHdrOption.SDR)) }
     var liveSupportedOnLens by remember { mutableStateOf(true) }
@@ -252,13 +271,14 @@ fun LumaCameraStudioDialog(
         hasAudioPermission = granted
         if (!granted) {
             micEnabled = false
-            onShowToast("未授予麦克风权限，视频将静音录制", true)
+            showCameraToast("未授予麦克风权限，视频将静音录制", true)
         }
     }
 
     val previewView = remember {
         PreviewView(context).apply {
-            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+            // PERFORMANCE uses dedicated hardware SurfaceView: sharper, lower latency & 120Hz-friendly
+            implementationMode = PreviewView.ImplementationMode.PERFORMANCE
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
@@ -292,8 +312,8 @@ fun LumaCameraStudioDialog(
         selectedPhotoResIdx = -1
     }
 
-    // Bind CameraX whenever camera configuration changes & probe REAL Camera2 optical + 25MP specs
-    LaunchedEffect(mode, useFrontCamera, photoAspect, selectedPhotoResIdx, videoQuality, videoHdr, videoFps) {
+    // Bind CameraX whenever camera configuration changes & probe REAL Camera2 optical, HDR & high-pixel specs
+    LaunchedEffect(mode, useFrontCamera, photoAspect, selectedPhotoResIdx, hdrPhotoEnabled, videoQuality, videoHdr, videoFps) {
         val provider = runCatching {
             val future = ProcessCameraProvider.getInstance(context)
             suspendCancellableCoroutine<ProcessCameraProvider> { cont ->
@@ -309,26 +329,93 @@ fun LumaCameraStudioDialog(
         }.getOrNull() ?: return@LaunchedEffect
 
         val selector = if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val matchingInfo = runCatching { selector.filter(provider.availableCameraInfos).firstOrNull() }.getOrNull()
 
-        // Pre-probe Camera2 JPEG sizes (including API 31+ MAXIMUM_RESOLUTION for native 25MP/50MP!)
+        // Pre-probe Camera2 JPEG + HighRes + JPEG_R + API 31+ MAXIMUM_RESOLUTION + OIS/EIS/UltraHDR capabilities
         var resolvedTier: PhotoResolutionTier? = activePhotoTier
-        if (mode != ProCameraMode.VIDEO) {
+        var supportsUltraHdrOnLens = false
+        var supportsOisOnLens = false
+        var supportsHdrSceneMode = false
+        var supportsPreviewStab = false
+        var supportsVideoStab = false
+        var probedFpsRangePairs: List<Pair<Int, Int>> = availableFpsRanges
+
+        if (matchingInfo != null) {
             runCatching {
-                val matchingInfo = selector.filter(provider.availableCameraInfos).firstOrNull()
-                if (matchingInfo != null) {
-                    val c2 = Camera2CameraInfo.from(matchingInfo)
-                    val stdMap = c2.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-                    val stdSizes = stdMap?.getOutputSizes(ImageFormat.JPEG)
-                        ?.map { it.width to it.height }
-                        .orEmpty()
-                    val maxResSizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val maxMap = c2.getCameraCharacteristic(
-                            CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION
+                val imgCaps = ImageCapture.getImageCaptureCapabilities(matchingInfo)
+                supportsUltraHdrOnLens = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+                    imgCaps.supportedOutputFormats.contains(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR)
+                ultraHdrSupported = supportsUltraHdrOnLens
+            }
+            runCatching {
+                supportsPreviewStab = Preview.getPreviewCapabilities(matchingInfo).isStabilizationSupported
+            }
+            runCatching {
+                supportsVideoStab = Recorder.getVideoCapabilities(matchingInfo).isStabilizationSupported
+            }
+            runCatching {
+                val c2 = Camera2CameraInfo.from(matchingInfo)
+                val oisModes = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_OPTICAL_STABILIZATION)
+                supportsOisOnLens = oisModes?.contains(CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON) == true
+                val sceneModes = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AVAILABLE_SCENE_MODES)
+                supportsHdrSceneMode = sceneModes?.contains(CameraMetadata.CONTROL_SCENE_MODE_HDR) == true
+
+                val fpsRanges = c2.getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                probedFpsRangePairs = fpsRanges?.map { it.lower to it.upper }.orEmpty()
+                availableFpsRanges = probedFpsRangePairs
+
+                val activeArray = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                if (activeArray != null) {
+                    sensorNativeMaxMp = ((activeArray.width.toLong() * activeArray.height.toLong()) / 1_000_000.0).roundToInt()
+                }
+
+                if (mode != ProCameraMode.VIDEO) {
+                    val stdSizes = mutableListOf<Pair<Int, Int>>()
+                    val maxResSizes = mutableListOf<Pair<Int, Int>>()
+
+                    fun harvestMap(map: android.hardware.camera2.params.StreamConfigurationMap?, target: MutableList<Pair<Int, Int>>) {
+                        if (map == null) return
+                        map.getOutputSizes(ImageFormat.JPEG)?.forEach { target.add(it.width to it.height) }
+                        map.getHighResolutionOutputSizes(ImageFormat.JPEG)?.forEach { target.add(it.width to it.height) }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            runCatching {
+                                map.getOutputSizes(ImageFormat.JPEG_R)?.forEach { target.add(it.width to it.height) }
+                                map.getHighResolutionOutputSizes(ImageFormat.JPEG_R)?.forEach { target.add(it.width to it.height) }
+                            }
+                        }
+                    }
+
+                    harvestMap(c2.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP), stdSizes)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        harvestMap(
+                            c2.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION),
+                            maxResSizes
                         )
-                        maxMap?.getOutputSizes(ImageFormat.JPEG)
-                            ?.map { it.width to it.height }
-                            .orEmpty()
-                    } else emptyList()
+                    }
+
+                    // Also inspect physical sensor characteristics for multi-cam logical devices exposing higher native MP
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        runCatching {
+                            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+                            val mainChars = cm?.getCameraCharacteristics(c2.cameraId)
+                            mainChars?.physicalCameraIds?.forEach { physId ->
+                                runCatching {
+                                    val pChars = cm.getCameraCharacteristics(physId)
+                                    val pArr = pChars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+                                    if (pArr != null) {
+                                        val pMp = ((pArr.width.toLong() * pArr.height.toLong()) / 1_000_000.0).roundToInt()
+                                        if (pMp > sensorNativeMaxMp) sensorNativeMaxMp = pMp
+                                    }
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                        harvestMap(
+                                            pChars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION),
+                                            maxResSizes
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
 
                     val tiers = CameraOpticsMath.selectPhotoResolutionTiers(
                         standardJpegSizes = stdSizes,
@@ -337,7 +424,6 @@ fun LumaCameraStudioDialog(
                     )
                     photoResTiers = tiers
                     if (selectedPhotoResIdx !in tiers.indices) {
-                        // Prefer native 25MP automatically when the sensor exposes it!
                         val defaultIdx = tiers.indexOfFirst { it.isNative25Mp }
                             .takeIf { it >= 0 }
                             ?: tiers.lastIndex.coerceAtLeast(0)
@@ -358,6 +444,7 @@ fun LumaCameraStudioDialog(
             .build()
 
         val imageResSelector = ResolutionSelector.Builder()
+            .setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
             .setAspectRatioStrategy(
                 AspectRatioStrategy(photoAspect.ratio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
             )
@@ -374,40 +461,112 @@ fun LumaCameraStudioDialog(
             }
             .build()
 
-        val preview = Preview.Builder()
+        val previewBuilder = Preview.Builder()
             .setResolutionSelector(previewResSelector)
+            .apply {
+                if (supportsPreviewStab && mode == ProCameraMode.VIDEO) {
+                    setPreviewStabilizationEnabled(true)
+                }
+            }
+        val preview = previewBuilder
             .build()
             .also { it.surfaceProvider = previewView.surfaceProvider }
 
-        val imgCapBuilder = ImageCapture.Builder()
-            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .setJpegQuality(97)
-            .setFlashMode(flashMode)
-            .setResolutionSelector(imageResSelector)
+        fun buildImageCapture(allowUltraHdr: Boolean, allowMaxResMode: Boolean): ImageCapture {
+            val builder = ImageCapture.Builder()
+                .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                .setJpegQuality(98)
+                .setFlashMode(flashMode)
+                .setResolutionSelector(imageResSelector)
 
-        // Engage Android 12+ Maximum Resolution Sensor Pixel Mode when 25MP/50MP comes from MAX_RES stream map
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && resolvedTier?.usesMaximumResolutionMode == true) {
-            runCatching {
-                Camera2Interop.Extender(imgCapBuilder).setCaptureRequestOption(
-                    CaptureRequest.SENSOR_PIXEL_MODE,
-                    CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
-                )
+            if (allowUltraHdr && hdrPhotoEnabled && supportsUltraHdrOnLens &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            ) {
+                runCatching { builder.setOutputFormat(ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR) }
             }
-        }
-        val imgCap = imgCapBuilder.build()
 
-        fun buildVideoCap(quality: Quality, dynRange: DynamicRange, fps: Int): VideoCapture<Recorder> {
+            runCatching {
+                val ext = Camera2Interop.Extender(builder)
+                ext.setCaptureRequestOption(CaptureRequest.EDGE_MODE, CameraMetadata.EDGE_MODE_HIGH_QUALITY)
+                ext.setCaptureRequestOption(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY)
+                ext.setCaptureRequestOption(
+                    CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+                    CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_HIGH_QUALITY
+                )
+                ext.setCaptureRequestOption(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_HIGH_QUALITY)
+                ext.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                if (supportsOisOnLens) {
+                    ext.setCaptureRequestOption(
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    )
+                }
+                if (hdrPhotoEnabled && !supportsUltraHdrOnLens && supportsHdrSceneMode) {
+                    ext.setCaptureRequestOption(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_USE_SCENE_MODE)
+                    ext.setCaptureRequestOption(CaptureRequest.CONTROL_SCENE_MODE, CameraMetadata.CONTROL_SCENE_MODE_HDR)
+                }
+                if (allowMaxResMode && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    resolvedTier?.usesMaximumResolutionMode == true
+                ) {
+                    ext.setCaptureRequestOption(
+                        CaptureRequest.SENSOR_PIXEL_MODE,
+                        CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION
+                    )
+                }
+            }
+            return builder.build()
+        }
+
+        val imgCap = buildImageCapture(allowUltraHdr = true, allowMaxResMode = true)
+
+        fun buildVideoCap(quality: Quality, dynRange: DynamicRange, targetFps: Int, isLiveClip: Boolean = false): VideoCapture<Recorder> {
             val qualitySelector = QualitySelector.fromOrderedList(
                 listOf(quality, Quality.FHD, Quality.HD, Quality.LOWEST),
                 FallbackStrategy.lowerQualityOrHigherThan(Quality.SD)
             )
+            // High cinema bitrates so recordings stay razor-sharp without muddy macroblocking
+            val targetBitrate = when {
+                isLiveClip -> 12_000_000
+                quality == Quality.UHD && targetFps >= 60 -> 60_000_000
+                quality == Quality.UHD -> 45_000_000
+                quality == Quality.FHD && targetFps >= 60 -> 26_000_000
+                quality == Quality.FHD -> 18_000_000
+                else -> 10_000_000
+            }
             val recorder = Recorder.Builder()
                 .setQualitySelector(qualitySelector)
+                .setTargetVideoEncodingBitRate(targetBitrate)
                 .build()
-            return VideoCapture.Builder(recorder)
+
+            val (loFps, hiFps) = CameraOpticsMath.pickLockedFpsRange(targetFps, probedFpsRangePairs)
+            val fpsRange = Range(loFps, hiFps)
+
+            val vcBuilder = VideoCapture.Builder(recorder)
                 .setDynamicRange(dynRange)
-                .setTargetFrameRate(Range(fps, fps))
-                .build()
+                .setTargetFrameRate(fpsRange)
+                .apply {
+                    if (supportsVideoStab && !isLiveClip) {
+                        setVideoStabilizationEnabled(true)
+                    }
+                }
+
+            runCatching {
+                val ext = Camera2Interop.Extender(vcBuilder)
+                ext.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, fpsRange)
+                ext.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                // Fast noise reduction keeps ISP pipeline under 16.6ms frame budget for rock-solid 60fps
+                ext.setCaptureRequestOption(
+                    CaptureRequest.NOISE_REDUCTION_MODE,
+                    if (targetFps >= 60) CameraMetadata.NOISE_REDUCTION_MODE_FAST else CameraMetadata.NOISE_REDUCTION_MODE_HIGH_QUALITY
+                )
+                if (supportsOisOnLens) {
+                    ext.setCaptureRequestOption(
+                        CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
+                        CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
+                    )
+                }
+            }
+            return vcBuilder.build()
         }
 
         provider.unbindAll()
@@ -420,29 +579,38 @@ fun LumaCameraStudioDialog(
                 camera = runCatching {
                     provider.bindToLifecycle(lifecycleOwner, selector, preview, imgCap)
                 }.getOrNull() ?: runCatching {
-                    // Graceful fallback if sensor rejected MAX_RES capture session
+                    // Fallback 1: keep Ultra HDR, relax MAX_RES sensor pixel mode
                     provider.unbindAll()
-                    val fallbackImg = ImageCapture.Builder()
-                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                        .setJpegQuality(96)
-                        .setFlashMode(flashMode)
-                        .setResolutionSelector(previewResSelector)
-                        .build()
-                    boundImage = fallbackImg
-                    provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackImg)
+                    val fallbackUltra = buildImageCapture(allowUltraHdr = true, allowMaxResMode = false)
+                    boundImage = fallbackUltra
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackUltra)
+                }.getOrNull() ?: runCatching {
+                    // Fallback 2: standard high-quality SDR JPEG
+                    provider.unbindAll()
+                    val fallbackStd = buildImageCapture(allowUltraHdr = false, allowMaxResMode = false)
+                    boundImage = fallbackStd
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackStd)
                 }.getOrNull()
                 if (boundImage == null) boundImage = imgCap
             }
 
             ProCameraMode.LIVE -> {
-                val liveVidCap = buildVideoCap(Quality.HD, DynamicRange.SDR, 30)
+                // Upgrade Live Photo motion clip to sharp 1080P FHD @ locked 30fps (fallback HD)
+                val liveVidCap = buildVideoCap(Quality.FHD, DynamicRange.SDR, 30, isLiveClip = true)
                 val dualResult = runCatching {
                     provider.bindToLifecycle(lifecycleOwner, selector, preview, imgCap, liveVidCap)
+                }.recoverCatching {
+                    provider.unbindAll()
+                    val safeImg = buildImageCapture(allowUltraHdr = false, allowMaxResMode = false)
+                    val safeLive = buildVideoCap(Quality.HD, DynamicRange.SDR, 30, isLiveClip = true)
+                    boundImage = safeImg
+                    boundVideo = safeLive
+                    provider.bindToLifecycle(lifecycleOwner, selector, preview, safeImg, safeLive)
                 }
                 if (dualResult.isSuccess) {
                     camera = dualResult.getOrNull()
-                    boundImage = imgCap
-                    boundVideo = liveVidCap
+                    if (boundImage == null) boundImage = imgCap
+                    if (boundVideo == null) boundVideo = liveVidCap
                     liveSupportedOnLens = true
                 } else {
                     provider.unbindAll()
@@ -452,7 +620,7 @@ fun LumaCameraStudioDialog(
                         provider.bindToLifecycle(lifecycleOwner, selector, preview, imgCap)
                     }.getOrNull()
                     boundImage = imgCap
-                    onShowToast("当前镜头暂不支持双路实况，已切回高清拍照", true)
+                    showCameraToast("当前镜头暂不支持双路实况，已切回高清拍照", true)
                 }
             }
 
@@ -473,7 +641,7 @@ fun LumaCameraStudioDialog(
                         provider.bindToLifecycle(lifecycleOwner, selector, preview, fallbackVid)
                     }.getOrNull()
                     boundVideo = fallbackVid
-                    onShowToast("当前镜头不支持该规格组合，已自动适配 1080P 30fps", true)
+                    showCameraToast("当前镜头不支持该规格组合，已自动适配 1080P 30fps", true)
                 }
             }
         }
@@ -751,8 +919,8 @@ fun LumaCameraStudioDialog(
             val botPx = rootInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
             with(density) { topPx.toDp() to botPx.toDp() }
         }
-        val safeTopPadding = maxOf(composeStatusTop, activityTopDp, 12.dp)
-        val safeBottomPadding = maxOf(composeNavBottom, activityBottomDp, 22.dp)
+        val safeTopPadding = maxOf(composeStatusTop, activityTopDp, 14.dp)
+        val safeBottomPadding = maxOf(composeNavBottom, activityBottomDp, 32.dp)
 
         val opticalPresets = remember(minZoom, maxZoom) {
             CameraOpticsMath.deriveOpticalPresets(minZoom, maxZoom)
@@ -848,22 +1016,45 @@ fun LumaCameraStudioDialog(
                                 }
                             )
 
-                            // Native 25MP / High-Res Output Selector Pill
+                            // Native Ultra HDR Photo toggle (ON by default!)
+                            StudioProChip(
+                                text = if (hdrPhotoEnabled) "HDR" else "SDR",
+                                active = hdrPhotoEnabled,
+                                accent = luma.champagne,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    hdrPhotoEnabled = !hdrPhotoEnabled
+                                    val desc = when {
+                                        hdrPhotoEnabled && ultraHdrSupported -> "已开启原生 Ultra HDR 拍照（含 Gainmap 高动态光影）"
+                                        hdrPhotoEnabled -> "已开启 HDR 拍照优化（当前镜头自动启用高动态色调映射）"
+                                        else -> "已切换为标准 SDR 拍照"
+                                    }
+                                    showCameraToast(desc, false)
+                                },
+                                modifier = Modifier.testTag("camera_studio_hdr_chip")
+                            )
+
+                            // Adaptive High-Pixel Output Selector Pill (12MP / 25MP / 50MP / 1亿 / 2亿)
                             val tierLabel = activePhotoTier?.label ?: "25MP"
                             StudioProChip(
                                 text = tierLabel,
                                 active = (activePhotoTier?.megaPixels ?: 0) >= 20,
                                 accent = luma.champagne,
                                 onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     if (photoResTiers.size > 1) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         selectedPhotoResIdx = (selectedPhotoResIdx + 1) % photoResTiers.size
                                         val next = photoResTiers[selectedPhotoResIdx]
-                                        onShowToast("已切换至原生 ${next.label}（${next.width}×${next.height}）输出", false)
+                                        showCameraToast("已切换至原生 ${next.label}（${next.width}×${next.height}）输出", false)
                                     } else {
                                         val cur = activePhotoTier
                                         if (cur != null) {
-                                            onShowToast("当前镜头最高原生直出 ${cur.label}（${cur.width}×${cur.height}）", false)
+                                            val sensorHint = if (sensorNativeMaxMp >= cur.megaPixels + 10) {
+                                                "系统限制第三方最高直出 ${cur.label}（${cur.width}×${cur.height}），点右上角「原相机」可用满血 ${sensorNativeMaxMp}MP"
+                                            } else {
+                                                "当前镜头最高原生直出 ${cur.label}（${cur.width}×${cur.height}），点右上角「原相机」可调用系统高像素"
+                                            }
+                                            showCameraToast(sensorHint, true)
                                         }
                                     }
                                 },
@@ -1031,21 +1222,26 @@ fun LumaCameraStudioDialog(
                     }
                 }
 
-                // Subtle Top-Left Live Spec Badge (25MP / LIVE / Video Spec)
+                // Subtle Top-Left Live Spec Badge (Ultra HDR / 25MP / LIVE / Video Spec)
                 if (activeRecording == null) {
+                    val hdrTag = when {
+                        hdrPhotoEnabled && ultraHdrSupported -> "Ultra HDR"
+                        hdrPhotoEnabled -> "HDR"
+                        else -> "SDR"
+                    }
                     val specText = when (mode) {
                         ProCameraMode.VIDEO -> "${videoQuality.label} · ${videoFps}fps · ${videoHdr.label}"
-                        ProCameraMode.LIVE -> "LIVE 动态 · ${activePhotoTier?.label ?: "高清"}"
-                        ProCameraMode.PHOTO -> activePhotoTier?.let { "${it.label} 原生 · ${photoAspect.label}" } ?: photoAspect.label
+                        ProCameraMode.LIVE -> "LIVE 实况 · $hdrTag · ${activePhotoTier?.label ?: "高清"}"
+                        ProCameraMode.PHOTO -> activePhotoTier?.let { "${it.label} · $hdrTag · ${photoAspect.label}" } ?: "$hdrTag · ${photoAspect.label}"
                     }
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
                             .padding(12.dp)
                             .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.44f))
-                            .border(0.6.dp, Color.White.copy(alpha = 0.16f), CircleShape)
-                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                            .background(Color.Black.copy(alpha = 0.46f))
+                            .border(0.6.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = specText,
@@ -1056,6 +1252,39 @@ fun LumaCameraStudioDialog(
                             color = luma.champagne,
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                }
+
+                // In-Camera Floating HUD Toast Pill (always visible above viewfinder, never hidden behind Dialog)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = cameraHudToast != null,
+                    enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.94f),
+                    exit = fadeOut(tween(180)),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 46.dp, start = 16.dp, end = 16.dp)
+                ) {
+                    val toast = cameraHudToast
+                    if (toast != null) {
+                        val (msg, isWarn) = toast
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Color.Black.copy(alpha = 0.82f))
+                                .border(
+                                    0.8.dp,
+                                    if (isWarn) luma.champagne.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.28f),
+                                    RoundedCornerShape(14.dp)
+                                )
+                                .padding(horizontal = 13.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isWarn) luma.champagne else Color.White,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                     }
                 }
 
@@ -1170,9 +1399,9 @@ fun LumaCameraStudioDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color.Black)
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // Mode Switcher (拍照 · 实况 · 录像)
                 if (activeRecording == null) {
@@ -1194,7 +1423,7 @@ fun LumaCameraStudioDialog(
                                             mode = m
                                         }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .padding(horizontal = 10.dp, vertical = 2.dp)
                                     .testTag("camera_studio_mode_${m.name.lowercase(Locale.ROOT)}")
                             ) {
                                 Text(
@@ -1223,7 +1452,7 @@ fun LumaCameraStudioDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                        .padding(horizontal = 10.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1249,12 +1478,12 @@ fun LumaCameraStudioDialog(
                     }
 
                     val innerCorner by animateDpAsState(
-                        targetValue = if (mode == ProCameraMode.VIDEO && activeRecording != null) 8.dp else 30.dp,
+                        targetValue = if (mode == ProCameraMode.VIDEO && activeRecording != null) 8.dp else 28.dp,
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                         label = "shutter_corner"
                     )
                     val innerSize by animateDpAsState(
-                        targetValue = if (mode == ProCameraMode.VIDEO && activeRecording != null) 26.dp else 56.dp,
+                        targetValue = if (mode == ProCameraMode.VIDEO && activeRecording != null) 24.dp else 54.dp,
                         animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
                         label = "shutter_size"
                     )
@@ -1262,7 +1491,7 @@ fun LumaCameraStudioDialog(
 
                     Box(
                         modifier = Modifier
-                            .size(70.dp)
+                            .size(66.dp)
                             .graphicsLayer {
                                 scaleX = shutterScale.value
                                 scaleY = shutterScale.value

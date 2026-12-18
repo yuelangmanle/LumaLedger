@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -31,6 +32,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1324,7 +1326,7 @@ fun LedgerScreen(
 
             val fsProgress by androidx.compose.animation.core.animateFloatAsState(
                 targetValue = if (isInspectFullscreen) 1f else 0f,
-                animationSpec = com.example.ui.components.LumaMotionSpecs.MorphSpring,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 320f),
                 label = "tx_detail_fs_morph"
             )
 
@@ -1342,7 +1344,7 @@ fun LedgerScreen(
                     openProgress.animateTo(
                         targetValue = 0f,
                         animationSpec = androidx.compose.animation.core.tween(
-                            durationMillis = 175,
+                            durationMillis = 190,
                             easing = androidx.compose.animation.core.FastOutSlowInEasing
                         )
                     )
@@ -1358,6 +1360,24 @@ fun LedgerScreen(
                     animateDismissDetail()
                 }
             }
+
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val composeStatusTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            val composeNavBottom = androidx.compose.foundation.layout.WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+            val (actTopDp, actBottomDp) = remember(context, density) {
+                var cur: android.content.Context? = context
+                var act: android.app.Activity? = null
+                while (cur is android.content.ContextWrapper) {
+                    if (cur is android.app.Activity) { act = cur; break }
+                    cur = cur.baseContext
+                }
+                val rootInsets = act?.window?.decorView?.let { androidx.core.view.ViewCompat.getRootWindowInsets(it) }
+                val topPx = rootInsets?.getInsets(androidx.core.view.WindowInsetsCompat.Type.statusBars())?.top ?: 0
+                val botPx = rootInsets?.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+                with(density) { topPx.toDp() to botPx.toDp() }
+            }
+            val safeStatusTop = maxOf(composeStatusTop, actTopDp, 14.dp)
+            val safeNavBottom = maxOf(composeNavBottom, actBottomDp, 26.dp)
 
             val p = openProgress.value.coerceIn(0f, 1.05f)
             val pClamped = p.coerceIn(0f, 1f)
@@ -1381,20 +1401,20 @@ fun LedgerScreen(
             ) {
                 val maxModalHeight = (maxHeight * 0.84f).coerceAtLeast(360.dp)
                 val targetHeight = maxModalHeight + (maxHeight - maxModalHeight) * morph
+                val minTargetHeight = (maxHeight * morph).coerceAtMost(targetHeight)
                 val cardShape = RoundedCornerShape(cornerDp)
 
                 Column(
                     modifier = Modifier
                         .fillMaxWidth(widthFrac)
-                        .heightIn(max = targetHeight)
-                        .then(if (morph > 0.92f) Modifier.fillMaxSize() else Modifier)
+                        .heightIn(min = minTargetHeight, max = targetHeight)
                         .padding(vertical = verticalPad)
                         .graphicsLayer {
-                            val baseScale = 0.90f + 0.10f * p
+                            val baseScale = 0.92f + 0.08f * p
                             scaleX = baseScale
                             scaleY = baseScale
                             alpha = pClamped
-                            translationY = (1f - pClamped) * 42f
+                            translationY = (1f - pClamped) * 36f
                         }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -1409,7 +1429,7 @@ fun LedgerScreen(
                             borderWidth = (1.35f * (1f - morph)).dp,
                             isActiveLens = true
                         )
-                        .then(if (morph > 0.08f) Modifier.statusBarsPadding() else Modifier)
+                        .padding(top = safeStatusTop * morph, bottom = safeNavBottom * morph)
                         .lumaImeBottomPadding()
                         .padding(horizontal = (20f - 4f * morph).dp, vertical = (18f - 4f * morph).dp)
                 ) {
@@ -1510,9 +1530,9 @@ fun LedgerScreen(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f, fill = morph > 0.5f),
+                            .weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(bottom = 8.dp)
+                        contentPadding = PaddingValues(bottom = 24.dp)
                     ) {
                         item(key = "amount_card") {
                             Box(

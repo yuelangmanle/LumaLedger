@@ -58,13 +58,14 @@ import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.MonthlyPdfExportDialog
+import com.example.ui.components.WidgetPinGuideDialog
 import com.example.ui.components.lumaElasticEntrance
 import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.FinanceDashboardState
 import com.example.viewmodel.UpdateCheckUiState
-import com.example.widget.LumaSummaryWidgetProvider
 import com.google.firebase.auth.FirebaseUser
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -98,7 +99,8 @@ fun ProfileHubScreen(
     onRestoreBackup: (Uri) -> Unit,
     onExportEncryptedBackup: (Uri, String, Boolean) -> Unit = { _, _, _ -> },
     onRestoreEncryptedBackup: (Uri, String) -> Unit = { _, _ -> },
-    onExportMonthlyPdf: (Uri, Boolean) -> Unit = { _, _ -> },
+    onExportMonthlyPdf: (Uri, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onGeneratePdfPreview: suspend (Boolean, Boolean) -> Result<Pair<File, Int>> = { _, _ -> Result.failure(IllegalStateException("未配置预览")) },
     onShowMessage: (String, Boolean) -> Unit = { _, _ -> },
     vaultLocationDesc: String = "",
     isMigratingMediaVault: Boolean = false,
@@ -111,6 +113,7 @@ fun ProfileHubScreen(
 
     var showEncryptedBackupDialog by remember { mutableStateOf(false) }
     var showPdfExportDialog by remember { mutableStateOf(false) }
+    var showWidgetPinDialog by remember { mutableStateOf(false) }
 
     val csvExportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("text/csv")
@@ -207,14 +210,7 @@ fun ProfileHubScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.White.copy(alpha = 0.12f))
                             .border(0.8.dp, Color(0xFFD4B98C).copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                            .clickable {
-                                val launched = LumaSummaryWidgetProvider.requestPinWidget(context)
-                                if (launched) {
-                                    onShowMessage("已唤起系统桌面，确认即可添加文文拾光小组件", false)
-                                } else {
-                                    onShowMessage("当前桌面不支持自动添加，请长按桌面空白处添加「文文拾光」小组件", false)
-                                }
-                            }
+                            .clickable { showWidgetPinDialog = true }
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                             .testTag("pin_home_widget_btn"),
                         contentAlignment = Alignment.Center
@@ -317,8 +313,8 @@ fun ProfileHubScreen(
                     QuickBentoTile(
                         icon = LumaIcons.Article,
                         iconTint = luma.expenseCoral,
-                        title = "PDF 月度账单",
-                        subtitle = "A4 排版 · 可打印归档",
+                        title = "PDF 财务账单",
+                        subtitle = "月报/年报 · 图文预览",
                         onClick = { showPdfExportDialog = true },
                         modifier = Modifier
                             .weight(1f)
@@ -383,9 +379,9 @@ fun ProfileHubScreen(
                     HubNavigationRow(
                         icon = LumaIcons.Gesture,
                         iconTint = luma.champagne,
-                        title = "灵动岛、保活与跨应用补记",
-                        subtitle = "实况胶囊 · 余额校准 · 游戏屏蔽${if (gCfg.smartBlockGamesAndVideo) "已开" else "已关"}",
-                        badgeText = islandCap.badgeLabel,
+                        title = "灵动岛与保活",
+                        subtitle = "跨应用补记 · 余额校准 · 游戏屏蔽${if (gCfg.smartBlockGamesAndVideo) "已开" else "已关"}",
+                        badgeText = if (islandCap.canRenderSuperIsland) "超级岛已放行" else islandCap.badgeLabel,
                         badgeColor = if (islandCap.canRenderSuperIsland) luma.incomeGreen else luma.champagne,
                         onClick = onOpenGestureStudio,
                         modifier = Modifier.testTag("open_gesture_studio_card")
@@ -457,38 +453,42 @@ fun ProfileHubScreen(
                             )
                         }
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            LumaFrostedButton(
-                                text = if (isMigratingMediaVault) "迁移中…" else "媒体目录",
-                                icon = LumaIcons.FolderShield,
-                                horizontalPadding = 8.dp,
-                                enabled = !isMigratingMediaVault,
-                                onClick = { vaultTreeLauncher.launch(null) },
-                                modifier = Modifier
-                                    .weight(1.1f)
-                                    .testTag("change_media_vault_dir_btn")
-                            )
-                            LumaFrostedButton(
-                                text = "CSV",
-                                icon = LumaIcons.Download,
-                                horizontalPadding = 8.dp,
-                                onClick = { csvExportLauncher.launch("文文拾光_${state.monthKey}.csv") },
-                                modifier = Modifier.weight(0.85f)
-                            )
-                            LumaFrostedButton(
-                                text = "JSON",
-                                icon = LumaIcons.Backup,
-                                horizontalPadding = 8.dp,
-                                onClick = { jsonBackupLauncher.launch("文文拾光备份_${state.monthKey}.json") },
-                                modifier = Modifier.weight(0.9f)
-                            )
-                            LumaFrostedButton(
-                                text = "恢复",
-                                icon = LumaIcons.Restore,
-                                horizontalPadding = 8.dp,
-                                onClick = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
-                                modifier = Modifier.weight(0.9f)
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                LumaFrostedButton(
+                                    text = if (isMigratingMediaVault) "迁移中…" else "更换媒体目录",
+                                    icon = LumaIcons.FolderShield,
+                                    horizontalPadding = 12.dp,
+                                    enabled = !isMigratingMediaVault,
+                                    onClick = { vaultTreeLauncher.launch(null) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("change_media_vault_dir_btn")
+                                )
+                                LumaFrostedButton(
+                                    text = "导出 CSV",
+                                    icon = LumaIcons.Download,
+                                    horizontalPadding = 12.dp,
+                                    onClick = { csvExportLauncher.launch("文文拾光_${state.monthKey}.csv") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                LumaFrostedButton(
+                                    text = "导出 JSON",
+                                    icon = LumaIcons.Backup,
+                                    horizontalPadding = 12.dp,
+                                    onClick = { jsonBackupLauncher.launch("文文拾光备份_${state.monthKey}.json") },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                LumaFrostedButton(
+                                    text = "导入恢复",
+                                    icon = LumaIcons.Restore,
+                                    horizontalPadding = 12.dp,
+                                    onClick = { jsonRestoreLauncher.launch(arrayOf("application/json", "*/*")) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                         if (state.prefs.mediaVaultTreeUri.isNotBlank()) {
                             Spacer(Modifier.height(6.dp))
@@ -618,7 +618,17 @@ fun ProfileHubScreen(
         MonthlyPdfExportDialog(
             state = state,
             onExportPdf = onExportMonthlyPdf,
+            onGeneratePreviewPdf = onGeneratePdfPreview,
+            onShowMessage = onShowMessage,
             onDismiss = { showPdfExportDialog = false }
+        )
+    }
+
+    if (showWidgetPinDialog) {
+        WidgetPinGuideDialog(
+            state = state,
+            onShowMessage = onShowMessage,
+            onDismiss = { showWidgetPinDialog = false }
         )
     }
 }

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.widget.RemoteViews
+import android.widget.Toast
 import com.example.MainActivity
 import com.example.R
 import com.example.auto.GestureOverlayActivity
@@ -21,14 +22,23 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
- * Lightweight native Android Home Screen Widget (zero extra dependencies).
+ * Editorial Obsidian + Champagne Home Screen Widget (v6.1.0).
  * Displays current billing-cycle net expense, daily remaining budget allowance (or income),
- * continuous recording streak badge, and 1-tap launch pills for Manual Entry, AI Quick Parse,
- * and Global Gesture Pad.
+ * budget consumption progress bar, continuous recording streak badge, and 1-tap launch pills
+ * for Manual Entry (primary gold CTA), AI Quick Parse, and Global Gesture Pad.
  */
 class LumaSummaryWidgetProvider : AppWidgetProvider() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action == ACTION_WIDGET_PINNED) {
+            Toast.makeText(context, "文文拾光小组件已添加到桌面", Toast.LENGTH_SHORT).show()
+            requestRefresh(context)
+        }
+    }
 
     override fun onUpdate(
         context: Context,
@@ -56,7 +66,9 @@ class LumaSummaryWidgetProvider : AppWidgetProvider() {
         val secondaryValueText: String,
         val secondaryIsOverBudget: Boolean,
         val streakText: String,
-        val pendingBadge: String
+        val pendingBadge: String,
+        val budgetProgressPct: Int,
+        val budgetHintText: String
     )
 
     private suspend fun loadSnapshot(context: Context): WidgetSnapshot {
@@ -115,6 +127,23 @@ class LumaSummaryWidgetProvider : AppWidgetProvider() {
                 Triple("本周期收入", incText, false)
             }
 
+            val (progressPct, budgetHint) = if (dailyAllowance != null && dailyAllowance.effectiveBudget > 0.0) {
+                val ratio = ((dailyAllowance.currentSpent / dailyAllowance.effectiveBudget) * 100.0).roundToInt()
+                val clamped = ratio.coerceIn(0, 100)
+                val hint = if (mask) {
+                    "预算进度 · 隐私已隐"
+                } else if (dailyAllowance.isOverBudget) {
+                    "预算已用 ${ratio}% · 建议控支"
+                } else {
+                    "预算已用 ${clamped}% · 余 ${dailyAllowance.remainingDays} 天"
+                }
+                clamped to hint
+            } else {
+                val spendRatio = if (income > 0.0) ((expense / income) * 100.0).roundToInt().coerceIn(0, 100) else 0
+                val hint = if (income > 0.0 && !mask) "支出占收入 ${spendRatio}%" else "点击右上设置月度预算"
+                spendRatio to hint
+            }
+
             val ledgerLabel = defaultLedger?.name ?: "日常账本"
             val streakLabel = if (prefs.currentStreak > 0) "🔥 连记 ${prefs.currentStreak} 天" else "拾光打卡"
             WidgetSnapshot(
@@ -124,10 +153,12 @@ class LumaSummaryWidgetProvider : AppWidgetProvider() {
                 secondaryValueText = secValue,
                 secondaryIsOverBudget = overBudget,
                 streakText = streakLabel,
-                pendingBadge = "${cycleTxs.size} 笔"
+                pendingBadge = "${cycleTxs.size} 笔",
+                budgetProgressPct = progressPct,
+                budgetHintText = budgetHint
             )
         }.getOrElse {
-            WidgetSnapshot("文文拾光", "¥0.00", "今日可用额度", "¥0.00", false, "拾光打卡", "极速记账")
+            WidgetSnapshot("文文拾光", "¥0.00", "今日可用额度", "¥0.00", false, "拾光打卡", "极速记账", 0, "点击记一笔开始记录")
         }
     }
 
@@ -139,10 +170,12 @@ class LumaSummaryWidgetProvider : AppWidgetProvider() {
         views.setTextViewText(R.id.widget_income_value, snap.secondaryValueText)
         views.setTextColor(
             R.id.widget_income_value,
-            if (snap.secondaryIsOverBudget) 0xFFE07A7A.toInt() else 0xFF4BA87D.toInt()
+            if (snap.secondaryIsOverBudget) 0xFFE67D7D.toInt() else 0xFF52C08C.toInt()
         )
         views.setTextViewText(R.id.widget_streak_badge, snap.streakText)
         views.setTextViewText(R.id.widget_count_badge, snap.pendingBadge)
+        views.setProgressBar(R.id.widget_budget_progress, 100, snap.budgetProgressPct, false)
+        views.setTextViewText(R.id.widget_budget_hint, snap.budgetHintText)
 
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -202,6 +235,8 @@ class LumaSummaryWidgetProvider : AppWidgetProvider() {
     }
 
     companion object {
+        const val ACTION_WIDGET_PINNED = "com.example.widget.ACTION_WIDGET_PINNED"
+
         fun requestRefresh(context: Context) {
             runCatching {
                 val manager = AppWidgetManager.getInstance(context)
@@ -218,9 +253,20 @@ class LumaSummaryWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        fun getInstalledWidgetCount(context: Context): Int {
+            return runCatching {
+                val manager = AppWidgetManager.getInstance(context)
+                manager.getAppWidgetIds(
+                    ComponentName(context, LumaSummaryWidgetProvider::class.java)
+                ).size
+            }.getOrDefault(0)
+        }
+
         /**
          * Requests the system launcher to pin the Luma Summary Widget directly to the home screen
-         * (Android 8.0+ / API 26+). Returns true if the system pin request was accepted.
+         * (Android 8.0+ / API 26+) with an explicit success PendingIntent callback.
+         * Note: On Xiaomi HyperOS / MIUI, this requires "桌面快捷方式" permission to show a popup;
+         * otherwise the launcher silently ignores the request.
          */
         fun requestPinWidget(context: Context): Boolean {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
@@ -228,7 +274,16 @@ class LumaSummaryWidgetProvider : AppWidgetProvider() {
                 val manager = AppWidgetManager.getInstance(context)
                 if (!manager.isRequestPinAppWidgetSupported) return false
                 val provider = ComponentName(context, LumaSummaryWidgetProvider::class.java)
-                manager.requestPinAppWidget(provider, null, null)
+                val callbackIntent = Intent(context, LumaSummaryWidgetProvider::class.java).apply {
+                    action = ACTION_WIDGET_PINNED
+                }
+                val successCallback = PendingIntent.getBroadcast(
+                    context,
+                    8199,
+                    callbackIntent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+                manager.requestPinAppWidget(provider, null, successCallback)
             }.getOrDefault(false)
         }
     }

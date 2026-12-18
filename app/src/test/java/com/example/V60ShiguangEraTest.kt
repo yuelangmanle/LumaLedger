@@ -427,4 +427,65 @@ class V60ShiguangEraTest {
         assertTrue(tiers169.any { it.width == 4000 && it.height == 2250 })
         assertTrue(tiers169.any { it.width == 8192 && it.height == 4608 && it.usesMaximumResolutionMode })
     }
+
+    @Test
+    fun cameraOptics_adapts100MpAnd200MpSensorsAndLocksConstantFpsRange() {
+        val standardSizes = listOf(
+            4080 to 3060,   // 12.5MP
+            5792 to 4344    // 25.1MP
+        )
+        val maxResSizes = listOf(
+            8160 to 6120,   // 50MP
+            12000 to 9000,  // 108MP (1亿)
+            16320 to 12240  // 200MP (2亿)
+        )
+        val tiers = CameraOpticsMath.selectPhotoResolutionTiers(
+            standardJpegSizes = standardSizes,
+            maxResJpegSizes = maxResSizes,
+            preferAspect43 = true
+        )
+        val labels = tiers.map { it.label }
+        assertTrue("Expected 12MP tier in $labels", "12MP" in labels)
+        assertTrue("Expected 25MP tier in $labels", "25MP" in labels)
+        assertTrue("Expected 50MP tier in $labels", "50MP" in labels)
+        assertTrue("Expected 1亿 tier in $labels", "1亿" in labels)
+        assertTrue("Expected 2亿 tier in $labels", "2亿" in labels)
+
+        val locked60 = CameraOpticsMath.pickLockedFpsRange(
+            targetFps = 60,
+            ranges = listOf(15 to 30, 30 to 30, 15 to 60, 60 to 60)
+        )
+        assertEquals(60 to 60, locked60)
+
+        val fallback24 = CameraOpticsMath.pickLockedFpsRange(
+            targetFps = 24,
+            ranges = listOf(15 to 30, 20 to 24, 30 to 30)
+        )
+        assertEquals(20 to 24, fallback24)
+    }
+
+    @Test
+    fun monthlyPdfStatementExporter_accountsForEmbeddedPhotosInPagination() {
+        val baseTs = 1765000000000L
+        val txs = (1..14).map { i ->
+            TransactionEntity(
+                id = i.toLong(),
+                ledgerId = 1L,
+                accountId = 1L,
+                type = "EXPENSE",
+                amountCny = 50.0,
+                originalAmount = 50.0,
+                categoryId = "food",
+                note = "拾光消费 #$i",
+                timestamp = baseTs + i * 3_600_000L
+            )
+        }
+        val noPhotoMetrics = MonthlyPdfStatementExporter.computeMetrics(txs, embeddedPhotoCount = 0)
+        val withSixPhotosMetrics = MonthlyPdfStatementExporter.computeMetrics(txs, embeddedPhotoCount = 6)
+        assertEquals(1, noPhotoMetrics.estimatedPageCount)
+        assertTrue(
+            "Embedding 6 photos should push 14-row statement onto >= 2 pages, got ${withSixPhotosMetrics.estimatedPageCount}",
+            withSixPhotosMetrics.estimatedPageCount >= 2
+        )
+    }
 }

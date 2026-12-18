@@ -362,10 +362,10 @@ object MemoryPosterRenderer {
         canvas.drawText("${data.ledgerName}  ·  ${data.shortRange}  ·  连记 ${data.streakDays} 天", pad, cursorY, subPaint)
         cursorY += 54f
 
-        // 2. Cover Photo Strip (up to 3 photos from vault if available)
+        // 2. Cover Photo Strip (up to 3 software-backed photos from vault if available)
         val loadedThumbs = if (mediaVaultManager != null) {
             data.coverAttachments.take(3).mapNotNull { att ->
-                runCatching { mediaVaultManager.loadThumbnailSync(att, maxDimensionPx = 560) }.getOrNull()
+                runCatching { mediaVaultManager.loadSoftwareThumbnailSync(att, maxDimensionPx = 560) }.getOrNull()
             }
         } else emptyList()
 
@@ -480,11 +480,13 @@ object MemoryPosterRenderer {
             cursorY = catRect.bottom + 36f
         }
 
-        // 5. Life Memory Quote & Mood Stamp Card
-        val quoteRect = RectF(pad, cursorY, w - pad, (cursorY + 230f).coerceAtMost(h - 130f))
+        // 5. Life Memory Quote & Mood Stamp Card (clamped safely above footer)
+        val quoteTop = cursorY.coerceAtMost(h - 332f)
+        val quoteBottom = (quoteTop + 224f).coerceAtMost(h - 108f)
+        val quoteRect = RectF(pad, quoteTop, w - pad, quoteBottom)
         drawGlassCard(canvas, quoteRect, cardFill, cardStroke)
         val moodTitle = data.topMood?.let { "本月主打情绪 · ${it.emoji} ${it.label}" } ?: "拾光随笔印记"
-        canvas.drawText(moodTitle, quoteRect.left + 38f, quoteRect.top + 54f, eyebrowPaint.apply { textSize = 25f })
+        canvas.drawText(moodTitle, quoteRect.left + 38f, quoteRect.top + 52f, eyebrowPaint.apply { textSize = 25f })
 
         val quotePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = textPrimary
@@ -531,18 +533,32 @@ object MemoryPosterRenderer {
     }
 
     private fun drawCenterCrop(canvas: Canvas, src: Bitmap, dest: RectF) {
-        val srcRatio = src.width.toFloat() / src.height.coerceAtLeast(1)
-        val dstRatio = dest.width() / dest.height().coerceAtLeast(1f)
-        val srcRect = if (srcRatio > dstRatio) {
-            val cropW = (src.height * dstRatio).toInt().coerceIn(1, src.width)
-            val left = (src.width - cropW) / 2
-            Rect(left, 0, left + cropW, src.height)
+        if (src.isRecycled || src.width <= 0 || src.height <= 0) return
+        val needsCopy = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            src.config == Bitmap.Config.HARDWARE
+        val drawableBmp = if (needsCopy) {
+            runCatching { src.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull() ?: return
         } else {
-            val cropH = (src.width / dstRatio).toInt().coerceIn(1, src.height)
-            val top = (src.height - cropH) / 2
-            Rect(0, top, src.width, top + cropH)
+            src
         }
-        canvas.drawBitmap(src, srcRect, dest, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        try {
+            val srcRatio = drawableBmp.width.toFloat() / drawableBmp.height.coerceAtLeast(1)
+            val dstRatio = dest.width() / dest.height().coerceAtLeast(1f)
+            val srcRect = if (srcRatio > dstRatio) {
+                val cropW = (drawableBmp.height * dstRatio).toInt().coerceIn(1, drawableBmp.width)
+                val left = (drawableBmp.width - cropW) / 2
+                Rect(left, 0, left + cropW, drawableBmp.height)
+            } else {
+                val cropH = (drawableBmp.width / dstRatio).toInt().coerceIn(1, drawableBmp.height)
+                val top = (drawableBmp.height - cropH) / 2
+                Rect(0, top, drawableBmp.width, top + cropH)
+            }
+            canvas.drawBitmap(drawableBmp, srcRect, dest, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
+        } finally {
+            if (needsCopy && drawableBmp !== src) {
+                drawableBmp.recycle()
+            }
+        }
     }
 
     private fun drawWrappedText(

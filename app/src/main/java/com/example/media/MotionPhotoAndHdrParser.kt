@@ -509,8 +509,16 @@ object MediaProbeHelper {
         try {
             retriever.setDataSource(file.absolutePath)
             duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
-            h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rotation == 90 || rotation == 270) {
+                w = rawH
+                h = rawW
+            } else {
+                w = rawW
+                h = rawH
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 colorTransfer = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COLOR_TRANSFER)?.toIntOrNull() ?: 0
             }
@@ -579,6 +587,29 @@ object MediaProbeHelper {
         )
     }
 
+    /**
+     * Probes a video file's true upright display aspect ratio (width / height) taking
+     * `METADATA_KEY_VIDEO_ROTATION` (90° / 270°) into account so portrait recordings
+     * never render squashed in a landscape frame.
+     */
+    fun probeVideoDisplayAspectRatio(file: File): Float? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val rawW = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val rawH = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            if (rawW <= 0 || rawH <= 0) return null
+            val displayW = if (rotation == 90 || rotation == 270) rawH else rawW
+            val displayH = if (rotation == 90 || rotation == 270) rawW else rawH
+            if (displayW > 0 && displayH > 0) displayW.toFloat() / displayH.toFloat() else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
     fun probeAudioFile(file: File): MediaProbeMetadata {
         return MediaProbeMetadata(durationMs = probeVideoOrAudioDuration(file.absolutePath))
     }
@@ -592,6 +623,54 @@ object MediaProbeHelper {
             0L
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * Decodes a software-backed ARGB_8888 bitmap that is guaranteed safe to draw onto
+     * offscreen software `android.graphics.Canvas` instances (such as Poster rendering
+     * and PDF export) without throwing `Software rendering doesn't support hardware bitmaps`.
+     */
+    fun decodeSoftwareBitmap(file: File, maxDimensionPx: Int = 1280): Bitmap? {
+        return try {
+            val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val src = ImageDecoder.createSource(file)
+                ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    val maxDim = max(info.size.width, info.size.height)
+                    if (maxDim > maxDimensionPx && maxDimensionPx > 0) {
+                        val scale = maxDimensionPx.toFloat() / maxDim.toFloat()
+                        decoder.setTargetSize(
+                            max(1, (info.size.width * scale).toInt()),
+                            max(1, (info.size.height * scale).toInt())
+                        )
+                    }
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = false
+                }
+            } else {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, opts)
+                var sample = 1
+                while (max(opts.outWidth / sample, opts.outHeight / sample) > maxDimensionPx) {
+                    sample *= 2
+                }
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+            }
+            if (decoded != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                decoded.config == Bitmap.Config.HARDWARE
+            ) {
+                val copy = decoded.copy(Bitmap.Config.ARGB_8888, false)
+                decoded.recycle()
+                copy
+            } else {
+                decoded
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

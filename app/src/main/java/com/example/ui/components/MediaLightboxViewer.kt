@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
 import android.os.Build
@@ -29,6 +30,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -156,6 +158,7 @@ fun MediaLightboxViewer(
             decorFitsSystemWindows = false
         )
     ) {
+        LumaEdgeToEdgeDialogWindowEffect(forceDarkSystemBars = true)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -526,26 +529,37 @@ private fun LightboxImageOrMotionPage(
                 modifier = contentModifier
             )
 
-            // Embedded Motion Photo MP4 playback overlay when active
+            // Embedded Motion Photo MP4 playback overlay sized identically to the fitted still frame
             if (isPlayingLive && motionVideoFile != null && isCurrentPage) {
-                val aspectRatio = remember(bmp.width, bmp.height) {
-                    if (bmp.width > 0 && bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else 4f / 3f
+                val stillRatio = remember(bmp.width, bmp.height) {
+                    if (bmp.width > 0 && bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else 3f / 4f
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(aspectRatio.coerceIn(0.4f, 2.5f))
-                        .graphicsLayer {
-                            scaleX = liveBloomScale
-                            scaleY = liveBloomScale
-                        }
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    AutoPlayingLoopVideoSurface(
-                        videoFile = motionVideoFile!!,
-                        muted = false,
-                        onFinished = { isPlayingLive = false },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else stillRatio
+                    val fitW = if (stillRatio > containerRatio) maxWidth else maxHeight * stillRatio
+                    val fitH = if (stillRatio > containerRatio) maxWidth / stillRatio else maxHeight
+                    Box(
+                        modifier = Modifier
+                            .width(fitW)
+                            .height(fitH)
+                            .graphicsLayer {
+                                val s = zoomAnim.value * liveBloomScale
+                                scaleX = s
+                                scaleY = s
+                                translationX = panOffset.x
+                                translationY = panOffset.y + dismissDragY
+                            }
+                    ) {
+                        AutoPlayingLoopVideoSurface(
+                            videoFile = motionVideoFile!!,
+                            muted = false,
+                            onFinished = { isPlayingLive = false },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         }
@@ -609,11 +623,37 @@ private fun AutoPlayingLoopVideoSurface(
         }
     }
 
+    val videoDisplayRatio by produceState<Float?>(initialValue = null, videoFile.absolutePath) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            MediaProbeHelper.probeVideoDisplayAspectRatio(videoFile)
+        }
+    }
+
+    fun applyCenterCropMatrix(textureView: TextureView, viewW: Int, viewH: Int, videoRatio: Float?) {
+        if (viewW <= 0 || viewH <= 0 || videoRatio == null || videoRatio <= 0f) return
+        val viewRatio = viewW.toFloat() / viewH.toFloat()
+        val scaleX: Float
+        val scaleY: Float
+        if (videoRatio > viewRatio) {
+            scaleX = videoRatio / viewRatio
+            scaleY = 1f
+        } else {
+            scaleX = 1f
+            scaleY = viewRatio / videoRatio
+        }
+        val matrix = Matrix().apply {
+            setScale(scaleX, scaleY, viewW / 2f, viewH / 2f)
+        }
+        textureView.setTransform(matrix)
+    }
+
     AndroidView(
         factory = { ctx ->
             TextureView(ctx).apply {
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+                        val tv = this@apply
+                        applyCenterCropMatrix(tv, width, height, videoDisplayRatio)
                         val s = Surface(surface)
                         runCatching {
                             val mp = MediaPlayer().apply {
@@ -622,7 +662,18 @@ private fun AutoPlayingLoopVideoSurface(
                                 isLooping = false
                                 val vol = if (muted) 0f else 1f
                                 setVolume(vol, vol)
-                                setOnPreparedListener { start() }
+                                setOnVideoSizeChangedListener { _, vw, vh ->
+                                    val fallback = if (vw > 0 && vh > 0) vw.toFloat() / vh.toFloat() else null
+                                    tv.post {
+                                        applyCenterCropMatrix(tv, tv.width, tv.height, videoDisplayRatio ?: fallback)
+                                    }
+                                }
+                                setOnPreparedListener {
+                                    tv.post {
+                                        applyCenterCropMatrix(tv, tv.width, tv.height, videoDisplayRatio)
+                                    }
+                                    start()
+                                }
                                 setOnCompletionListener { onFinished() }
                                 prepareAsync()
                             }
@@ -630,7 +681,10 @@ private fun AutoPlayingLoopVideoSurface(
                         }
                     }
 
-                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+                    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+                        applyCenterCropMatrix(this@apply, width, height, videoDisplayRatio)
+                    }
+
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
                         runCatching { playerHolder.value?.release() }
                         playerHolder.value = null
@@ -640,6 +694,9 @@ private fun AutoPlayingLoopVideoSurface(
                     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
                 }
             }
+        },
+        update = { tv ->
+            applyCenterCropMatrix(tv, tv.width, tv.height, videoDisplayRatio)
         },
         modifier = modifier
     )
@@ -698,10 +755,21 @@ private fun LightboxVideoPage(
         }
     }
 
-    val aspect = remember(attachment.width, attachment.height) {
-        if (attachment.width > 0 && attachment.height > 0) {
-            (attachment.width.toFloat() / attachment.height.toFloat()).coerceIn(0.42f, 2.4f)
-        } else 9f / 16f
+    val probedVideoRatio by produceState<Float?>(initialValue = null, videoFile?.absolutePath) {
+        val file = videoFile ?: return@produceState
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            MediaProbeHelper.probeVideoDisplayAspectRatio(file)
+        }
+    }
+
+    val aspect = remember(probedVideoRatio, posterBitmap, attachment.width, attachment.height) {
+        val posterRatio = posterBitmap?.let { bmp ->
+            if (bmp.width > 0 && bmp.height > 0) bmp.width.toFloat() / bmp.height.toFloat() else null
+        }
+        val storedRatio = if (attachment.width > 0 && attachment.height > 0) {
+            attachment.width.toFloat() / attachment.height.toFloat()
+        } else null
+        (probedVideoRatio ?: posterRatio ?: storedRatio ?: (9f / 16f)).coerceIn(0.38f, 2.6f)
     }
 
     Box(
@@ -715,74 +783,83 @@ private fun LightboxVideoPage(
         contentAlignment = Alignment.Center
     ) {
         if (videoFile != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(aspect),
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center
             ) {
-                AndroidView(
-                    factory = { ctx ->
-                        SurfaceView(ctx).apply {
-                            holder.addCallback(object : SurfaceHolder.Callback {
-                                override fun surfaceCreated(surfaceHolder: SurfaceHolder) {
-                                    runCatching {
-                                        val mp = MediaPlayer().apply {
-                                            setDataSource(videoFile!!.absolutePath)
-                                            setDisplay(surfaceHolder)
-                                            val v = if (isMuted) 0f else 1f
-                                            setVolume(v, v)
-                                            setOnPreparedListener {
-                                                durationMs = duration.coerceAtLeast(1)
-                                                if (isCurrentPage) {
-                                                    start()
-                                                    isPlaying = true
+                val containerRatio = if (maxHeight > 0.dp) maxWidth / maxHeight else aspect
+                val fitW = if (aspect > containerRatio) maxWidth else maxHeight * aspect
+                val fitH = if (aspect > containerRatio) maxWidth / aspect else maxHeight
+                Box(
+                    modifier = Modifier
+                        .width(fitW)
+                        .height(fitH),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AndroidView(
+                        factory = { ctx ->
+                            SurfaceView(ctx).apply {
+                                holder.addCallback(object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(surfaceHolder: SurfaceHolder) {
+                                        runCatching {
+                                            val mp = MediaPlayer().apply {
+                                                setDataSource(videoFile!!.absolutePath)
+                                                setDisplay(surfaceHolder)
+                                                setVideoScalingMode(MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT)
+                                                val v = if (isMuted) 0f else 1f
+                                                setVolume(v, v)
+                                                setOnPreparedListener {
+                                                    durationMs = duration.coerceAtLeast(1)
+                                                    if (isCurrentPage) {
+                                                        start()
+                                                        isPlaying = true
+                                                    }
                                                 }
-                                            }
-                                            setOnInfoListener { _, what, _ ->
-                                                if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
-                                                    firstFrameRendered = true
+                                                setOnInfoListener { _, what, _ ->
+                                                    if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                                        firstFrameRendered = true
+                                                    }
+                                                    false
                                                 }
-                                                false
-                                            }
-                                            setOnVideoSizeChangedListener { _, w, h ->
-                                                if (w > 0 && h > 0 && isPlaying) {
-                                                    firstFrameRendered = true
+                                                setOnVideoSizeChangedListener { _, w, h ->
+                                                    if (w > 0 && h > 0 && isPlaying) {
+                                                        firstFrameRendered = true
+                                                    }
                                                 }
+                                                setOnCompletionListener {
+                                                    isPlaying = false
+                                                    currentPosMs = 0
+                                                }
+                                                prepareAsync()
                                             }
-                                            setOnCompletionListener {
-                                                isPlaying = false
-                                                currentPosMs = 0
-                                            }
-                                            prepareAsync()
+                                            mediaPlayerRef = mp
                                         }
-                                        mediaPlayerRef = mp
                                     }
-                                }
 
-                                override fun surfaceChanged(
-                                    surfaceHolder: SurfaceHolder,
-                                    format: Int,
-                                    width: Int,
-                                    height: Int
-                                ) = Unit
+                                    override fun surfaceChanged(
+                                        surfaceHolder: SurfaceHolder,
+                                        format: Int,
+                                        width: Int,
+                                        height: Int
+                                    ) = Unit
 
-                                override fun surfaceDestroyed(surfaceHolder: SurfaceHolder) {
-                                    runCatching { mediaPlayerRef?.release() }
-                                    mediaPlayerRef = null
-                                }
-                            })
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (!firstFrameRendered && posterBitmap != null) {
-                    Image(
-                        bitmap = posterBitmap!!.asImageBitmap(),
-                        contentDescription = attachment.displayName,
-                        contentScale = ContentScale.Fit,
+                                    override fun surfaceDestroyed(surfaceHolder: SurfaceHolder) {
+                                        runCatching { mediaPlayerRef?.release() }
+                                        mediaPlayerRef = null
+                                    }
+                                })
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (!firstFrameRendered && posterBitmap != null) {
+                        Image(
+                            bitmap = posterBitmap!!.asImageBitmap(),
+                            contentDescription = attachment.displayName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
             }
         } else {
@@ -802,10 +879,10 @@ private fun LightboxVideoPage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))
+                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)))
                     )
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 22.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 val safeMax = durationMs.coerceAtLeast(1).toFloat()

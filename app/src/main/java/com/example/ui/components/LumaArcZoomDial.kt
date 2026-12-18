@@ -15,18 +15,17 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,7 +51,9 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -69,11 +70,11 @@ import kotlin.math.sin
 
 /**
  * Flagship Curved Rotary Arc Zoom Wheel (半圆弧形旋转变焦轮盘, Leica / iPhone Pro / Xiaomi style):
- * - Resting state: ultra-clean floating circular lens stop buttons (`0.6x · 1x · 2x · 3x · 5x`)
- *   sitting gracefully at the bottom of the viewfinder.
- * - Drag horizontally anywhere on the lens pill bar (or tap the active lens pill) to unfurl the
- *   curved semi-circular rotary arc dial with radial graduation ticks, tangential focal labels,
- *   fixed champagne apex needle, and haptic detents; smoothly collapses ~1.7s after finger lift.
+ * - Single persistent outer `pointerInput` gesture host so dragging horizontally on the resting lens
+ *   pills seamlessly unfurls the curved arc dial AND keeps rotating in ONE continuous thumb stroke
+ *   without ever having to lift and re-touch the finger!
+ * - Tapping any discrete lens stop (`0.6x · 1x · 2x · 3x · 5x`) snaps immediately; tapping the
+ *   active lens stop unfurls the arc dial for fine adjustments.
  */
 @Composable
 fun LumaArcZoomDialOverlay(
@@ -91,6 +92,7 @@ fun LumaArcZoomDialOverlay(
     val currentZoom by rememberUpdatedState(zoomRatio)
     val currentMin by rememberUpdatedState(minZoom)
     val currentMax by rememberUpdatedState(maxZoom)
+    val onZoomChangeRef by rememberUpdatedState(onZoomChange)
 
     var arcExpanded by remember { mutableStateOf(false) }
     var isDragging by remember { mutableStateOf(false) }
@@ -106,7 +108,7 @@ fun LumaArcZoomDialOverlay(
 
     LaunchedEffect(arcExpanded, isDragging, lastInteractionMs) {
         if (arcExpanded && !isDragging) {
-            delay(1750L)
+            delay(1800L)
             arcExpanded = false
         }
     }
@@ -115,63 +117,93 @@ fun LumaArcZoomDialOverlay(
         CameraOpticsMath.computeEquivalentMm(zoomRatio, baseEqFocalMm)
     }
 
+    // SINGLE PERSISTENT GESTURE CONTAINER: never unmounts when arcExpanded toggles false -> true!
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .pointerInput(Unit) {
+                val touchSlop = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    val pointerId = down.id
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var dragActive = false
+                    var workingFrac = CameraOpticsMath.zoomToWheelFraction(currentZoom, currentMin, currentMax)
+
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) {
+                            if (dragActive) {
+                                change.consume()
+                                isDragging = false
+                                lastInteractionMs = System.currentTimeMillis()
+                            }
+                            break
+                        }
+
+                        val delta = change.positionChange()
+                        if (!dragActive) {
+                            totalDx += delta.x
+                            totalDy += delta.y
+                            if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 0.8f) {
+                                if (currentMax > currentMin + 0.05f) {
+                                    dragActive = true
+                                    isDragging = true
+                                    arcExpanded = true
+                                    lastInteractionMs = System.currentTimeMillis()
+                                    workingFrac = CameraOpticsMath.zoomToWheelFraction(currentZoom, currentMin, currentMax)
+                                    // Immediately apply the initial horizontal movement so there's zero deadzone!
+                                    val dragWidth = size.width.toFloat().coerceAtLeast(220f) * 1.08f
+                                    workingFrac = (workingFrac - totalDx / dragWidth).coerceIn(0f, 1f)
+                                    val nextZoom = CameraOpticsMath.wheelFractionToZoom(workingFrac, currentMin, currentMax)
+                                    onZoomChangeRef(nextZoom)
+                                    change.consume()
+                                }
+                            }
+                        } else {
+                            if (abs(delta.x) > 0.05f) {
+                                change.consume()
+                                lastInteractionMs = System.currentTimeMillis()
+                                val dragWidth = size.width.toFloat().coerceAtLeast(220f) * 1.08f
+                                // Dragging left rotates the wheel counter-clockwise -> zooms IN (natural lens ring feel)
+                                workingFrac = (workingFrac - delta.x / dragWidth).coerceIn(0f, 1f)
+                                val nextZoom = CameraOpticsMath.wheelFractionToZoom(workingFrac, currentMin, currentMax)
+                                val tickBucket = (workingFrac * 44f).roundToInt()
+                                if (tickBucket != lastHapticTick) {
+                                    lastHapticTick = tickBucket
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                onZoomChangeRef(nextZoom)
+                            }
+                        }
+                    }
+                }
+            }
             .testTag("camera_studio_zoom_wheel"),
         contentAlignment = Alignment.BottomCenter
     ) {
         // 1. Expanded Curved Semi-Circular Rotary Arc Dial
         AnimatedVisibility(
             visible = arcExpanded && maxZoom > minZoom + 0.05f,
-            enter = fadeIn(tween(150)) + scaleIn(
-                initialScale = 0.88f,
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+            enter = fadeIn(tween(130)) + scaleIn(
+                initialScale = 0.90f,
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
             ),
-            exit = fadeOut(tween(190)) + scaleOut(targetScale = 0.92f)
+            exit = fadeOut(tween(180)) + scaleOut(targetScale = 0.93f)
         ) {
             val fraction = CameraOpticsMath.zoomToWheelFraction(zoomRatio, minZoom, maxZoom)
             val smoothFraction by animateFloatAsState(
                 targetValue = fraction,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 520f),
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 620f),
                 label = "arc_dial_fraction"
             )
 
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(142.dp)
-                    .pointerInput(minZoom, maxZoom) {
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                isDragging = true
-                                arcExpanded = true
-                                lastInteractionMs = System.currentTimeMillis()
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                lastInteractionMs = System.currentTimeMillis()
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                                lastInteractionMs = System.currentTimeMillis()
-                            }
-                        ) { change, dragAmount ->
-                            change.consume()
-                            lastInteractionMs = System.currentTimeMillis()
-                            val curFrac = CameraOpticsMath.zoomToWheelFraction(currentZoom, currentMin, currentMax)
-                            // Dragging left rotates the wheel counter-clockwise -> zooms IN (natural lens ring feel)
-                            val deltaFrac = -dragAmount / (size.width.toFloat().coerceAtLeast(220f) * 1.15f)
-                            val nextFrac = (curFrac + deltaFrac).coerceIn(0f, 1f)
-                            val nextZoom = CameraOpticsMath.wheelFractionToZoom(nextFrac, currentMin, currentMax)
-                            val tickBucket = (nextFrac * 40f).roundToInt()
-                            if (tickBucket != lastHapticTick) {
-                                lastHapticTick = tickBucket
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            }
-                            onZoomChange(nextZoom)
-                        }
-                    },
+                    .height(142.dp),
                 contentAlignment = Alignment.BottomCenter
             ) {
                 // Live Focal + Multiplier Apex Pill
@@ -180,8 +212,8 @@ fun LumaArcZoomDialOverlay(
                         .align(Alignment.TopCenter)
                         .padding(top = 2.dp)
                         .clip(CircleShape)
-                        .background(Color.Black.copy(alpha = 0.74f))
-                        .border(0.8.dp, accentColor.copy(alpha = 0.65f), CircleShape)
+                        .background(Color.Black.copy(alpha = 0.76f))
+                        .border(0.8.dp, accentColor.copy(alpha = 0.68f), CircleShape)
                         .padding(horizontal = 13.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -219,10 +251,8 @@ fun LumaArcZoomDialOverlay(
                         .align(Alignment.BottomCenter)
                 ) {
                     val w = size.width
-                    val h = size.height
                     val radius = (w * 0.66f).coerceIn(210.dp.toPx(), 340.dp.toPx())
                     val centerX = w / 2f
-                    // Place circle pivot below the canvas so the top crest sits cleanly at y = 14dp
                     val apexY = 14.dp.toPx()
                     val centerY = apexY + radius
 
@@ -231,9 +261,9 @@ fun LumaArcZoomDialOverlay(
                     val arcDiameter = Size(radius * 2f, radius * 2f)
                     drawArc(
                         brush = Brush.radialGradient(
-                            0.72f to Color.Black.copy(alpha = 0.20f),
-                            0.88f to Color.Black.copy(alpha = 0.72f),
-                            1.0f to Color.Black.copy(alpha = 0.84f),
+                            0.72f to Color.Black.copy(alpha = 0.22f),
+                            0.88f to Color.Black.copy(alpha = 0.74f),
+                            1.0f to Color.Black.copy(alpha = 0.86f),
                             center = Offset(centerX, centerY),
                             radius = radius
                         ),
@@ -249,7 +279,7 @@ fun LumaArcZoomDialOverlay(
                         brush = Brush.horizontalGradient(
                             0f to Color.Transparent,
                             0.22f to Color.White.copy(alpha = 0.24f),
-                            0.5f to accentColor.copy(alpha = 0.68f),
+                            0.5f to accentColor.copy(alpha = 0.72f),
                             0.78f to Color.White.copy(alpha = 0.24f),
                             1f to Color.Transparent
                         ),
@@ -258,10 +288,9 @@ fun LumaArcZoomDialOverlay(
                         useCenter = false,
                         topLeft = arcTopLeft,
                         size = arcDiameter,
-                        style = Stroke(width = 1.2.dp.toPx(), cap = StrokeCap.Round)
+                        style = Stroke(width = 1.25.dp.toPx(), cap = StrokeCap.Round)
                     )
 
-                    // Angular span for the full 0..1 zoom range (108 degrees total wheel sweep)
                     val totalSweepDeg = 108f
                     val maxVisibleHalfDeg = 46f
                     val totalTicks = 54
@@ -269,7 +298,6 @@ fun LumaArcZoomDialOverlay(
                         it to CameraOpticsMath.zoomToWheelFraction(it, minZoom, maxZoom)
                     }
 
-                    // Draw radial tick marks rotating cleanly around the arc pivot
                     for (i in 0..totalTicks) {
                         val tickFrac = i / totalTicks.toFloat()
                         val relDeg = (tickFrac - smoothFraction) * totalSweepDeg
@@ -294,7 +322,6 @@ fun LumaArcZoomDialOverlay(
                         )
                     }
 
-                    // Draw curved optical stop labels & golden preset pips along the inner rim
                     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         textAlign = Paint.Align.CENTER
                         textSize = 11.5.sp.toPx()
@@ -311,7 +338,6 @@ fun LumaArcZoomDialOverlay(
                         val cosA = cos(rad).toFloat()
                         val sinA = sin(rad).toFloat()
 
-                        // Accent dot at the optical stop on the arc
                         val dotR = radius - 26.dp.toPx()
                         drawCircle(
                             color = (if (isNearActive) accentColor else Color.White).copy(alpha = 0.85f * edgeAlpha),
@@ -319,7 +345,6 @@ fun LumaArcZoomDialOverlay(
                             center = Offset(centerX + cosA * dotR, centerY + sinA * dotR)
                         )
 
-                        // Curved tangential label (e.g. "0.6x", "1x", "2x", "3x", "5x")
                         val labelR = radius - 42.dp.toPx()
                         val lx = centerX + cosA * labelR
                         val ly = centerY + sinA * labelR
@@ -341,7 +366,6 @@ fun LumaArcZoomDialOverlay(
                         }
                     }
 
-                    // Fixed Golden Apex Pointer Needle + Triangle at 12 o'clock
                     val needleTopY = apexY - 2.dp.toPx()
                     val needleBotY = apexY + 21.dp.toPx()
                     drawLine(
@@ -362,44 +386,16 @@ fun LumaArcZoomDialOverlay(
             }
         }
 
-        // 2. Resting State: Floating Circular Optical Lens Buttons (Drag horizontally to open Curved Arc Dial!)
+        // 2. Resting State: Floating Circular Optical Lens Buttons
         AnimatedVisibility(
             visible = !arcExpanded,
-            enter = fadeIn(tween(180)),
-            exit = fadeOut(tween(110))
+            enter = fadeIn(tween(170)),
+            exit = fadeOut(tween(100))
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier
-                    .padding(bottom = 10.dp)
-                    .pointerInput(minZoom, maxZoom) {
-                        detectHorizontalDragGestures(
-                            onDragStart = {
-                                if (maxZoom > minZoom + 0.05f) {
-                                    isDragging = true
-                                    arcExpanded = true
-                                    lastInteractionMs = System.currentTimeMillis()
-                                }
-                            },
-                            onDragEnd = {
-                                isDragging = false
-                                lastInteractionMs = System.currentTimeMillis()
-                            },
-                            onDragCancel = {
-                                isDragging = false
-                                lastInteractionMs = System.currentTimeMillis()
-                            }
-                        ) { change, dragAmount ->
-                            if (maxZoom <= minZoom + 0.05f) return@detectHorizontalDragGestures
-                            change.consume()
-                            lastInteractionMs = System.currentTimeMillis()
-                            val curFrac = CameraOpticsMath.zoomToWheelFraction(currentZoom, currentMin, currentMax)
-                            val deltaFrac = -dragAmount / (size.width.toFloat().coerceAtLeast(180f) * 1.15f)
-                            val nextFrac = (curFrac + deltaFrac).coerceIn(0f, 1f)
-                            onZoomChange(CameraOpticsMath.wheelFractionToZoom(nextFrac, currentMin, currentMax))
-                        }
-                    }
+                modifier = Modifier.padding(bottom = 10.dp)
             ) {
                 Row(
                     modifier = Modifier
@@ -451,7 +447,7 @@ fun LumaArcZoomDialOverlay(
                     }
                 }
                 Text(
-                    text = "${currentEqMm}mm · 左右滑动展开弧形变焦轮盘",
+                    text = "${currentEqMm}mm · 左右滑动连续旋转变焦",
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 10.sp,
                         fontFeatureSettings = "tnum"

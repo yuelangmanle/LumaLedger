@@ -126,6 +126,10 @@ class MainActivity : FragmentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
+            val rootComposeView = androidx.compose.ui.platform.LocalView.current
+            LaunchedEffect(rootComposeView) {
+                com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window, rootComposeView)
+            }
             // Only root-level structural state is collected here; high-frequency streams
             // (AI token streaming, voice waveform ticks, P2P sync progress, compression progress, toasts)
             // are isolated inside dedicated leaf hosts so they NEVER recompose unrelated tabs!
@@ -564,15 +568,20 @@ class MainActivity : FragmentActivity() {
         viewModel.onAppForegrounded()
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window, window?.decorView)
+    }
+
     override fun onResume() {
         super.onResume()
-        com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window)
+        com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window, window?.decorView)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window)
+            com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window, window?.decorView)
         }
     }
 
@@ -1018,6 +1027,7 @@ private fun ProfileTabHost(
         onExportEncryptedBackup = viewModel::exportEncryptedBackupToUri,
         onRestoreEncryptedBackup = viewModel::restoreEncryptedBackupFromUri,
         onExportMonthlyPdf = viewModel::exportMonthlyPdfToUri,
+        onGeneratePdfPreview = viewModel::generatePdfPreviewFile,
         onShowMessage = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
         vaultLocationDesc = vaultLocationDesc,
         isMigratingMediaVault = isMigratingMediaVault,

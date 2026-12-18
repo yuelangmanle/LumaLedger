@@ -5,8 +5,12 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_luma_bg"
     android:orientation="vertical"
-    android:padding="14dp">
+    android:paddingLeft="14dp"
+    android:paddingTop="12dp"
+    android:paddingRight="14dp"
+    android:paddingBottom="12dp">
 
+    <!-- Header Row: Editorial Brand + Streak Pill + Entry Count -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -20,8 +24,8 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="文文拾光"
-            android:textColor="#FFD4B98C"
+            android:text="文文拾光 · 本周期"
+            android:textColor="#FFE5CCA0"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -31,12 +35,12 @@
             android:layout_height="wrap_content"
             android:layout_marginEnd="6dp"
             android:background="@drawable/widget_pill_bg"
-            android:paddingLeft="7dp"
+            android:paddingLeft="8dp"
             android:paddingTop="2dp"
-            android:paddingRight="7dp"
+            android:paddingRight="8dp"
             android:paddingBottom="2dp"
             android:text="连记 0 天"
-            android:textColor="#FFD4B98C"
+            android:textColor="#FFE5CCA0"
             android:textSize="10sp"
             android:textStyle="bold" />
 
@@ -45,10 +49,11 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="0 笔"
-            android:textColor="#AAFFFFFF"
-            android:textSize="11sp" />
+            android:textColor="#99FFFFFF"
+            android:textSize="10sp" />
     </LinearLayout>
 
+    <!-- Dual Glass KPI Inset Cards -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -58,15 +63,21 @@
         <LinearLayout
             android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginEnd="7dp"
             android:layout_weight="1"
-            android:orientation="vertical">
+            android:background="@drawable/widget_card_metric_bg"
+            android:orientation="vertical"
+            android:paddingLeft="10dp"
+            android:paddingTop="7dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="7dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="本周期净支出"
-                android:textColor="#99FFFFFF"
-                android:textSize="11sp" />
+                android:textColor="#9EFFFFFF"
+                android:textSize="10sp" />
 
             <TextView
                 android:id="@+id/widget_expense_value"
@@ -76,8 +87,8 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="¥0.00"
-                android:textColor="#FFF6F5F1"
-                android:textSize="18sp"
+                android:textColor="#FFF8F6F0"
+                android:textSize="17sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
@@ -85,15 +96,20 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:orientation="vertical">
+            android:background="@drawable/widget_card_metric_bg"
+            android:orientation="vertical"
+            android:paddingLeft="10dp"
+            android:paddingTop="7dp"
+            android:paddingRight="10dp"
+            android:paddingBottom="7dp">
 
             <TextView
                 android:id="@+id/widget_secondary_label"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="今日可用额度"
-                android:textColor="#99FFFFFF"
-                android:textSize="11sp" />
+                android:textColor="#9EFFFFFF"
+                android:textSize="10sp" />
 
             <TextView
                 android:id="@+id/widget_income_value"
@@ -103,16 +119,47 @@
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="¥0.00"
-                android:textColor="#FF4BA87D"
+                android:textColor="#FF52C08C"
                 android:textSize="16sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
+    <!-- Slim Budget Progress Telemetry Strip -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="7dp"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <ProgressBar
+            android:id="@+id/widget_budget_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="0dp"
+            android:layout_height="5dp"
+            android:layout_marginEnd="8dp"
+            android:layout_weight="1"
+            android:max="100"
+            android:progress="0"
+            android:progressDrawable="@drawable/widget_progress_bar" />
+
+        <TextView
+            android:id="@+id/widget_budget_hint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:text="预算未设"
+            android:textColor="#B0D4B98C"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <!-- Tactile Action Dock: Gold Primary CTA + AI + Gesture -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
         android:orientation="horizontal">
 
         <TextView
@@ -120,11 +167,11 @@
             android:layout_width="0dp"
             android:layout_height="34dp"
             android:layout_marginEnd="6dp"
-            android:layout_weight="1"
-            android:background="@drawable/widget_pill_bg"
+            android:layout_weight="1.15"
+            android:background="@drawable/widget_pill_primary"
             android:gravity="center"
             android:text="+ 记一笔"
-            android:textColor="#FFF6F5F1"
+            android:textColor="#FF151822"
             android:textSize="12sp"
             android:textStyle="bold" />
 
@@ -137,7 +184,7 @@
             android:background="@drawable/widget_pill_bg"
             android:gravity="center"
             android:text="AI 速记"
-            android:textColor="#FFD4B98C"
+            android:textColor="#FFE5CCA0"
             android:textSize="12sp"
             android:textStyle="bold" />
 

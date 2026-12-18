@@ -955,16 +955,25 @@ fun MonthlyMemoryPosterDialog(
     val scope = rememberCoroutineScope()
     var theme by remember { mutableStateOf(MemoryPosterTheme.OBSIDIAN_GOLD) }
     var maskOnPoster by remember { mutableStateOf(privacyMask) }
+    var retryNonce by remember { mutableIntStateOf(0) }
+    var renderError by remember { mutableStateOf<String?>(null) }
 
-    val posterBitmap by produceState<Bitmap?>(initialValue = null, data, theme, maskOnPoster) {
-        value = withContext(Dispatchers.Default) {
-            MemoryPosterRenderer.renderPosterBitmap(
-                context = context,
-                data = data,
-                theme = theme,
-                mediaVaultManager = mediaVaultManager,
-                privacyMask = maskOnPoster
-            )
+    val posterBitmap by produceState<Bitmap?>(initialValue = null, data, theme, maskOnPoster, retryNonce) {
+        renderError = null
+        val result = withContext(Dispatchers.Default) {
+            runCatching {
+                MemoryPosterRenderer.renderPosterBitmap(
+                    context = context,
+                    data = data,
+                    theme = theme,
+                    mediaVaultManager = mediaVaultManager,
+                    privacyMask = maskOnPoster
+                )
+            }
+        }
+        value = result.getOrNull()
+        if (result.isFailure) {
+            renderError = result.exceptionOrNull()?.localizedMessage ?: "海报渲染异常，请重试"
         }
     }
 
@@ -991,8 +1000,12 @@ fun MonthlyMemoryPosterDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
+        com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect()
         BackHandler(onBack = onDismiss)
         Box(
             modifier = Modifier
@@ -1003,7 +1016,7 @@ fun MonthlyMemoryPosterDialog(
                     indication = null,
                     onClick = onDismiss
                 )
-                .padding(horizontal = 16.dp, vertical = 28.dp),
+                .padding(horizontal = 16.dp, vertical = 32.dp),
             contentAlignment = Alignment.Center
         ) {
             Column(
@@ -1081,19 +1094,39 @@ fun MonthlyMemoryPosterDialog(
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = posterBitmap
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = "月度拾光纪念海报预览",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        CircularProgressIndicator(
-                            color = luma.champagne,
-                            modifier = Modifier.size(30.dp),
-                            strokeWidth = 2.5.dp
-                        )
+                    when {
+                        bmp != null -> {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = "月度拾光纪念海报预览",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        renderError != null -> {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(20.dp)
+                            ) {
+                                Text(
+                                    text = renderError ?: "海报生成失败",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = luma.expenseCoral
+                                )
+                                LumaFrostedButton(
+                                    text = "重新生成",
+                                    onClick = { retryNonce++ }
+                                )
+                            }
+                        }
+                        else -> {
+                            CircularProgressIndicator(
+                                color = luma.champagne,
+                                modifier = Modifier.size(30.dp),
+                                strokeWidth = 2.5.dp
+                            )
+                        }
                     }
                 }
 
@@ -1104,6 +1137,7 @@ fun MonthlyMemoryPosterDialog(
                     LumaFrostedButton(
                         text = "保存 PNG",
                         icon = LumaIcons.Download,
+                        enabled = posterBitmap != null,
                         onClick = {
                             savePosterLauncher.launch("文文拾光月报_${data.periodTitle}.png")
                         },
@@ -1112,6 +1146,7 @@ fun MonthlyMemoryPosterDialog(
                     LumaPrimaryButton(
                         text = "分享海报",
                         icon = Icons.Rounded.Share,
+                        enabled = posterBitmap != null,
                         onClick = {
                             val bmp = posterBitmap ?: return@LumaPrimaryButton
                             scope.launch(Dispatchers.IO) {
@@ -1129,12 +1164,21 @@ fun MonthlyMemoryPosterDialog(
                                 }.getOrNull()
                                 withContext(Dispatchers.Main) {
                                     if (shareUri != null) {
-                                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "image/png"
-                                            putExtra(Intent.EXTRA_STREAM, shareUri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        val launched = runCatching {
+                                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "image/png"
+                                                putExtra(Intent.EXTRA_STREAM, shareUri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            val chooser = Intent.createChooser(shareIntent, "分享文文拾光月报海报").apply {
+                                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            }
+                                            context.startActivity(chooser)
+                                            true
+                                        }.getOrDefault(false)
+                                        if (!launched) {
+                                            onShowToast("无法唤起系统分享，请点击「保存 PNG」", true)
                                         }
-                                        context.startActivity(Intent.createChooser(shareIntent, "分享文文拾光月报海报"))
                                     } else {
                                         onShowToast("生成分享文件失败", true)
                                     }

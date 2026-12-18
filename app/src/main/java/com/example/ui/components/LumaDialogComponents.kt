@@ -121,25 +121,31 @@ fun Modifier.lumaImeBottomPadding(): Modifier = composed {
  */
 @Composable
 fun LumaEdgeToEdgeDialogWindowEffect(forceDarkSystemBars: Boolean = false) {
-    val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+    val localView = LocalView.current
+    val dialogWindow = (localView.parent as? DialogWindowProvider)?.window
     SideEffect {
         dialogWindow?.let { window ->
             WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.setLayout(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT
-            )
             window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.TRANSPARENT))
             window.setDimAmount(0f)
             window.setWindowAnimations(0)
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
             @Suppress("DEPRECATION")
             run {
+                window.clearFlags(
+                    WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                        WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+                )
+                window.addFlags(
+                    WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                )
                 window.statusBarColor = android.graphics.Color.TRANSPARENT
                 window.navigationBarColor = android.graphics.Color.TRANSPARENT
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
+                @Suppress("DEPRECATION")
                 window.isStatusBarContrastEnforced = false
             }
             if (forceDarkSystemBars) {
@@ -148,19 +154,25 @@ fun LumaEdgeToEdgeDialogWindowEffect(forceDarkSystemBars: Boolean = false) {
                     isAppearanceLightNavigationBars = false
                 }
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val attrs = window.attributes
-                val cutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val attrs = window.attributes
+            attrs.width = WindowManager.LayoutParams.MATCH_PARENT
+            attrs.height = WindowManager.LayoutParams.MATCH_PARENT
+            attrs.gravity = android.view.Gravity.FILL
+            attrs.x = 0
+            attrs.y = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // CRITICAL for HyperOS / ColorOS / Android 11-16: prevents WindowManager from
+                // offsetting the Dialog frame below the status bar and clipping the bottom edge!
+                attrs.fitInsetsTypes = 0
+                attrs.fitInsetsSides = 0
+                attrs.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                } else {
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                attrs.layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-                }
-                if (attrs.layoutInDisplayCutoutMode != cutoutMode) {
-                    attrs.layoutInDisplayCutoutMode = cutoutMode
-                    window.attributes = attrs
-                }
             }
-            com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window)
+            window.attributes = attrs
+            com.example.ui.theme.DisplayRefreshRateHelper.applyHighRefreshRate(window, localView)
         }
     }
 }

@@ -358,12 +358,38 @@ class MediaVaultManager(private val context: Context) {
         }
     }
 
+    suspend fun loadSoftwareThumbnail(
+        attachment: TransactionMediaAttachment,
+        maxDimensionPx: Int = 560
+    ): android.graphics.Bitmap? = withContext(Dispatchers.IO) {
+        val raw = if (attachment.isVideo) {
+            loadVideoPosterBitmap(attachment)
+        } else {
+            val file = resolveReadableFile(attachment) ?: return@withContext null
+            MediaProbeHelper.decodeSoftwareBitmap(file, maxDimensionPx = maxDimensionPx)
+        } ?: return@withContext null
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            raw.config == android.graphics.Bitmap.Config.HARDWARE
+        ) {
+            val copy = raw.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
+            raw.recycle()
+            copy
+        } else {
+            raw
+        }
+    }
+
+    fun loadSoftwareThumbnailSync(
+        attachment: TransactionMediaAttachment,
+        maxDimensionPx: Int = 560
+    ): android.graphics.Bitmap? = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+        loadSoftwareThumbnail(attachment, maxDimensionPx)
+    }
+
     fun loadThumbnailSync(
         attachment: TransactionMediaAttachment,
         maxDimensionPx: Int = 480
-    ): android.graphics.Bitmap? = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-        loadThumbnail(attachment, maxDimensionPx)
-    }
+    ): android.graphics.Bitmap? = loadSoftwareThumbnailSync(attachment, maxDimensionPx)
 
     suspend fun overwriteAttachmentFile(
         existing: TransactionMediaAttachment,

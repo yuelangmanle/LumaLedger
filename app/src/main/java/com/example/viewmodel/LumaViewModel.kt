@@ -4190,14 +4190,99 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- v6.0.0: Native Android A4 PDF Monthly / Yearly Financial Statement ---
-    fun exportMonthlyPdfToUri(uri: Uri, fullYear: Boolean = false) {
+    // --- v6.1.0: Native Android A4 PDF Financial Statement with Embedded Photos & Live Preview ---
+    private suspend fun collectPdfEmbeddedPhotos(
+        targetTxs: List<TransactionEntity>,
+        maxCount: Int = 6
+    ): List<com.example.data.MonthlyPdfStatementExporter.PdfEmbeddedPhoto> = withContext(Dispatchers.IO) {
+        val dateFmt = java.text.SimpleDateFormat("MM-dd", java.util.Locale.US)
+        val out = ArrayList<com.example.data.MonthlyPdfStatementExporter.PdfEmbeddedPhoto>(maxCount)
+        for (tx in targetTxs.sortedByDescending { it.timestamp }) {
+            if (out.size >= maxCount) break
+            val visualAtts = tx.parsedMediaAttachments.filter { it.kind != com.example.media.MediaKind.AUDIO }
+            for (att in visualAtts) {
+                if (out.size >= maxCount) break
+                val bmp = runCatching {
+                    mediaVaultManager.loadSoftwareThumbnail(att, maxDimensionPx = 520)
+                }.getOrNull() ?: continue
+                val catName = FinanceCatalog.findCategoryForType(tx.categoryId, tx.type).name
+                val firstJournalLine = tx.journalBody.trim().lineSequence().firstOrNull().orEmpty()
+                val caption = tx.note.ifBlank { firstJournalLine.ifBlank { catName } }
+                val sign = when (tx.type) {
+                    "INCOME" -> "+"
+                    "EXPENSE" -> "-"
+                    else -> ""
+                }
+                val dispAmt = if (tx.type == "EXPENSE") tx.netExpenseCny else tx.amountCny
+                val amtLabel = "$sign¥${String.format(java.util.Locale.US, "%.0f", dispAmt)}"
+                out += com.example.data.MonthlyPdfStatementExporter.PdfEmbeddedPhoto(
+                    bitmap = bmp,
+                    dateLabel = dateFmt.format(java.util.Date(tx.timestamp)),
+                    caption = caption,
+                    amountLabel = amtLabel
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun generatePdfPreviewFile(
+        fullYear: Boolean = false,
+        includePhotos: Boolean = true
+    ): Result<Pair<java.io.File, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val state = dashboard.value
+            val ledgerName = state.selectedLedger?.name ?: "日常账本"
+            val targetTxs = if (fullYear) state.yearTransactions else state.cycleTransactions
+            val periodTitle = if (fullYear) "${state.selectedYear}年 全年财务账单" else state.activeCycle.displayTitle
+            val shortRange = if (fullYear) "${state.selectedYear}.01.01 - ${state.selectedYear}.12.31" else state.activeCycle.shortRangeLabel
+            val forecast = if (!fullYear) {
+                com.example.domain.CashflowForecastEngine.computeForecast(
+                    allTransactions = state.allTransactions,
+                    ledgerId = state.selectedLedgerId,
+                    activeCycle = state.activeCycle,
+                    dailyAllowance = state.dailyAllowance
+                )
+            } else null
+            val accountsById = state.accounts.associateBy { it.id }
+            val photos = if (includePhotos) collectPdfEmbeddedPhotos(targetTxs, maxCount = 6) else emptyList()
+
+            val pdfDir = java.io.File(getApplication<Application>().cacheDir, "shared_pdfs").apply { mkdirs() }
+            val scopeTag = if (fullYear) "year_${state.selectedYear}" else "cycle_${state.monthKey}"
+            val outFile = java.io.File(pdfDir, "ww_folio_statement_${scopeTag}.pdf")
+            try {
+                val pages = java.io.FileOutputStream(outFile).use { fos ->
+                    com.example.data.MonthlyPdfStatementExporter.writeMonthlyStatementPdf(
+                        ledgerName = ledgerName,
+                        periodTitle = periodTitle,
+                        shortRange = shortRange,
+                        transactions = targetTxs,
+                        accountsById = accountsById,
+                        streakDays = state.prefs.currentStreak,
+                        forecast = forecast,
+                        output = fos,
+                        photoEntries = photos,
+                        isFullYear = fullYear
+                    )
+                }
+                outFile to pages
+            } finally {
+                photos.forEach { runCatching { it.bitmap.recycle() } }
+            }
+        }
+    }
+
+    fun exportMonthlyPdfToUri(
+        uri: Uri,
+        fullYear: Boolean = false,
+        includePhotos: Boolean = true
+    ) {
         viewModelScope.launch {
             try {
                 val state = dashboard.value
                 val ledgerName = state.selectedLedger?.name ?: "日常账本"
                 val targetTxs = if (fullYear) state.yearTransactions else state.cycleTransactions
-                val periodTitle = if (fullYear) "${state.selectedYear}年 全年财务与拾光账单" else state.activeCycle.displayTitle
+                val periodTitle = if (fullYear) "${state.selectedYear}年 全年财务账单" else state.activeCycle.displayTitle
                 val shortRange = if (fullYear) "${state.selectedYear}.01.01 - ${state.selectedYear}.12.31" else state.activeCycle.shortRangeLabel
                 val forecast = if (!fullYear) {
                     com.example.domain.CashflowForecastEngine.computeForecast(
@@ -4209,21 +4294,30 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 } else null
                 val accountsById = state.accounts.associateBy { it.id }
 
-                val pages = withContext(Dispatchers.IO) {
-                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
-                        com.example.data.MonthlyPdfStatementExporter.writeMonthlyStatementPdf(
-                            ledgerName = ledgerName,
-                            periodTitle = periodTitle,
-                            shortRange = shortRange,
-                            transactions = targetTxs,
-                            accountsById = accountsById,
-                            streakDays = state.prefs.currentStreak,
-                            forecast = forecast,
-                            output = out
-                        )
-                    } ?: throw IllegalStateException("无法写入 PDF 文件")
+                val (pages, photoCount) = withContext(Dispatchers.IO) {
+                    val photos = if (includePhotos) collectPdfEmbeddedPhotos(targetTxs, maxCount = 6) else emptyList()
+                    try {
+                        val p = getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
+                            com.example.data.MonthlyPdfStatementExporter.writeMonthlyStatementPdf(
+                                ledgerName = ledgerName,
+                                periodTitle = periodTitle,
+                                shortRange = shortRange,
+                                transactions = targetTxs,
+                                accountsById = accountsById,
+                                streakDays = state.prefs.currentStreak,
+                                forecast = forecast,
+                                output = out,
+                                photoEntries = photos,
+                                isFullYear = fullYear
+                            )
+                        } ?: throw IllegalStateException("无法写入 PDF 文件")
+                        p to photos.size
+                    } finally {
+                        photos.forEach { runCatching { it.bitmap.recycle() } }
+                    }
                 }
-                showToast("已导出精美 PDF 账单（共 $pages 页 · ${targetTxs.size} 笔记录）")
+                val photoSuffix = if (photoCount > 0) " · 含 $photoCount 张影像" else ""
+                showToast("已导出 PDF 财务账单（共 $pages 页 · ${targetTxs.size} 笔$photoSuffix）")
             } catch (e: Exception) {
                 showToast("PDF 导出失败：${e.localizedMessage}", isWarning = true)
             }
