@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -91,9 +90,26 @@ object LumaMarkdownParser {
     private val BULLET_REGEX = Regex("^(\\s*)[-*+•]\\s+(.*)$")
     private val NUMBERED_REGEX = Regex("^\\s*(\\d+[.)、])\\s+(.*)$")
     private val TABLE_SEP_CELL_REGEX = Regex("^:?-{2,}:?$")
+    private val LINK_REGEX = Regex("\\[([^\\]]+)]\\(([^)]+)\\)")
+
+    // Pure-Kotlin bounded LRU cache (unit-test safe without Android LruCache stub issues)
+    private const val MAX_CACHE_ENTRIES = 160
+    private val cacheLock = Any()
+    private val parseCache = object : LinkedHashMap<String, List<MarkdownBlock>>(MAX_CACHE_ENTRIES, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<MarkdownBlock>>?): Boolean {
+            return size > MAX_CACHE_ENTRIES
+        }
+    }
+
+    fun clearCache() {
+        synchronized(cacheLock) { parseCache.clear() }
+    }
 
     fun parse(raw: String): List<MarkdownBlock> {
         if (raw.isBlank()) return emptyList()
+        synchronized(cacheLock) {
+            parseCache[raw]?.let { return it }
+        }
         val lines = raw.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         val blocks = ArrayList<MarkdownBlock>()
         val paraBuf = StringBuilder()
@@ -227,6 +243,9 @@ object LumaMarkdownParser {
         }
 
         flushParagraph()
+        synchronized(cacheLock) {
+            parseCache[raw] = blocks
+        }
         return blocks
     }
 
@@ -275,7 +294,7 @@ object LumaMarkdownParser {
     ): AnnotatedString = buildAnnotatedString {
         // Normalize markdown links [text](url) -> text before styling so links never leak brackets
         val text = raw
-            .replace(Regex("\\[([^\\]]+)]\\(([^)]+)\\)"), "$1")
+            .replace(LINK_REGEX, "$1")
             .replace("<br>", "\n", ignoreCase = true)
             .replace("<br/>", "\n", ignoreCase = true)
             .replace("<br />", "\n", ignoreCase = true)
@@ -403,11 +422,10 @@ fun LumaMarkdownText(
     val codeBgColor = luma.champagne.copy(alpha = if (luma.isDark) 0.16f else 0.11f)
     val linkColor = luma.champagne
 
-    SelectionContainer(modifier = modifier) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
             blocks.forEach { block ->
                 when (block) {
                     is MarkdownBlock.Heading -> {
@@ -587,7 +605,6 @@ fun LumaMarkdownText(
                 }
             }
         }
-    }
 }
 
 @Composable

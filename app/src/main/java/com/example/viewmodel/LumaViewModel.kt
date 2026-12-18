@@ -310,12 +310,19 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
         context = application.applicationContext,
         financeRepo = financeRepo,
         secureStore = secureStore,
+        mediaVaultManager = mediaVaultManager,
         scope = viewModelScope,
         onSyncCommitted = { summary ->
             val msg = buildString {
                 append("双机同步完成：新增 ${summary.importedTxCount} 笔账单")
+                if (summary.updatedMemoryCount > 0) {
+                    append(" · 更新 ${summary.updatedMemoryCount} 条最新随笔")
+                }
+                if (summary.importedMediaFileCount > 0) {
+                    append(" · 导入 ${summary.importedMediaFileCount} 份影音")
+                }
                 if (summary.skippedDuplicateCount > 0) {
-                    append(" · 智能去重 ${summary.skippedDuplicateCount} 笔")
+                    append(" · 去重 ${summary.skippedDuplicateCount} 笔")
                 }
                 if (summary.createdAccountCount > 0) {
                     append(" · 新增 ${summary.createdAccountCount} 个账户")
@@ -1348,7 +1355,8 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun compressVaultAttachments(
         targetAttachmentIds: List<String>,
-        qualityPercent: Int
+        qualityPercent: Int,
+        coolingOffDays: Int = 30
     ) {
         if (targetAttachmentIds.isEmpty() || _vaultCompressionProgress.value.isRunning) return
         viewModelScope.launch {
@@ -1398,7 +1406,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                                 val overwritten = mediaVaultManager.overwriteAttachmentFile(
                                     existing = att,
                                     compressedTempFile = tempOut,
-                                    updatedMeta = outcome.attachment
+                                    updatedMeta = outcome.attachment,
+                                    coolingOffDays = coolingOffDays,
+                                    qualityPercent = qualityPercent
                                 )
                                 overwritten.onSuccess { updatedAtt ->
                                     updatedById[att.id] = updatedAtt
@@ -1421,8 +1431,9 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
                 val savedMb = totalSaved / (1024.0 * 1024.0)
                 val msg = when {
                     updatedById.isNotEmpty() -> buildString {
-                        append("已完成 ${updatedById.size} 份文件压缩，共节省 ${String.format(java.util.Locale.US, "%.2f", savedMb)} MB")
-                        if (skippedOptimal > 0) append("（$skippedOptimal 份已足够精简，保留原件）")
+                        append("已压缩 ${updatedById.size} 份文件，瘦身 ${String.format(java.util.Locale.US, "%.2f", savedMb)} MB")
+                        if (coolingOffDays > 0) append("（原画保留 ${coolingOffDays} 天可撤回）")
+                        if (skippedOptimal > 0) append("；$skippedOptimal 份已精简跳过")
                     }
                     skippedOptimal > 0 -> "所选文件已处于高压缩率，无需再次压缩"
                     else -> "未找到可压缩的媒体源文件"
@@ -1433,6 +1444,110 @@ class LumaViewModel(application: Application) : AndroidViewModel(application) {
             } finally {
                 _vaultCompressionProgress.value = VaultCompressionProgress()
             }
+        }
+    }
+
+    fun restoreVaultAttachments(targetAttachmentIds: List<String>) {
+        if (targetAttachmentIds.isEmpty() || _vaultCompressionProgress.value.isRunning) return
+        viewModelScope.launch {
+            val allAttachmentsById = dashboard.value.allTransactions
+                .asSequence()
+                .filter { it.mediaAttachmentsJson.isNotBlank() }
+                .flatMap { it.parsedMediaAttachments.asSequence() }
+                .associateBy { it.id }
+
+            val targets = targetAttachmentIds.distinct()
+                .mapNotNull { allAttachmentsById[it] }
+                .filter { it.hasRollbackBackup() }
+            if (targets.isEmpty()) {
+                showToast("所选文件暂无可还原的原画备份", isWarning = true)
+                return@launch
+            }
+
+            val restoredMap = LinkedHashMap<String, TransactionMediaAttachment>()
+            var failCount = 0
+            for (att in targets) {
+                val res = mediaVaultManager.restoreOriginalAttachment(att)
+                res.onSuccess { restored -> restoredMap[att.id] = restored }
+                    .onFailure { failCount++ }
+            }
+            if (restoredMap.isNotEmpty()) {
+                financeRepo.replaceCompressedAttachments(restoredMap)
+            }
+            val msg = when {
+                restoredMap.isNotEmpty() && failCount == 0 -> "已无损还原 ${restoredMap.size} 份原画文件"
+                restoredMap.isNotEmpty() -> "已还原 ${restoredMap.size} 份原画（$failCount 份备份不可用）"
+                else -> "原画还原失败，备份文件可能已被清理"
+            }
+            showToast(msg, isWarning = restoredMap.isEmpty())
+        }
+    }
+
+    fun purgeVaultCompressionBackups(targetAttachmentIds: List<String>? = null) {
+        viewModelScope.launch {
+            val allAttachments = dashboard.value.allTransactions
+                .asSequence()
+                .filter { it.mediaAttachmentsJson.isNotBlank() }
+                .flatMap { it.parsedMediaAttachments.asSequence() }
+                .filter { it.compressedBackupFileName.isNotBlank() }
+                .toList()
+
+            val targets = if (targetAttachmentIds == null) {
+                allAttachments
+            } else {
+                val idSet = targetAttachmentIds.toSet()
+                allAttachments.filter { it.id in idSet }
+            }
+            if (targets.isEmpty()) return@launch
+
+            var freedBytes = 0L
+            val clearedMap = LinkedHashMap<String, TransactionMediaAttachment>()
+            for (att in targets) {
+                freedBytes += mediaVaultManager.backupFileSizeBytes(att.compressedBackupFileName)
+                clearedMap[att.id] = mediaVaultManager.purgeRollbackBackup(att)
+            }
+            financeRepo.replaceCompressedAttachments(clearedMap)
+            val freedMb = freedBytes / (1024.0 * 1024.0)
+            showToast("已清理 ${clearedMap.size} 份原画备份，彻底释放 ${String.format(java.util.Locale.US, "%.2f", freedMb)} MB")
+        }
+    }
+
+    fun purgeExpiredVaultBackups() {
+        viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val expired = dashboard.value.allTransactions
+                .asSequence()
+                .filter { it.mediaAttachmentsJson.isNotBlank() }
+                .flatMap { it.parsedMediaAttachments.asSequence() }
+                .filter { it.isRollbackExpired(nowMs) }
+                .toList()
+            if (expired.isEmpty()) return@launch
+            val clearedMap = LinkedHashMap<String, TransactionMediaAttachment>()
+            for (att in expired) {
+                clearedMap[att.id] = mediaVaultManager.purgeRollbackBackup(att)
+            }
+            financeRepo.replaceCompressedAttachments(clearedMap)
+        }
+    }
+
+    fun deleteVaultAttachments(targetAttachmentIds: List<String>) {
+        if (targetAttachmentIds.isEmpty() || _vaultCompressionProgress.value.isRunning) return
+        viewModelScope.launch {
+            val idSet = targetAttachmentIds.toSet()
+            val (removedList, stillUsedFileNames) = financeRepo.deleteAttachmentsByIds(idSet)
+            if (removedList.isEmpty()) {
+                showToast("未找到需要删除的媒体文件", isWarning = true)
+                return@launch
+            }
+            var freedBytes = 0L
+            removedList.forEach { att ->
+                freedBytes += att.sizeBytes + mediaVaultManager.backupFileSizeBytes(att.compressedBackupFileName)
+                if (att.vaultFileName !in stillUsedFileNames) {
+                    mediaVaultManager.deleteAttachment(att)
+                }
+            }
+            val freedMb = freedBytes / (1024.0 * 1024.0)
+            showToast("已删除 ${removedList.size} 份媒体文件，释放 ${String.format(java.util.Locale.US, "%.2f", freedMb)} MB")
         }
     }
 

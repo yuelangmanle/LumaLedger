@@ -7,6 +7,7 @@ import android.util.Log
 import androidx.compose.runtime.Immutable
 import com.example.data.FinanceRepository
 import com.example.data.LocalSecureStore
+import com.example.media.MediaVaultManager
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +79,7 @@ data class DualPhoneSyncUiState(
     val pendingStranger: PendingStrangerApproval? = null,
     val importIncomingApiProfiles: Boolean = true,
     val importIncomingApiRouting: Boolean = false,
+    val importIncomingMediaAttachments: Boolean = true,
     val statusMessage: String = "一台点击「作为主机发起同步」，另一台停在此页轻贴背部即可握手",
     val diffReport: SyncDiffReport? = null,
     val commitSummary: SyncCommitSummary? = null,
@@ -127,6 +129,7 @@ class DualPhoneSyncCoordinator(
     private val context: Context,
     private val financeRepo: FinanceRepository,
     private val secureStore: LocalSecureStore,
+    private val mediaVaultManager: MediaVaultManager,
     private val scope: CoroutineScope,
     private val onSyncCommitted: (SyncCommitSummary) -> Unit
 ) {
@@ -291,6 +294,17 @@ class DualPhoneSyncCoordinator(
 
     fun setImportIncomingApiRouting(enabled: Boolean) {
         _state.update { it.copy(importIncomingApiRouting = enabled) }
+    }
+
+    fun setImportIncomingMediaAttachments(enabled: Boolean) {
+        _state.update { it.copy(importIncomingMediaAttachments = enabled) }
+    }
+
+    private fun clearMediaStagingDir() {
+        runCatching {
+            val dir = mediaVaultManager.syncStagingDir()
+            dir.listFiles()?.forEach { it.delete() }
+        }
     }
 
     fun refreshLocalNetwork() {
@@ -1134,10 +1148,12 @@ class DualPhoneSyncCoordinator(
                     }
                 }
 
-                val (peerHello, remoteSnapshot, localSnapshot) = connection.use { conn ->
+                var stagedMediaCount = 0
+                var stagedMediaBytes = 0L
+                val (peerHello, remoteSnapshot, localSnapshot, computedDiff) = connection.use { conn ->
                     val channel = SyncFramedChannel(conn.inputStream, conn.outputStream, pin)
 
-                    if (isHost) {
+                    val (hello, decodedRemote, localSnap) = if (isHost) {
                         val hello = withContext(Dispatchers.IO) { channel.readClientHello() }
                         activePeerName = hello.deviceName.ifBlank { conn.peerLabel }
                         val trusted = isDeviceTrusted(deviceId = hello.deviceId)
@@ -1224,7 +1240,7 @@ class DualPhoneSyncCoordinator(
                             throw SecurityException("检测到未加密的 API 配置快照，出于安全原因已拒绝接收")
                         }
                         val elapsed = System.currentTimeMillis() - tStart
-                        if (elapsed < 900L) delay(900L - elapsed)
+                        if (elapsed < 600L) delay(600L - elapsed)
                         Triple(hello, decodedRemote, localSnap)
                     } else {
                         val hello = withContext(Dispatchers.IO) {
@@ -1287,9 +1303,117 @@ class DualPhoneSyncCoordinator(
                             throw SecurityException("检测到未加密的 API 配置快照，出于安全原因已拒绝接收")
                         }
                         val elapsed = System.currentTimeMillis() - tStart
-                        if (elapsed < 900L) delay(900L - elapsed)
+                        if (elapsed < 600L) delay(600L - elapsed)
                         Triple(hello, decodedRemote, localSnap)
                     }
+
+                    // Zero-leak local dedup while socket is open so Protocol v3 only streams missing media files!
+                    val localSnapForDiff = if (decodedRemote.includeApiProfiles && !localSnap.includeApiProfiles) {
+                        localSnap.copy(apiProfiles = secureStore.exportCustomApiProfilesForEncryptedSync())
+                    } else {
+                        localSnap
+                    }
+                    val initialDiff = withContext(Dispatchers.Default) {
+                        SyncDiffEngine.computeDiff(
+                            local = localSnapForDiff,
+                            remote = decodedRemote,
+                            transportLabel = conn.transportLabel,
+                            scope = scopeOpts
+                        )
+                    }
+
+                    // Protocol v3 Encrypted Bidirectional Media Exchange (Photos / Live Photos / Videos / Voice Memos)
+                    val bothSupportMediaV3 = localSnap.protocolVersion >= 3 &&
+                        decodedRemote.protocolVersion >= 3 &&
+                        (localSnap.includeMediaAttachments || decodedRemote.includeMediaAttachments)
+
+                    if (bothSupportMediaV3) {
+                        clearMediaStagingDir()
+                        val stagingDir = mediaVaultManager.syncStagingDir()
+                        val localAttachmentsByName = if (localSnap.includeMediaAttachments) {
+                            financeRepo.getAllAttachmentsByVaultFileName()
+                        } else emptyMap()
+                        val wantsIncomingMedia = _state.value.importIncomingMediaAttachments
+                        val wantedFileNames = if (wantsIncomingMedia) {
+                            initialDiff.incomingMediaFiles.map { it.vaultFileName }
+                        } else emptyList()
+                        val expectedIncomingBytes = if (wantsIncomingMedia) {
+                            initialDiff.incomingMediaTotalBytes
+                        } else 0L
+
+                        suspend fun resolveFilesForPeer(requested: List<String>): Map<String, java.io.File> {
+                            if (requested.isEmpty() || !localSnap.includeMediaAttachments) return emptyMap()
+                            val map = LinkedHashMap<String, java.io.File>(requested.size)
+                            for (fn in requested) {
+                                val att = localAttachmentsByName[fn] ?: continue
+                                val f = mediaVaultManager.resolveReadableFile(att)
+                                if (f != null && f.exists() && f.length() > 0L) {
+                                    map[fn] = f
+                                }
+                            }
+                            return map
+                        }
+
+                        if (isHost) {
+                            val clientRequested = withContext(Dispatchers.IO) { channel.readMediaFileRequest() }
+                            if (clientRequested.isNotEmpty()) {
+                                _state.update {
+                                    it.copy(statusMessage = "正在加密发送随笔影音附件（${clientRequested.size} 份）…")
+                                }
+                            }
+                            val hostFilesToSend = resolveFilesForPeer(clientRequested)
+                            withContext(Dispatchers.IO) {
+                                channel.sendMediaFiles(clientRequested, { hostFilesToSend[it] }) { sent, total, _ ->
+                                    publishProgress(SyncTransferDirection.SENDING, sent, total)
+                                }
+                            }
+                            if (wantedFileNames.isNotEmpty()) {
+                                _state.update {
+                                    it.copy(statusMessage = "正在加密接收对端随笔影音附件（${wantedFileNames.size} 份）…")
+                                }
+                            }
+                            val (recFiles, recBytes) = withContext(Dispatchers.IO) {
+                                channel.sendMediaFileRequest(wantedFileNames)
+                                channel.receiveMediaFiles(stagingDir, expectedIncomingBytes) { rec, total, _ ->
+                                    publishProgress(SyncTransferDirection.RECEIVING, rec, total)
+                                }
+                            }
+                            stagedMediaCount = recFiles
+                            stagedMediaBytes = recBytes
+                        } else {
+                            if (wantedFileNames.isNotEmpty()) {
+                                _state.update {
+                                    it.copy(statusMessage = "正在加密接收对端随笔影音附件（${wantedFileNames.size} 份）…")
+                                }
+                            }
+                            val (recFiles, recBytes) = withContext(Dispatchers.IO) {
+                                channel.sendMediaFileRequest(wantedFileNames)
+                                channel.receiveMediaFiles(stagingDir, expectedIncomingBytes) { rec, total, _ ->
+                                    publishProgress(SyncTransferDirection.RECEIVING, rec, total)
+                                }
+                            }
+                            stagedMediaCount = recFiles
+                            stagedMediaBytes = recBytes
+                            val hostRequested = withContext(Dispatchers.IO) { channel.readMediaFileRequest() }
+                            if (hostRequested.isNotEmpty()) {
+                                _state.update {
+                                    it.copy(statusMessage = "正在加密发送随笔影音附件（${hostRequested.size} 份）…")
+                                }
+                            }
+                            val clientFilesToSend = resolveFilesForPeer(hostRequested)
+                            withContext(Dispatchers.IO) {
+                                channel.sendMediaFiles(hostRequested, { clientFilesToSend[it] }) { sent, total, _ ->
+                                    publishProgress(SyncTransferDirection.SENDING, sent, total)
+                                }
+                            }
+                        }
+                    }
+
+                    val enrichedDiff = initialDiff.copy(
+                        stagedMediaCount = stagedMediaCount,
+                        stagedMediaBytes = stagedMediaBytes
+                    )
+                    ExchangeResult(hello, decodedRemote, localSnap, enrichedDiff)
                 }
 
                 publishProgress(SyncTransferDirection.DIFFING, 100L, 100L)
@@ -1313,22 +1437,7 @@ class DualPhoneSyncCoordinator(
                     btAddress = sourceTicket?.btAddress.orEmpty()
                 )
 
-                // Zero-leak local dedup: if remote sent API profiles while local opted out of sending its own,
-                // read local custom profiles ONLY in local memory for dedup comparison (never sent on wire).
-                val localSnapshotForDiff = if (remoteSnapshot.includeApiProfiles && !localSnapshot.includeApiProfiles) {
-                    localSnapshot.copy(apiProfiles = secureStore.exportCustomApiProfilesForEncryptedSync())
-                } else {
-                    localSnapshot
-                }
-
-                val diff = withContext(Dispatchers.Default) {
-                    SyncDiffEngine.computeDiff(
-                        local = localSnapshotForDiff,
-                        remote = remoteSnapshot,
-                        transportLabel = connection.transportLabel,
-                        scope = scopeOpts
-                    )
-                }
+                val diff = computedDiff
 
                 stopActiveTransports()
                 hostConnectionClaimed.set(false)
@@ -1364,10 +1473,13 @@ class DualPhoneSyncCoordinator(
                         pendingStranger = null,
                         activeFailoverNote = null,
                         errorMessage = null,
-                        statusMessage = if (diff.hasBalanceBaselineMismatch) {
-                            "检测到双机同名账户存在 ${diff.mismatchedAccountBalanceCount} 项初始余额差额，已默认推荐「对齐对端余额」保持双机完全一致"
-                        } else {
-                            "端到端密文传输与去重比对完成，请核对下方差异预览后确认合并"
+                        statusMessage = when {
+                            diff.hasBalanceBaselineMismatch ->
+                                "检测到双机同名账户存在 ${diff.mismatchedAccountBalanceCount} 项初始余额差额，已默认推荐「对齐对端余额」保持双机完全一致"
+                            diff.memoryUpdates.isNotEmpty() || diff.stagedMediaCount > 0 ->
+                                "已完成端到端密文传输与最新随笔冲突仲裁，请核对下方差异与影音附件后确认合并"
+                            else ->
+                                "端到端密文传输与去重比对完成，请核对下方差异预览后确认合并"
                         }
                     )
                 }
@@ -1422,13 +1534,17 @@ class DualPhoneSyncCoordinator(
         val policy = snap.balancePolicy
         val importApi = snap.importIncomingApiProfiles
         val importApiRouting = snap.importIncomingApiRouting
+        val importMedia = snap.importIncomingMediaAttachments
         _state.update {
             it.copy(
                 phase = DualPhoneSyncPhase.COMMITTING,
-                statusMessage = if (diff.hasApiChanges && !diff.hasLedgerChanges) {
-                    "正在使用本机 Keystore 重新加密写入 AI API 配置…"
-                } else {
-                    "正在原子写入去重账单、账户余额与配置…"
+                statusMessage = when {
+                    diff.hasApiChanges && !diff.hasLedgerChanges ->
+                        "正在使用本机 Keystore 重新加密写入 AI API 配置…"
+                    importMedia && diff.stagedMediaCount > 0 ->
+                        "正在导入 ${diff.stagedMediaCount} 份随笔影音并原子合并账单…"
+                    else ->
+                        "正在原子写入去重账单、账户余额与配置…"
                 }
             )
         }
@@ -1438,7 +1554,10 @@ class DualPhoneSyncCoordinator(
                     diff = diff,
                     balancePolicy = policy,
                     importApiProfiles = importApi,
-                    importApiRoutingAndPool = importApi && importApiRouting
+                    importApiRoutingAndPool = importApi && importApiRouting,
+                    importMediaAttachments = importMedia,
+                    mediaVaultManager = mediaVaultManager,
+                    stagedMediaDir = mediaVaultManager.syncStagingDir()
                 )
                 _state.update {
                     it.copy(
@@ -1457,6 +1576,7 @@ class DualPhoneSyncCoordinator(
                     )
                 }
             } finally {
+                clearMediaStagingDir()
                 commitInProgress.set(false)
             }
         }
@@ -1465,6 +1585,7 @@ class DualPhoneSyncCoordinator(
     fun resetToIdle() {
         pinLookupJob?.cancel()
         clearPendingApprovals()
+        clearMediaStagingDir()
         hostConnectionClaimed.set(false)
         commitInProgress.set(false)
         activeExchangeJob?.cancel()
@@ -1534,6 +1655,13 @@ class DualPhoneSyncCoordinator(
                 "主机已就绪（底层：$channelSummary）· 另一台点击附近列表即可免口令直连，或输 6 位码"
         }
     }
+
+    private data class ExchangeResult(
+        val peerHello: SyncFramedChannel.PeerHelloInfo,
+        val remoteSnapshot: SyncSnapshotPayload,
+        val localSnapshot: SyncSnapshotPayload,
+        val computedDiff: SyncDiffReport
+    )
 
     private class UserRejectedStrangerException(message: String) : Exception(message)
 

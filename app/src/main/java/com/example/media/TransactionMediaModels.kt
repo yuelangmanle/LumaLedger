@@ -34,7 +34,12 @@ data class TransactionMediaAttachment(
     val sizeBytes: Long = 0L,
     val createdAt: Long = System.currentTimeMillis(),
     val hdrFormat: String = "",
-    val colorTransfer: Int = 0
+    val colorTransfer: Int = 0,
+    val compressedBackupFileName: String = "",
+    val compressedOriginalSizeBytes: Long = 0L,
+    val compressedAtMs: Long = 0L,
+    val backupExpiresAtMs: Long = 0L,
+    val compressionQualityPct: Int = 0
 ) {
     val isMotionPhoto: Boolean
         get() = kind == MediaKind.MOTION_PHOTO && motionVideoOffsetBytes > 0L
@@ -53,6 +58,19 @@ data class TransactionMediaAttachment(
 
     val isDolbyVision: Boolean
         get() = hdrFormat.equals("DOLBY_VISION", ignoreCase = true)
+
+    fun hasRollbackBackup(nowMs: Long = System.currentTimeMillis()): Boolean =
+        compressedBackupFileName.isNotBlank() && (backupExpiresAtMs <= 0L || nowMs < backupExpiresAtMs)
+
+    fun isRollbackExpired(nowMs: Long = System.currentTimeMillis()): Boolean =
+        compressedBackupFileName.isNotBlank() && backupExpiresAtMs > 0L && nowMs >= backupExpiresAtMs
+
+    fun rollbackRemainingDays(nowMs: Long = System.currentTimeMillis()): Int {
+        if (!hasRollbackBackup(nowMs)) return 0
+        if (backupExpiresAtMs <= 0L) return 30
+        val remainMs = (backupExpiresAtMs - nowMs).coerceAtLeast(1L)
+        return ((remainMs + 86_399_999L) / 86_400_000L).toInt().coerceAtLeast(1)
+    }
 
     val hdrBadgeLabel: String
         get() = when (hdrFormat.uppercase(Locale.US)) {
@@ -88,6 +106,13 @@ data class TransactionMediaAttachment(
         put("createdAt", createdAt)
         put("hdrFormat", hdrFormat)
         put("colorTransfer", colorTransfer)
+        if (compressedBackupFileName.isNotBlank()) {
+            put("compressedBackupFileName", compressedBackupFileName)
+            put("compressedOriginalSizeBytes", compressedOriginalSizeBytes)
+            put("compressedAtMs", compressedAtMs)
+            put("backupExpiresAtMs", backupExpiresAtMs)
+            put("compressionQualityPct", compressionQualityPct)
+        }
     }
 
     companion object {
@@ -110,7 +135,12 @@ data class TransactionMediaAttachment(
                 sizeBytes = obj.optLong("sizeBytes", 0L),
                 createdAt = obj.optLong("createdAt", 0L),
                 hdrFormat = obj.optString("hdrFormat", ""),
-                colorTransfer = obj.optInt("colorTransfer", 0)
+                colorTransfer = obj.optInt("colorTransfer", 0),
+                compressedBackupFileName = obj.optString("compressedBackupFileName", ""),
+                compressedOriginalSizeBytes = obj.optLong("compressedOriginalSizeBytes", 0L),
+                compressedAtMs = obj.optLong("compressedAtMs", 0L),
+                backupExpiresAtMs = obj.optLong("backupExpiresAtMs", 0L),
+                compressionQualityPct = obj.optInt("compressionQualityPct", 0)
             )
         }
     }

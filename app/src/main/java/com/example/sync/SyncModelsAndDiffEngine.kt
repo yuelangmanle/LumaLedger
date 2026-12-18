@@ -15,12 +15,16 @@ import com.example.data.LedgerEntity
 import com.example.data.MoneyMath
 import com.example.data.TransactionEntity
 import com.example.data.normalizeTagsCsv
+import com.example.media.TransactionMediaCodec
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -101,7 +105,8 @@ data class SyncScopeOptions(
     val includeLedgerData: Boolean = true,
     val includeCategoriesAndTags: Boolean = true,
     val includeRulesAndMemory: Boolean = true,
-    val includeApiProfiles: Boolean = false
+    val includeApiProfiles: Boolean = false,
+    val includeMediaAttachments: Boolean = true
 ) {
     val hasAnySelected: Boolean
         get() = includeLedgerData || includeCategoriesAndTags || includeRulesAndMemory || includeApiProfiles
@@ -110,25 +115,28 @@ data class SyncScopeOptions(
         get() = includeApiProfiles && !includeLedgerData && !includeCategoriesAndTags && !includeRulesAndMemory
 
     companion object {
-        fun ledgerOnly() = SyncScopeOptions(
+        fun ledgerOnly(includeMedia: Boolean = true) = SyncScopeOptions(
             includeLedgerData = true,
             includeCategoriesAndTags = true,
             includeRulesAndMemory = true,
-            includeApiProfiles = false
+            includeApiProfiles = false,
+            includeMediaAttachments = includeMedia
         )
 
-        fun ledgerAndApi() = SyncScopeOptions(
+        fun ledgerAndApi(includeMedia: Boolean = true) = SyncScopeOptions(
             includeLedgerData = true,
             includeCategoriesAndTags = true,
             includeRulesAndMemory = true,
-            includeApiProfiles = true
+            includeApiProfiles = true,
+            includeMediaAttachments = includeMedia
         )
 
         fun apiOnly() = SyncScopeOptions(
             includeLedgerData = false,
             includeCategoriesAndTags = false,
             includeRulesAndMemory = false,
-            includeApiProfiles = true
+            includeApiProfiles = true,
+            includeMediaAttachments = false
         )
     }
 }
@@ -625,7 +633,28 @@ data class SyncTxDto(
     val tagsCsv: String,
     val refundTargetHash: String,
     val refundedAmountCny: Double,
-    val journalBody: String = ""
+    val journalBody: String = "",
+    val mediaAttachmentsJson: String = "",
+    val memoryUpdatedAt: Long = 0L
+)
+
+@Immutable
+data class SyncMediaFileDescriptor(
+    val id: String,
+    val vaultFileName: String,
+    val kind: String,
+    val displayName: String = "",
+    val mimeType: String = "application/octet-stream",
+    val sizeBytes: Long = 0L
+)
+
+@Immutable
+data class SyncMemoryUpdateDiff(
+    val localSyncHash: String,
+    val remoteTx: SyncTxDto,
+    val localMemoryUpdatedAt: Long,
+    val remoteMemoryUpdatedAt: Long,
+    val remoteIncludedMedia: Boolean = true
 )
 
 @Immutable
@@ -784,7 +813,7 @@ object StreakMergeCalculator {
 
 @Immutable
 data class SyncSnapshotPayload(
-    val protocolVersion: Int = 2,
+    val protocolVersion: Int = 3,
     val deviceName: String,
     val exportedAt: Long = System.currentTimeMillis(),
     val includeLedgerData: Boolean = true,
@@ -801,7 +830,9 @@ data class SyncSnapshotPayload(
     val apiProfiles: List<SyncApiProfileDto> = emptyList(),
     val apiRouting: ScenarioRouting? = null,
     val cloudModelPool: CloudModelPoolConfig? = null,
-    val streakData: SyncStreakDto? = null
+    val streakData: SyncStreakDto? = null,
+    val includeMediaAttachments: Boolean = false,
+    val mediaManifest: List<SyncMediaFileDescriptor> = emptyList()
 )
 
 @Immutable
@@ -855,7 +886,12 @@ data class SyncDiffReport(
     val incomingCloudModelPool: CloudModelPoolConfig? = null,
     val incomingStreakData: SyncStreakDto? = null,
     val newCheckInDatesCount: Int = 0,
-    val peerExpectedNewCheckInDatesCount: Int = 0
+    val peerExpectedNewCheckInDatesCount: Int = 0,
+    val memoryUpdates: List<SyncMemoryUpdateDiff> = emptyList(),
+    val incomingMediaFiles: List<SyncMediaFileDescriptor> = emptyList(),
+    val stagedMediaCount: Int = 0,
+    val stagedMediaBytes: Long = 0L,
+    val peerOfferedMediaCount: Int = 0
 ) {
     val totalDuplicateTxCount: Int get() = exactDuplicateTxCount + fuzzyDuplicateTxCount
     val mergedExistingAccountCount: Int get() = accountDiffs.count { !it.isNewAccount }
@@ -864,8 +900,10 @@ data class SyncDiffReport(
     val newAccountCount: Int get() = newAccounts.size
     val newApiProfileCount: Int get() = apiProfileDiffs.count { it.action == SyncApiProfileAction.NEW }
     val updateApiProfileCount: Int get() = apiProfileDiffs.count { it.action == SyncApiProfileAction.UPDATE_EXISTING }
+    val incomingMediaTotalBytes: Long get() = incomingMediaFiles.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+    val hasMediaChanges: Boolean get() = incomingMediaFiles.isNotEmpty() || stagedMediaCount > 0
     val hasLedgerChanges: Boolean
-        get() = newTransactions.isNotEmpty() || newAccounts.isNotEmpty() || newLedgers.isNotEmpty()
+        get() = newTransactions.isNotEmpty() || newAccounts.isNotEmpty() || newLedgers.isNotEmpty() || memoryUpdates.isNotEmpty()
     val hasApiChanges: Boolean
         get() = apiProfileDiffs.isNotEmpty() || incomingApiRouting != null ||
             (incomingCloudModelPool != null && incomingCloudModelPool.routeIds.isNotEmpty())
@@ -874,7 +912,7 @@ data class SyncDiffReport(
     val totalOptionalExtrasCount: Int
         get() = newCustomCategories.size + newCustomTags.size + newCustomRules.size + newLearnedRules.size
     val hasAnyLocalChanges: Boolean
-        get() = hasLedgerChanges || hasBalanceBaselineMismatch || totalOptionalExtrasCount > 0 || hasApiChanges || newCheckInDatesCount > 0
+        get() = hasLedgerChanges || hasBalanceBaselineMismatch || totalOptionalExtrasCount > 0 || hasApiChanges || newCheckInDatesCount > 0 || hasMediaChanges
 }
 
 @Immutable
@@ -893,6 +931,8 @@ data class SyncCommitSummary(
     val skippedDuplicateApiCount: Int = 0,
     val importedCheckInDaysCount: Int = 0,
     val syncedCurrentStreak: Int = 0,
+    val updatedMemoryCount: Int = 0,
+    val importedMediaFileCount: Int = 0,
     val peerDeviceName: String
 )
 
@@ -1070,9 +1110,84 @@ object SyncFingerprint {
                 tagsCsv = normalizeTagsCsv(tx.tagsCsv),
                 refundTargetHash = tx.refundTargetTxId?.let { hashById[it].orEmpty() }.orEmpty(),
                 refundedAmountCny = MoneyMath.roundCents(tx.refundedAmountCny),
-                journalBody = tx.journalBody
+                journalBody = tx.journalBody,
+                mediaAttachmentsJson = portableMediaJson(tx.mediaAttachmentsJson),
+                memoryUpdatedAt = tx.memoryUpdatedAt
             )
         }
+    }
+
+    /**
+     * Strips device-local SAF document URIs and local compression rollback backup metadata
+     * before placing attachment descriptors onto the wire so the receiving phone imports cleanly.
+     */
+    fun portableMediaJson(rawJson: String): String {
+        if (rawJson.isBlank()) return ""
+        val decoded = TransactionMediaCodec.decode(rawJson)
+        if (decoded.isEmpty()) return ""
+        return TransactionMediaCodec.encode(
+            decoded.map { att ->
+                att.copy(
+                    vaultUriString = "",
+                    compressedBackupFileName = "",
+                    compressedOriginalSizeBytes = 0L,
+                    compressedAtMs = 0L,
+                    backupExpiresAtMs = 0L,
+                    compressionQualityPct = 0
+                )
+            }
+        )
+    }
+}
+
+/**
+ * Deterministic Latest-Wins conflict resolver for transaction life journals and media attachments.
+ * When the same transaction exists on both phones and its journal or media was edited on either phone
+ * after a prior sync, the side with the strictly newer [SyncTxDto.memoryUpdatedAt] wins.
+ */
+object SyncMemoryConflictResolver {
+    fun effectiveMemoryTimestamp(tx: SyncTxDto): Long {
+        if (tx.memoryUpdatedAt > 0L) return tx.memoryUpdatedAt
+        return if (tx.journalBody.isNotBlank() || tx.mediaAttachmentsJson.isNotBlank()) {
+            tx.timestamp
+        } else {
+            0L
+        }
+    }
+
+    fun mediaSignature(mediaAttachmentsJson: String): String {
+        if (mediaAttachmentsJson.isBlank()) return ""
+        val items = TransactionMediaCodec.decode(mediaAttachmentsJson)
+        if (items.isEmpty()) return ""
+        return items
+            .sortedBy { "${it.id}|${it.vaultFileName}" }
+            .joinToString(";") { "${it.id}|${it.vaultFileName}|${it.kind.name}|${it.sizeBytes}" }
+    }
+
+    fun hasMemoryContent(tx: SyncTxDto, checkMedia: Boolean = true): Boolean {
+        if (tx.journalBody.isNotBlank()) return true
+        if (checkMedia && TransactionMediaCodec.decode(tx.mediaAttachmentsJson).isNotEmpty()) return true
+        return false
+    }
+
+    fun shouldRemoteWin(
+        localTx: SyncTxDto,
+        remoteTx: SyncTxDto,
+        remoteIncludedMedia: Boolean = true
+    ): Boolean {
+        val journalDiffers = localTx.journalBody.trim() != remoteTx.journalBody.trim()
+        val mediaDiffers = remoteIncludedMedia &&
+            mediaSignature(localTx.mediaAttachmentsJson) != mediaSignature(remoteTx.mediaAttachmentsJson)
+        if (!journalDiffers && !mediaDiffers) return false
+
+        val localHasContent = hasMemoryContent(localTx, checkMedia = remoteIncludedMedia)
+        val remoteHasContent = hasMemoryContent(remoteTx, checkMedia = remoteIncludedMedia)
+        val localTs = effectiveMemoryTimestamp(localTx)
+        val remoteTs = effectiveMemoryTimestamp(remoteTx)
+
+        // If local has no journal/media at all and remote has content, adopt remote unless local explicitly recorded a newer deletion timestamp
+        if (!localHasContent && remoteHasContent && localTx.memoryUpdatedAt == 0L) return true
+        return remoteTs > localTs
     }
 }
 
@@ -1080,6 +1195,7 @@ object SyncDiffEngine {
     private const val FUZZY_WINDOW_MS = 120_000L
 
     private class IndexedFuzzyTx(
+        val dto: SyncTxDto,
         val syncHash: String,
         val typeUpper: String,
         val bucketOuterKey: Long,
@@ -1116,20 +1232,20 @@ object SyncDiffEngine {
             byTime.getOrPut(tx.timeBucket) { ArrayList(2) }.add(tx)
         }
 
-        fun consumeExactMatch(syncHash: String): Boolean {
-            val list = exactByHash[syncHash] ?: return false
+        fun consumeExactMatch(syncHash: String): SyncTxDto? {
+            val list = exactByHash[syncHash] ?: return null
             for (i in list.indices) {
                 val item = list[i]
                 if (!item.consumed) {
                     item.consumed = true
-                    return true
+                    return item.dto
                 }
             }
-            return false
+            return null
         }
 
-        fun consumeFuzzyMatch(candidate: IndexedFuzzyTx): Boolean {
-            val byTime = fuzzyBuckets[candidate.bucketOuterKey] ?: return false
+        fun consumeFuzzyMatch(candidate: IndexedFuzzyTx): SyncTxDto? {
+            val byTime = fuzzyBuckets[candidate.bucketOuterKey] ?: return null
             val base = candidate.timeBucket
             for (delta in -1L..1L) {
                 val list = byTime[base + delta] ?: continue
@@ -1137,11 +1253,11 @@ object SyncDiffEngine {
                     val item = list[i]
                     if (!item.consumed && item.matches(candidate)) {
                         item.consumed = true
-                        return true
+                        return item.dto
                     }
                 }
             }
-            return false
+            return null
         }
     }
 
@@ -1157,6 +1273,7 @@ object SyncDiffEngine {
         val cents = MoneyMath.toCents(tx.amountCny)
         val outerKey = (cents shl 3) or typeCode
         return IndexedFuzzyTx(
+            dto = tx,
             syncHash = tx.syncHash,
             typeUpper = typeUpper,
             bucketOuterKey = outerKey,
@@ -1213,6 +1330,7 @@ object SyncDiffEngine {
         }
 
         val acceptedNewTxs = ArrayList<SyncTxDto>()
+        val memoryUpdates = ArrayList<SyncMemoryUpdateDiff>()
         var exactDupes = 0
         var fuzzyDupes = 0
 
@@ -1221,8 +1339,25 @@ object SyncDiffEngine {
             val remainingAfterExact = ArrayList<Pair<SyncTxDto, IndexedFuzzyTx>>()
             for (i in remoteValid.indices) {
                 val pair = remoteValid[i]
-                if (localIndex.consumeExactMatch(pair.first.syncHash)) {
+                val matchedLocal = localIndex.consumeExactMatch(pair.first.syncHash)
+                if (matchedLocal != null) {
                     exactDupes++
+                    if (SyncMemoryConflictResolver.shouldRemoteWin(
+                            localTx = matchedLocal,
+                            remoteTx = pair.first,
+                            remoteIncludedMedia = remote.includeMediaAttachments
+                        )
+                    ) {
+                        memoryUpdates.add(
+                            SyncMemoryUpdateDiff(
+                                localSyncHash = matchedLocal.syncHash,
+                                remoteTx = pair.first,
+                                localMemoryUpdatedAt = SyncMemoryConflictResolver.effectiveMemoryTimestamp(matchedLocal),
+                                remoteMemoryUpdatedAt = SyncMemoryConflictResolver.effectiveMemoryTimestamp(pair.first),
+                                remoteIncludedMedia = remote.includeMediaAttachments
+                            )
+                        )
+                    }
                 } else {
                     remainingAfterExact.add(pair)
                 }
@@ -1230,8 +1365,25 @@ object SyncDiffEngine {
             // Pass 2: Consume ±120s cross-device fuzzy duplicates 1-to-1 against remaining local items
             for (i in remainingAfterExact.indices) {
                 val (rtx, rIdx) = remainingAfterExact[i]
-                if (localIndex.consumeFuzzyMatch(rIdx)) {
+                val matchedLocal = localIndex.consumeFuzzyMatch(rIdx)
+                if (matchedLocal != null) {
                     fuzzyDupes++
+                    if (SyncMemoryConflictResolver.shouldRemoteWin(
+                            localTx = matchedLocal,
+                            remoteTx = rtx,
+                            remoteIncludedMedia = remote.includeMediaAttachments
+                        )
+                    ) {
+                        memoryUpdates.add(
+                            SyncMemoryUpdateDiff(
+                                localSyncHash = matchedLocal.syncHash,
+                                remoteTx = rtx,
+                                localMemoryUpdatedAt = SyncMemoryConflictResolver.effectiveMemoryTimestamp(matchedLocal),
+                                remoteMemoryUpdatedAt = SyncMemoryConflictResolver.effectiveMemoryTimestamp(rtx),
+                                remoteIncludedMedia = remote.includeMediaAttachments
+                            )
+                        )
+                    }
                 } else {
                     acceptedNewTxs.add(rtx)
                 }
@@ -1245,13 +1397,13 @@ object SyncDiffEngine {
             for (i in localIndexed.indices) {
                 val pair = localIndexed[i]
                 if (pair.first.amountCny <= 0.0) continue
-                if (!remoteIndex.consumeExactMatch(pair.first.syncHash)) {
+                if (remoteIndex.consumeExactMatch(pair.first.syncHash) == null) {
                     localRemaining.add(pair)
                 }
             }
             for (i in localRemaining.indices) {
                 val (ltx, lIdx) = localRemaining[i]
-                if (!remoteIndex.consumeFuzzyMatch(lIdx)) {
+                if (remoteIndex.consumeFuzzyMatch(lIdx) == null) {
                     localOnlyTxs.add(ltx)
                 }
             }
@@ -1429,6 +1581,42 @@ object SyncDiffEngine {
         val newCheckInDatesCount = remoteDatesSet.count { it !in localDatesSet }
         val peerExpectedNewCheckInDatesCount = localDatesSet.count { it !in remoteDatesSet }
 
+        // Compute incoming media files referenced by accepted new transactions or winning Latest-Wins memory updates
+        val localKnownMediaNames = buildSet {
+            local.mediaManifest.forEach { if (it.vaultFileName.isNotBlank()) add(it.vaultFileName) }
+            local.transactions.forEach { tx ->
+                TransactionMediaCodec.decode(tx.mediaAttachmentsJson).forEach { att ->
+                    if (att.vaultFileName.isNotBlank()) add(att.vaultFileName)
+                }
+            }
+        }
+        val incomingMediaFiles = if (syncLedgerData && remote.includeMediaAttachments) {
+            val remoteManifestByName = remote.mediaManifest.associateBy { it.vaultFileName }
+            val neededNames = LinkedHashSet<String>()
+            val fallbackDescs = LinkedHashMap<String, SyncMediaFileDescriptor>()
+            fun collectFromTx(tx: SyncTxDto) {
+                TransactionMediaCodec.decode(tx.mediaAttachmentsJson).forEach { att ->
+                    val fn = att.vaultFileName.trim()
+                    if (fn.isNotBlank() && fn !in localKnownMediaNames) {
+                        neededNames.add(fn)
+                        if (fn !in fallbackDescs) {
+                            fallbackDescs[fn] = SyncMediaFileDescriptor(
+                                id = att.id,
+                                vaultFileName = fn,
+                                kind = att.kind.name,
+                                displayName = att.displayName,
+                                mimeType = att.mimeType,
+                                sizeBytes = att.sizeBytes
+                            )
+                        }
+                    }
+                }
+            }
+            acceptedNewTxs.forEach { collectFromTx(it) }
+            memoryUpdates.forEach { if (it.remoteIncludedMedia) collectFromTx(it.remoteTx) }
+            neededNames.mapNotNull { fn -> remoteManifestByName[fn] ?: fallbackDescs[fn] }
+        } else emptyList()
+
         return SyncDiffReport(
             peerDeviceName = remote.deviceName,
             transportLabel = transportLabel,
@@ -1450,7 +1638,10 @@ object SyncDiffEngine {
             incomingCloudModelPool = incomingPool,
             incomingStreakData = remote.streakData,
             newCheckInDatesCount = newCheckInDatesCount,
-            peerExpectedNewCheckInDatesCount = peerExpectedNewCheckInDatesCount
+            peerExpectedNewCheckInDatesCount = peerExpectedNewCheckInDatesCount,
+            memoryUpdates = memoryUpdates,
+            incomingMediaFiles = incomingMediaFiles,
+            peerOfferedMediaCount = if (remote.includeMediaAttachments) remote.mediaManifest.size else 0
         )
     }
 
@@ -1494,6 +1685,7 @@ object SyncPayloadCodec {
             put("includeCatTags", payload.includeCategoriesAndTags)
             put("includeRules", payload.includeRulesAndMemory)
             put("includeApi", payload.includeApiProfiles)
+            put("includeMedia", payload.includeMediaAttachments)
 
             put("ledgers", JSONArray().apply {
                 payload.ledgers.forEach { l ->
@@ -1542,9 +1734,26 @@ object SyncPayloadCodec {
                         if (t.refundTargetHash.isNotBlank()) put("rth", t.refundTargetHash)
                         if (t.refundedAmountCny != 0.0) put("ra", t.refundedAmountCny)
                         if (t.journalBody.isNotBlank()) put("jb", t.journalBody)
+                        if (t.mediaAttachmentsJson.isNotBlank()) put("ma", t.mediaAttachmentsJson)
+                        if (t.memoryUpdatedAt > 0L) put("mu", t.memoryUpdatedAt)
                     })
                 }
             })
+
+            if (payload.includeMediaAttachments && payload.mediaManifest.isNotEmpty()) {
+                put("mediaManifest", JSONArray().apply {
+                    payload.mediaManifest.forEach { m ->
+                        put(JSONObject().apply {
+                            put("id", m.id)
+                            put("fn", m.vaultFileName)
+                            put("k", m.kind)
+                            put("dn", m.displayName)
+                            put("mt", m.mimeType)
+                            put("sz", m.sizeBytes)
+                        })
+                    }
+                })
+            }
 
             payload.streakData?.let { st ->
                 put("streak", JSONObject().apply {
@@ -1688,7 +1897,9 @@ object SyncPayloadCodec {
                     tagsCsv = o.optString("tg", ""),
                     refundTargetHash = o.optString("rth", ""),
                     refundedAmountCny = o.optDouble("ra", 0.0),
-                    journalBody = o.optString("jb", "")
+                    journalBody = o.optString("jb", ""),
+                    mediaAttachmentsJson = o.optString("ma", ""),
+                    memoryUpdatedAt = o.optLong("mu", 0L)
                 )
             }
         }
@@ -1827,6 +2038,26 @@ object SyncPayloadCodec {
             )
         }
 
+        val includeMedia = root.optBoolean("includeMedia", false)
+        val mediaManifest = mutableListOf<SyncMediaFileDescriptor>()
+        if (includeMedia) {
+            root.optJSONArray("mediaManifest")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val fn = o.optString("fn", "").trim()
+                    if (fn.isBlank()) continue
+                    mediaManifest += SyncMediaFileDescriptor(
+                        id = o.optString("id", "m_$i"),
+                        vaultFileName = fn,
+                        kind = o.optString("k", "PHOTO"),
+                        displayName = o.optString("dn", ""),
+                        mimeType = o.optString("mt", "application/octet-stream"),
+                        sizeBytes = o.optLong("sz", 0L)
+                    )
+                }
+            }
+        }
+
         return SyncSnapshotPayload(
             protocolVersion = root.optInt("v", 1),
             deviceName = root.optString("deviceName", "对端光羽设备"),
@@ -1845,7 +2076,9 @@ object SyncPayloadCodec {
             apiProfiles = apiProfiles,
             apiRouting = apiRouting,
             cloudModelPool = cloudPool,
-            streakData = streakData
+            streakData = streakData,
+            includeMediaAttachments = includeMedia,
+            mediaManifest = mediaManifest
         )
     }
 }
@@ -1908,12 +2141,18 @@ class SyncFramedChannel(
 
     data class Frame(val type: Byte, val payload: ByteArray)
 
+    private fun isEncryptedFrameType(type: Byte): Boolean =
+        type == FRAME_SNAPSHOT ||
+            type == FRAME_MEDIA_REQUEST ||
+            type == FRAME_MEDIA_CHUNK ||
+            type == FRAME_MEDIA_DONE
+
     fun writeFrame(
         type: Byte,
         payload: ByteArray,
         onBytesSent: ((sent: Long, total: Long) -> Unit)? = null
     ) {
-        val wirePayload = if (type == FRAME_SNAPSHOT) encryptSnapshotIfNegotiated(payload) else payload
+        val wirePayload = if (isEncryptedFrameType(type)) encryptSnapshotIfNegotiated(payload) else payload
         val mac = computeHmac(type, wirePayload)
         synchronized(dout) {
             dout.writeInt(MAGIC)
@@ -1964,7 +2203,7 @@ class SyncFramedChannel(
         if (!MessageDigest.isEqual(expectedMac, actualMac)) {
             throw SecurityException("配对码校验未通过，请确认两台手机的 6 位配对码一致")
         }
-        val finalPayload = if (type == FRAME_SNAPSHOT) decryptSnapshotIfNegotiated(wirePayload) else wirePayload
+        val finalPayload = if (isEncryptedFrameType(type)) decryptSnapshotIfNegotiated(wirePayload) else wirePayload
         return Frame(type, finalPayload)
     }
 
@@ -2178,6 +2417,141 @@ class SyncFramedChannel(
     }
 
     /**
+     * Protocol v3 encrypted media file request/stream helpers.
+     * Streams binary photos, live photos, videos, and voice memos in bounded 256KB AES-256-GCM frames
+     * with strict filename sanitization so neither side ever runs out of memory or traverses directories.
+     */
+    fun sendMediaFileRequest(fileNames: List<String>) {
+        val arr = JSONArray()
+        fileNames.distinct().forEach { fn ->
+            val safe = sanitizeMediaFileName(fn)
+            if (safe.isNotBlank()) arr.put(safe)
+        }
+        writeFrame(FRAME_MEDIA_REQUEST, arr.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    fun readMediaFileRequest(): List<String> {
+        val frame = readFrame()
+        if (frame.type != FRAME_MEDIA_REQUEST) {
+            throw IOException("媒体清单请求帧类型异常 (${frame.type})")
+        }
+        val arr = runCatching { JSONArray(String(frame.payload, Charsets.UTF_8)) }.getOrNull() ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val safe = sanitizeMediaFileName(arr.optString(i, ""))
+                if (safe.isNotBlank() && safe !in this) add(safe)
+            }
+        }
+    }
+
+    fun sendMediaFiles(
+        requestedFileNames: List<String>,
+        fileResolver: (String) -> File?,
+        onProgress: ((sentBytes: Long, totalBytes: Long, fileCount: Int) -> Unit)? = null
+    ): Pair<Int, Long> {
+        val resolved = requestedFileNames.mapNotNull { fn ->
+            val safe = sanitizeMediaFileName(fn)
+            val file = if (safe.isNotBlank()) fileResolver(safe) else null
+            if (file != null && file.exists() && file.length() > 0L) safe to file else null
+        }
+        val totalBytes = resolved.sumOf { it.second.length() }
+        var sentBytes = 0L
+        var sentFiles = 0
+        val chunkBuf = ByteArray(MEDIA_STREAM_CHUNK_BYTES)
+
+        for ((safeName, file) in resolved) {
+            val nameBytes = safeName.toByteArray(Charsets.UTF_8)
+            val fileLen = file.length()
+            var fileOffset = 0L
+            FileInputStream(file).use { fis ->
+                while (true) {
+                    val read = fis.read(chunkBuf)
+                    if (read <= 0) break
+                    fileOffset += read
+                    val isLast = fileOffset >= fileLen
+                    val frameOut = ByteArrayOutputStream(8 + nameBytes.size + read)
+                    DataOutputStream(frameOut).use { dos ->
+                        dos.writeShort(nameBytes.size)
+                        dos.write(nameBytes)
+                        dos.writeByte(if (isLast) 1 else 0)
+                        dos.write(chunkBuf, 0, read)
+                    }
+                    writeFrame(FRAME_MEDIA_CHUNK, frameOut.toByteArray())
+                    sentBytes += read
+                    onProgress?.invoke(sentBytes, totalBytes.coerceAtLeast(1L), sentFiles)
+                }
+            }
+            sentFiles++
+            onProgress?.invoke(sentBytes, totalBytes.coerceAtLeast(1L), sentFiles)
+        }
+        val doneJson = JSONObject().apply {
+            put("files", sentFiles)
+            put("bytes", sentBytes)
+        }.toString().toByteArray(Charsets.UTF_8)
+        writeFrame(FRAME_MEDIA_DONE, doneJson)
+        return sentFiles to sentBytes
+    }
+
+    fun receiveMediaFiles(
+        stagingDir: File,
+        expectedTotalBytes: Long = 0L,
+        onProgress: ((receivedBytes: Long, totalBytes: Long, fileCount: Int) -> Unit)? = null
+    ): Pair<Int, Long> {
+        if (!stagingDir.exists()) stagingDir.mkdirs()
+        val openStreams = HashMap<String, FileOutputStream>()
+        val completedFiles = HashSet<String>()
+        var receivedBytes = 0L
+        try {
+            while (true) {
+                val frame = readFrame()
+                when (frame.type) {
+                    FRAME_MEDIA_DONE -> break
+                    FRAME_MEDIA_CHUNK -> {
+                        val dis = DataInputStream(ByteArrayInputStream(frame.payload))
+                        val nameLen = dis.readUnsignedShort()
+                        if (nameLen <= 0 || nameLen > 256 || nameLen + 3 > frame.payload.size) {
+                            throw IOException("媒体分片文件名格式异常")
+                        }
+                        val nameBytes = ByteArray(nameLen)
+                        dis.readFully(nameBytes)
+                        val isLast = dis.readByte().toInt() != 0
+                        val rawName = String(nameBytes, Charsets.UTF_8)
+                        val safeName = sanitizeMediaFileName(rawName)
+                        if (safeName.isBlank()) throw SecurityException("非法媒体文件名：$rawName")
+                        val dataOffset = 2 + nameLen + 1
+                        val dataLen = frame.payload.size - dataOffset
+                        if (dataLen > 0) {
+                            val outStream = openStreams.getOrPut(safeName) {
+                                FileOutputStream(File(stagingDir, safeName), false)
+                            }
+                            outStream.write(frame.payload, dataOffset, dataLen)
+                            receivedBytes += dataLen
+                        }
+                        if (isLast) {
+                            openStreams.remove(safeName)?.use { it.flush() }
+                            completedFiles.add(safeName)
+                        }
+                        onProgress?.invoke(
+                            receivedBytes,
+                            maxOf(expectedTotalBytes, receivedBytes, 1L),
+                            completedFiles.size
+                        )
+                    }
+                    FRAME_REJECTED -> {
+                        val msg = String(frame.payload, Charsets.UTF_8).ifBlank { "对端中止了媒体文件传输" }
+                        throw SecurityException(msg)
+                    }
+                    else -> throw IOException("未知媒体传输帧类型 (${frame.type})")
+                }
+            }
+        } finally {
+            openStreams.values.forEach { runCatching { it.close() } }
+            openStreams.clear()
+        }
+        return completedFiles.size to receivedBytes
+    }
+
+    /**
      * Convenience 1-shot exchange for trusted peers & tests.
      */
     fun exchangeSnapshots(
@@ -2350,6 +2724,7 @@ class SyncFramedChannel(
         private const val GCM_IV_BYTES = 12
         private const val GCM_TAG_BITS = 128
         private const val IO_CHUNK_BYTES = 4096 // Bluetooth L2CAP/RFCOMM-safe chunk size
+        private const val MEDIA_STREAM_CHUNK_BYTES = 256 * 1024 // 256KB encrypted frames for photos/videos/audio
         private const val MAX_FRAME_BYTES = 16 * 1024 * 1024
         const val FRAME_HELLO: Byte = 0
         const val FRAME_SNAPSHOT: Byte = 1
@@ -2357,5 +2732,14 @@ class SyncFramedChannel(
         const val FRAME_REJECTED: Byte = 3
         const val FRAME_ECDH_HELLO: Byte = 4
         const val FRAME_ECDH_APPROVED: Byte = 5
+        const val FRAME_MEDIA_REQUEST: Byte = 6
+        const val FRAME_MEDIA_CHUNK: Byte = 7
+        const val FRAME_MEDIA_DONE: Byte = 8
+
+        fun sanitizeMediaFileName(raw: String): String {
+            val base = raw.trim().substringAfterLast('/').substringAfterLast('\\')
+            if (base.isBlank() || base == "." || base == ".." || base.contains("..")) return ""
+            return base.replace(Regex("""[^A-Za-z0-9._\-]"""), "_").take(140)
+        }
     }
 }

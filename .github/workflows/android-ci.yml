@@ -62,7 +62,7 @@ jobs:
 
       - name: Run Unit Tests
         run: |
-          TEST_CMD="./gradlew :app:testDebugUnitTest --tests com.example.CoreLogicUnitTest --tests com.example.V28DeepAutomationAndOcrTest --tests com.example.V29UpgradeTest --tests com.example.V53AdvisorAndStatsTest --tests com.example.V56SyncAndChartsTest --tests com.example.V57MemoryVaultAndSyncTest --tests com.example.V58MediaAndChartsTest --tests com.example.sync.SyncV5OverhaulTest --stacktrace"
+          TEST_CMD="./gradlew :app:testDebugUnitTest --tests com.example.CoreLogicUnitTest --tests com.example.V28DeepAutomationAndOcrTest --tests com.example.V29UpgradeTest --tests com.example.V53AdvisorAndStatsTest --tests com.example.V56SyncAndChartsTest --tests com.example.V57MemoryVaultAndSyncTest --tests com.example.V58MediaAndChartsTest --tests com.example.V59OverhaulTest --tests com.example.sync.SyncV5OverhaulTest --stacktrace"
           $TEST_CMD || (echo "First test run failed (possibly transient Maven/Robolectric download), retrying once..." && sleep 5 && $TEST_CMD)
 
       - name: Compile Debug Kotlin

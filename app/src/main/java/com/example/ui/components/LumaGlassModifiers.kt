@@ -49,40 +49,40 @@ import kotlinx.coroutines.launch
  * so buttons, cards, floating lenses, sheets, dialogs, and pagers share unified physical mass.
  */
 object LumaMotionSpecs {
-    val TactilePress: SpringSpec<Float> = spring(dampingRatio = 0.66f, stiffness = 620f)
-    val LiquidDroplet: SpringSpec<Float> = spring(dampingRatio = 0.62f, stiffness = 460f)
-    val LiquidTrack: SpringSpec<Float> = spring(dampingRatio = 0.88f, stiffness = 920f)
-    val SheetSpring: SpringSpec<Float> = spring(dampingRatio = 0.86f, stiffness = 460f)
-    val ModalSpring: SpringSpec<Float> = spring(dampingRatio = 0.80f, stiffness = 480f)
-    val DepthRecoil: SpringSpec<Float> = spring(dampingRatio = 0.90f, stiffness = 460f)
-    val DepthCorner: SpringSpec<Dp> = spring(dampingRatio = 0.90f, stiffness = 460f)
+    val TactilePress: SpringSpec<Float> = spring(dampingRatio = 0.64f, stiffness = 620f)
+    val LiquidDroplet: SpringSpec<Float> = spring(dampingRatio = 0.60f, stiffness = 440f)
+    val LiquidTrack: SpringSpec<Float> = spring(dampingRatio = 0.86f, stiffness = 900f)
+    val SheetSpring: SpringSpec<Float> = spring(dampingRatio = 0.80f, stiffness = 430f)
+    val ModalSpring: SpringSpec<Float> = spring(dampingRatio = 0.76f, stiffness = 460f)
+    val MorphSpring: SpringSpec<Float> = spring(dampingRatio = 0.82f, stiffness = 420f)
+    val DepthRecoil: SpringSpec<Float> = spring(dampingRatio = 0.88f, stiffness = 460f)
+    val DepthCorner: SpringSpec<Dp> = spring(dampingRatio = 0.88f, stiffness = 460f)
     val PagerSnap: SpringSpec<Float> = spring(dampingRatio = 0.86f, stiffness = 440f)
-    val TiltReturn: SpringSpec<Float> = spring(dampingRatio = 0.60f, stiffness = 320f)
-    val MediaBloom: SpringSpec<Float> = spring(dampingRatio = 0.64f, stiffness = 380f)
-    val RibbonSettle: SpringSpec<Float> = spring(dampingRatio = 0.72f, stiffness = 510f)
-    val CardFloat: SpringSpec<Float> = spring(dampingRatio = 0.76f, stiffness = 420f)
-    val PulseSpring: SpringSpec<Float> = spring(dampingRatio = 0.56f, stiffness = 340f)
+    val TiltReturn: SpringSpec<Float> = spring(dampingRatio = 0.58f, stiffness = 310f)
+    val MediaBloom: SpringSpec<Float> = spring(dampingRatio = 0.62f, stiffness = 370f)
+    val RibbonSettle: SpringSpec<Float> = spring(dampingRatio = 0.70f, stiffness = 500f)
+    val CardFloat: SpringSpec<Float> = spring(dampingRatio = 0.74f, stiffness = 420f)
+    val PulseSpring: SpringSpec<Float> = spring(dampingRatio = 0.54f, stiffness = 330f)
 }
 
 /**
- * Apple iOS 26 Liquid Glass Optical Material Modifier (v4.1 Optical Refraction Engine).
- * - Size-aware 135° Fresnel specular dome & prismatic inner bevel dispersion computed inside
- *   `drawWithCache` (ZERO shader/brush allocations per 120Hz scroll frame).
- * - Multi-stop translucent optical body + bottom caustic exit meniscus + crisp outer refraction rim.
+ * Apple iOS 26 Liquid Glass Optical Material Modifier (v5.9 Chromatic Refraction Engine).
+ * - Size-aware 135° Fresnel specular dome, dual chromatic prism dispersion rim, & optical caustic
+ *   exit meniscus computed once inside `drawWithCache` (ZERO shader/brush allocations per frame).
  */
 fun Modifier.lumaLiquidGlass(
     shape: Shape = RoundedCornerShape(26.dp),
     elevation: Dp = 12.dp,
     highlightBias: Float = 0.5f,
     tintAlpha: Float? = null,
-    borderWidth: Dp = 1.25.dp,
+    borderWidth: Dp = 1.3.dp,
     stretchX: Float = 1f,
     stretchY: Float = 1f,
     isActiveLens: Boolean = false
 ): Modifier = composed {
     val luma = LocalLumaColors.current
     val resolvedAlpha = tintAlpha ?: when {
-        luma.isDark && isActiveLens -> 0.42f
+        luma.isDark && isActiveLens -> 0.44f
         luma.isDark -> 0.62f
         isActiveLens -> 0.66f
         else -> 0.68f
@@ -91,32 +91,32 @@ fun Modifier.lumaLiquidGlass(
 
     val fillBrush = remember(luma.isDark, resolvedAlpha, isActiveLens) {
         val topFill = if (luma.isDark) {
-            Color(0xFF333F56).copy(alpha = (resolvedAlpha * 0.72f).coerceIn(0.28f, 0.78f))
+            Color(0xFF35425B).copy(alpha = (resolvedAlpha * 0.74f).coerceIn(0.28f, 0.80f))
         } else {
-            Color.White.copy(alpha = (resolvedAlpha + 0.18f).coerceAtMost(0.92f))
+            Color.White.copy(alpha = (resolvedAlpha + 0.19f).coerceAtMost(0.94f))
         }
         val midFill = if (luma.isDark) {
-            Color(0xFF171E2C).copy(alpha = resolvedAlpha)
+            Color(0xFF161D2B).copy(alpha = resolvedAlpha)
         } else {
-            Color(0xFFF7FAFF).copy(alpha = (resolvedAlpha - 0.04f).coerceAtLeast(0.46f))
+            Color(0xFFF6FAFF).copy(alpha = (resolvedAlpha - 0.04f).coerceAtLeast(0.46f))
         }
         val bottomFill = if (luma.isDark) {
-            Color(0xFF0E131D).copy(alpha = (resolvedAlpha + 0.10f).coerceAtMost(0.90f))
+            Color(0xFF0D121D).copy(alpha = (resolvedAlpha + 0.10f).coerceAtMost(0.90f))
         } else {
-            Color(0xFFEDE8DF).copy(alpha = (resolvedAlpha + 0.06f).coerceAtMost(0.88f))
+            Color(0xFFEDE8DE).copy(alpha = (resolvedAlpha + 0.06f).coerceAtMost(0.88f))
         }
         Brush.verticalGradient(listOf(topFill, midFill, bottomFill))
     }
 
     val sheenAlpha = if (luma.isDark) {
-        if (isActiveLens) 0.28f else 0.14f
+        if (isActiveLens) 0.32f else 0.16f
     } else {
-        if (isActiveLens) 0.78f else 0.54f
+        if (isActiveLens) 0.82f else 0.58f
     }
     val bounceAlpha = if (luma.isDark) {
-        if (isActiveLens) 0.34f else 0.22f
+        if (isActiveLens) 0.40f else 0.25f
     } else {
-        if (isActiveLens) 0.94f else 0.80f
+        if (isActiveLens) 0.96f else 0.84f
     }
     val champagneTint = luma.champagne
     val isDark = luma.isDark
@@ -124,19 +124,21 @@ fun Modifier.lumaLiquidGlass(
     val outerRimColors = remember(isDark, champagneTint, isActiveLens) {
         if (isDark) {
             listOf(
-                Color.White.copy(alpha = if (isActiveLens) 0.78f else 0.48f),
-                Color(0xFF8CCBFF).copy(alpha = if (isActiveLens) 0.38f else 0.20f),
+                Color.White.copy(alpha = if (isActiveLens) 0.86f else 0.54f),
+                Color(0xFF7BE0FF).copy(alpha = if (isActiveLens) 0.48f else 0.24f),
+                Color(0xFFB39DFF).copy(alpha = if (isActiveLens) 0.26f else 0.12f),
                 Color.White.copy(alpha = 0.08f),
-                champagneTint.copy(alpha = if (isActiveLens) 0.44f else 0.26f),
-                Color.White.copy(alpha = if (isActiveLens) 0.36f else 0.22f)
+                champagneTint.copy(alpha = if (isActiveLens) 0.52f else 0.30f),
+                Color.White.copy(alpha = if (isActiveLens) 0.42f else 0.25f)
             )
         } else {
             listOf(
                 Color.White.copy(alpha = 1f),
-                Color(0xFFCDE2FA).copy(alpha = if (isActiveLens) 0.90f else 0.68f),
-                Color(0xFF182235).copy(alpha = 0.12f),
-                Color(0xFFE6D1AE).copy(alpha = if (isActiveLens) 0.85f else 0.58f),
-                Color.White.copy(alpha = if (isActiveLens) 0.95f else 0.78f)
+                Color(0xFFAEDBFF).copy(alpha = if (isActiveLens) 0.92f else 0.72f),
+                Color(0xFFD5C8FF).copy(alpha = if (isActiveLens) 0.42f else 0.24f),
+                Color(0xFF182235).copy(alpha = 0.11f),
+                Color(0xFFEBD2A6).copy(alpha = if (isActiveLens) 0.88f else 0.62f),
+                Color.White.copy(alpha = if (isActiveLens) 0.96f else 0.82f)
             )
         }
     }
@@ -144,13 +146,15 @@ fun Modifier.lumaLiquidGlass(
     val innerBevelColors = remember(isDark, isActiveLens) {
         if (isDark) {
             listOf(
-                Color.White.copy(alpha = if (isActiveLens) 0.28f else 0.16f),
+                Color(0xFFBCE6FF).copy(alpha = if (isActiveLens) 0.34f else 0.20f),
                 Color.Transparent,
-                Color.Black.copy(alpha = 0.28f)
+                Color(0xFFFFD8A3).copy(alpha = if (isActiveLens) 0.16f else 0.08f),
+                Color.Black.copy(alpha = 0.30f)
             )
         } else {
             listOf(
-                Color.White.copy(alpha = if (isActiveLens) 0.95f else 0.80f),
+                Color.White.copy(alpha = if (isActiveLens) 0.98f else 0.86f),
+                Color(0xFFCDE5FF).copy(alpha = if (isActiveLens) 0.24f else 0.12f),
                 Color.Transparent,
                 Color(0xFF182235).copy(alpha = 0.08f)
             )
@@ -165,10 +169,10 @@ fun Modifier.lumaLiquidGlass(
         .then(
             if (elevation > 3.dp) {
                 Modifier.shadow(
-                    elevation = if (isDark) (elevation * 0.85f) else (elevation * 1.15f),
+                    elevation = if (isDark) (elevation * 0.88f) else (elevation * 1.18f),
                     shape = shape,
                     ambientColor = luma.ambientShadow,
-                    spotColor = if (isDark) Color(0x88000000) else Color(0x33142038)
+                    spotColor = if (isDark) Color(0x8A000000) else Color(0x36142038)
                 )
             } else Modifier
         )
@@ -179,35 +183,52 @@ fun Modifier.lumaLiquidGlass(
             val h = size.height.coerceAtLeast(1f)
             val outline = shape.createOutline(size, layoutDirection, this)
             val strokePx = borderWidth.toPx().coerceAtLeast(1.5f)
-            val innerStrokePx = (strokePx * 1.65f).coerceAtLeast(2.2f)
-            val ridgeStrokePx = 1.35.dp.toPx()
-            val meniscusStrokePx = 1.25.dp.toPx()
+            val innerStrokePx = (strokePx * 1.85f).coerceAtLeast(2.4f)
+            val ridgeStrokePx = 1.45.dp.toPx()
+            val meniscusStrokePx = 1.35.dp.toPx()
 
-            val sheenCenter = Offset(w * (0.16f + bias * 0.68f), h * 0.08f)
-            val sheenRadius = (size.maxDimension * 0.72f).coerceAtLeast(1f)
+            val sheenCenter = Offset(w * (0.14f + bias * 0.72f), h * 0.07f)
+            val sheenRadius = (size.maxDimension * 0.76f).coerceAtLeast(1f)
             val domeBrush = Brush.radialGradient(
-                colors = listOf(Color.White.copy(alpha = sheenAlpha), Color.Transparent),
+                colors = listOf(
+                    Color.White.copy(alpha = sheenAlpha),
+                    Color(0xFF9CD8FF).copy(alpha = sheenAlpha * 0.22f),
+                    Color.Transparent
+                ),
                 center = sheenCenter,
                 radius = sheenRadius
             )
-            // Crisp diagonal glass crystal highlight band across upper-left corner
+            // Secondary warm caustic pool along opposite bottom edge for realistic optical thickness
+            val causticCenter = Offset(w * (0.86f - bias * 0.72f), h * 0.96f)
+            val causticRadius = (size.maxDimension * 0.56f).coerceAtLeast(1f)
+            val lowerCausticDome = Brush.radialGradient(
+                colors = listOf(
+                    (if (isDark) champagneTint else Color(0xFFFFF3DD)).copy(alpha = if (isDark) 0.14f else 0.34f),
+                    Color.Transparent
+                ),
+                center = causticCenter,
+                radius = causticRadius
+            )
+            // Crisp diagonal glass crystal dispersion band across upper-left facet
             val crystalBandBrush = Brush.linearGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = if (isDark) 0.11f else 0.44f),
-                    Color.White.copy(alpha = if (isDark) 0.03f else 0.14f),
+                    Color.White.copy(alpha = if (isDark) 0.13f else 0.48f),
+                    Color(0xFFC0E4FF).copy(alpha = if (isDark) 0.045f else 0.16f),
                     Color.Transparent
                 ),
                 start = Offset(0f, 0f),
-                end = Offset(w * 0.58f, h * 0.52f)
+                end = Offset(w * 0.62f, h * 0.54f)
             )
             val topRidgeBrush = Brush.horizontalGradient(
                 colors = listOf(
                     Color.Transparent,
-                    Color.White.copy(alpha = if (isDark) 0.52f else 0.98f),
+                    Color(0xFFA8E2FF).copy(alpha = if (isDark) 0.36f else 0.68f),
+                    Color.White.copy(alpha = if (isDark) 0.62f else 1.0f),
+                    Color(0xFFFFE5BC).copy(alpha = if (isDark) 0.32f else 0.60f),
                     Color.Transparent
                 ),
-                startX = w * 0.06f,
-                endX = w * 0.94f
+                startX = w * 0.05f,
+                endX = w * 0.95f
             )
             val meniscusBrush = Brush.horizontalGradient(
                 colors = listOf(
@@ -215,8 +236,8 @@ fun Modifier.lumaLiquidGlass(
                     if (isDark) champagneTint.copy(alpha = bounceAlpha) else Color.White.copy(alpha = bounceAlpha),
                     Color.Transparent
                 ),
-                startX = w * 0.12f,
-                endX = w * 0.88f
+                startX = w * 0.10f,
+                endX = w * 0.90f
             )
             val rimBrush = Brush.linearGradient(
                 colors = outerRimColors,
@@ -229,10 +250,10 @@ fun Modifier.lumaLiquidGlass(
                 endY = h
             )
 
-            val topRidgeStart = Offset(w * 0.08f, strokePx * 0.85f)
-            val topRidgeEnd = Offset(w * 0.92f, strokePx * 0.85f)
-            val meniscusStart = Offset(w * 0.14f, h - strokePx * 1.05f)
-            val meniscusEnd = Offset(w * 0.86f, h - strokePx * 1.05f)
+            val topRidgeStart = Offset(w * 0.07f, strokePx * 0.85f)
+            val topRidgeEnd = Offset(w * 0.93f, strokePx * 0.85f)
+            val meniscusStart = Offset(w * 0.12f, h - strokePx * 1.05f)
+            val meniscusEnd = Offset(w * 0.88f, h - strokePx * 1.05f)
 
             val isCircularShape = shape == androidx.compose.foundation.shape.CircleShape || (
                 outline is androidx.compose.ui.graphics.Outline.Rounded &&
@@ -243,6 +264,7 @@ fun Modifier.lumaLiquidGlass(
             onDrawWithContent {
                 drawRect(brush = crystalBandBrush)
                 drawCircle(brush = domeBrush, center = sheenCenter, radius = sheenRadius)
+                drawCircle(brush = lowerCausticDome, center = causticCenter, radius = causticRadius)
                 drawContent()
                 drawOutline(outline = outline, brush = innerBevelBrush, style = Stroke(width = innerStrokePx))
                 if (!isCircularShape) {

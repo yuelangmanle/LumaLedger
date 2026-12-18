@@ -15,6 +15,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,12 +59,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -110,9 +114,11 @@ import com.example.ui.components.LumaScreenHeader
 import com.example.ui.components.RollingMoneyText
 import com.example.ui.components.epochMillisToDayKey
 import com.example.ui.components.formatMoney
+import com.example.ui.components.lumaImeBottomPadding
 import com.example.ui.components.lumaLiquidGlass
 import com.example.ui.components.lumaTactilePress
 import com.example.ui.sheets.BatchActionFloatingDock
+import kotlinx.coroutines.launch
 import com.example.ui.sheets.BulkCategoryDialog
 import com.example.ui.sheets.BulkMoveAccountDialog
 import com.example.ui.sheets.BulkTagDialog
@@ -1196,7 +1202,8 @@ fun LedgerScreen(
         )
     }
 
-    // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal (Liquid Glass + Fullscreen Expandable)
+    // Transaction Detail / Edit / Refund Offset / Delete / Settle Reimbursement Modal
+    // Unified 120Hz Spring Morphing Liquid Glass Dialog -> Fullscreen (smooth open, morph & dismiss!)
     inspectingTx?.let { rawTx ->
         val tx = remember(rawTx.id, state.allTransactions) {
             state.allTransactions.firstOrNull { it.id == rawTx.id } ?: rawTx
@@ -1210,274 +1217,152 @@ fun LedgerScreen(
         }
         var isInspectFullscreen by remember(tx.id) { mutableStateOf(false) }
         val hasUnsavedJournal = detailJournalBody.trim() != tx.journalBody.trim()
-        val dismissInspectWithSave: () -> Unit = {
-            if (hasUnsavedJournal) {
-                onUpdateTransactionMemory(tx, detailJournalBody, detailAttachments, emptyList())
-            }
-            isInspectFullscreen = false
-            inspectingTx = null
-        }
 
-        val detailInnerContent: @Composable () -> Unit = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(luma.glassSurface)
-                        .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(10.dp))
-                        .clickable { isInspectFullscreen = !isInspectFullscreen }
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("tx_detail_fullscreen_toggle")
-                ) {
-                    Icon(
-                        imageVector = if (isInspectFullscreen) LumaIcons.CloseFullscreen else LumaIcons.OpenInFull,
-                        contentDescription = if (isInspectFullscreen) "收起全屏" else "全屏展开",
-                        tint = luma.sapphire,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (isInspectFullscreen) "收起弹窗" else "全屏展开",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.sapphire,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(luma.subtleFill)
-                    .padding(14.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = when (tx.type) {
-                            "REFUND" -> "退款冲抵  +${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
-                            "INCOME" -> "+${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
-                            "TRANSFER" -> "账户互转  ${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
-                            else -> if (tx.refundedAmountCny > 0.0) {
-                                "净支 ${formatMoney(tx.netExpenseCny, state.prefs.privacyMask)}"
-                            } else {
-                                "-${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
-                            }
-                        },
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = when (tx.type) {
-                            "INCOME", "REFUND" -> luma.incomeGreen
-                            "TRANSFER" -> luma.champagne
-                            else -> luma.textPrimary
-                        }
-                    )
-                    if (tx.type == "EXPENSE" && tx.refundedAmountCny > 0.0) {
-                        Text(
-                            text = "原支出 ${formatMoney(tx.amountCny, state.prefs.privacyMask)} · 已冲抵退款 ${formatMoney(tx.refundedAmountCny, state.prefs.privacyMask)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = luma.incomeGreen
-                        )
-                    }
-                    if (tx.currencyCode != "CNY") {
-                        Text(
-                            text = "原币种：${tx.currencyCode} ${String.format(Locale.US, "%.2f", tx.originalAmount)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = luma.textSecondary
-                        )
-                    }
-                    val formattedFullDate = remember(tx.timestamp) {
-                        SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA).format(Date(tx.timestamp))
-                    }
-                    Text(
-                        text = "时间：$formattedFullDate",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = luma.textSecondary
-                    )
-                }
-            }
-
-            if (tx.parsedTags.isNotEmpty()) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tx.parsedTags.forEach { t ->
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(luma.champagne.copy(alpha = 0.14f))
-                                .border(0.6.dp, luma.champagne.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
-                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                        ) {
-                            Text("#$t", style = MaterialTheme.typography.labelSmall, color = luma.champagne, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            }
-
-            if (isPendingReimburse) {
-                val pendingAmt = if (tx.splitAmount > 0) tx.splitAmount else tx.amountCny
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(luma.warningAmber.copy(alpha = 0.12f))
-                        .border(0.6.dp, luma.warningAmber.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
-                        .padding(12.dp)
-                ) {
-                    Text(
-                        text = "当前处于「${if (tx.reimburseStatus == "PENDING_AA") "AA待收" else "待报销"}」状态，待回款 ${formatMoney(pendingAmt, state.prefs.privacyMask)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = luma.warningAmber,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-
-            if (memoryBridge != null) {
-                TransactionMemorySection(
-                    journalBody = detailJournalBody,
-                    onJournalBodyChange = { detailJournalBody = it },
-                    attachments = detailAttachments,
-                    onAttachmentsChange = { next, removed ->
-                        detailAttachments = next
-                        onUpdateTransactionMemory(tx, detailJournalBody, next, removed)
-                    },
-                    bridge = memoryBridge,
-                    onOpenFullscreen = if (!isInspectFullscreen) {
-                        { isInspectFullscreen = true }
-                    } else null
-                )
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {
                 if (hasUnsavedJournal) {
-                    LumaPrimaryButton(
-                        text = "保存随笔内容",
-                        icon = Icons.Rounded.Check,
-                        onClick = {
-                            onUpdateTransactionMemory(tx, detailJournalBody, detailAttachments, emptyList())
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("tx_detail_save_journal_btn")
+                    onUpdateTransactionMemory(tx, detailJournalBody, detailAttachments, emptyList())
+                }
+                inspectingTx = null
+            },
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            )
+        ) {
+            com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect()
+            val detailScope = rememberCoroutineScope()
+            val openProgress = remember(tx.id) { androidx.compose.animation.core.Animatable(0f) }
+            var isDismissing by remember(tx.id) { mutableStateOf(false) }
+
+            val fsProgress by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = if (isInspectFullscreen) 1f else 0f,
+                animationSpec = com.example.ui.components.LumaMotionSpecs.MorphSpring,
+                label = "tx_detail_fs_morph"
+            )
+
+            LaunchedEffect(tx.id) {
+                openProgress.animateTo(1f, com.example.ui.components.LumaMotionSpecs.ModalSpring)
+            }
+
+            fun animateDismissDetail(afterDismiss: (() -> Unit)? = null) {
+                if (isDismissing) return
+                isDismissing = true
+                if (hasUnsavedJournal) {
+                    onUpdateTransactionMemory(tx, detailJournalBody, detailAttachments, emptyList())
+                }
+                detailScope.launch {
+                    openProgress.animateTo(
+                        targetValue = 0f,
+                        animationSpec = androidx.compose.animation.core.tween(
+                            durationMillis = 175,
+                            easing = androidx.compose.animation.core.FastOutSlowInEasing
+                        )
                     )
+                    inspectingTx = null
+                    afterDismiss?.invoke()
                 }
             }
 
-            Spacer(Modifier.height(4.dp))
-
-            if (isPendingReimburse) {
-                LumaPrimaryButton(
-                    text = "一键核销回款",
-                    icon = LumaIcons.CheckCircleOutline,
-                    onClick = {
-                        onSettleReimburse(tx, tx.accountId)
-                        inspectingTx = null
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
+            BackHandler {
+                if (isInspectFullscreen) {
+                    isInspectFullscreen = false
+                } else {
+                    animateDismissDetail()
+                }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            val p = openProgress.value.coerceIn(0f, 1.05f)
+            val pClamped = p.coerceIn(0f, 1f)
+            val morph = fsProgress.coerceIn(0f, 1f)
+            val scrimAlpha = (if (luma.isDark) 0.58f else 0.34f) * pClamped * (1f - morph * 0.2f)
+            val cornerDp = (28f * (1f - morph)).dp
+            val widthFrac = 0.92f + 0.08f * morph
+            val verticalPad = (16f * (1f - morph)).dp
+
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) {
+                        if (!isInspectFullscreen) animateDismissDetail()
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                LumaPrimaryButton(
-                    text = "编辑账单",
-                    icon = LumaIcons.Edit,
-                    onClick = {
-                        inspectingTx = null
-                        onOpenQuickEntry(QuickEntryTab.MANUAL, tx)
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                LumaFrostedButton(
-                    text = "再记一笔",
-                    icon = LumaIcons.Repeat,
-                    tint = luma.sapphire,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRepeatTx(tx)
-                        inspectingTx = null
-                    },
+                val maxModalHeight = (maxHeight * 0.84f).coerceAtLeast(360.dp)
+                val targetHeight = maxModalHeight + (maxHeight - maxModalHeight) * morph
+                val cardShape = RoundedCornerShape(cornerDp)
+
+                Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("tx_detail_repeat_btn")
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (tx.type == "EXPENSE" && tx.netExpenseCny > 0.0) {
-                    LumaFrostedButton(
-                        text = "退款冲抵",
-                        icon = LumaIcons.Undo,
-                        tint = luma.champagne,
-                        onClick = {
-                            inspectingTx = null
-                            refundTargetTx = tx
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                LumaFrostedButton(
-                    text = "删除账单",
-                    icon = LumaIcons.DeleteOutline,
-                    tint = luma.expenseCoral,
-                    onClick = {
-                        onDeleteTx(tx)
-                        inspectingTx = null
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-
-        if (isInspectFullscreen) {
-            androidx.compose.ui.window.Dialog(
-                onDismissRequest = dismissInspectWithSave,
-                properties = androidx.compose.ui.window.DialogProperties(
-                    usePlatformDefaultWidth = false,
-                    decorFitsSystemWindows = false
-                )
-            ) {
-                com.example.ui.components.LumaEdgeToEdgeDialogWindowEffect()
-                BackHandler { isInspectFullscreen = false }
-                com.example.ui.components.LumaAmbientBackdrop {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .statusBarsPadding()
+                        .fillMaxWidth(widthFrac)
+                        .heightIn(max = targetHeight)
+                        .then(if (morph > 0.92f) Modifier.fillMaxSize() else Modifier)
+                        .padding(vertical = verticalPad)
+                        .graphicsLayer {
+                            val baseScale = 0.90f + 0.10f * p
+                            scaleX = baseScale
+                            scaleY = baseScale
+                            alpha = pClamped
+                            translationY = (1f - pClamped) * 42f
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                        .lumaLiquidGlass(
+                            shape = cardShape,
+                            elevation = (24f * (1f - morph)).dp,
+                            highlightBias = 0.42f,
+                            tintAlpha = if (luma.isDark) (0.91f + 0.08f * morph) else (0.95f + 0.04f * morph),
+                            borderWidth = (1.35f * (1f - morph)).dp,
+                            isActiveLens = true
+                        )
+                        .then(if (morph > 0.08f) Modifier.statusBarsPadding() else Modifier)
+                        .lumaImeBottomPadding()
+                        .padding(horizontal = (20f - 4f * morph).dp, vertical = (18f - 4f * morph).dp)
+                ) {
+                    // Morphing Editorial Header (Category icon, title, Fullscreen Morph button & Smooth Close)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(luma.glassSurface)
-                                    .border(0.8.dp, luma.glassBorderSubtle, CircleShape)
-                                    .clickable { dismissInspectWithSave() },
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(13.dp))
+                                    .background(cat.color.copy(alpha = 0.14f))
+                                    .border(0.6.dp, cat.color.copy(alpha = 0.28f), RoundedCornerShape(13.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = LumaIcons.Close,
-                                    contentDescription = "关闭详情",
-                                    tint = luma.textPrimary,
-                                    modifier = Modifier.size(18.dp)
+                                    imageVector = cat.icon,
+                                    contentDescription = null,
+                                    tint = cat.color,
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                             Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "TRANSACTION DETAIL · ${cat.name}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.champagne,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     text = tx.note.ifBlank { cat.name },
                                     style = MaterialTheme.typography.titleLarge,
@@ -1487,7 +1372,7 @@ fun LedgerScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${cat.name} · $accName · ${entrySourceLabel(tx.entrySource)}",
+                                    text = "账户：$accName · ${entrySourceLabel(tx.entrySource)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.textSecondary,
                                     maxLines = 1,
@@ -1495,37 +1380,255 @@ fun LedgerScreen(
                                 )
                             }
                         }
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .weight(1f),
-                            contentPadding = PaddingValues(
-                                start = 16.dp,
-                                end = 16.dp,
-                                top = 4.dp,
-                                bottom = navBottomPadding + 32.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            item {
-                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    detailInnerContent()
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(luma.sapphire.copy(alpha = if (isInspectFullscreen) 0.18f else 0.11f))
+                                    .border(0.75.dp, luma.sapphire.copy(alpha = 0.34f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        isInspectFullscreen = !isInspectFullscreen
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                                    .testTag("tx_detail_fullscreen_toggle")
+                            ) {
+                                Icon(
+                                    imageVector = if (isInspectFullscreen) LumaIcons.CloseFullscreen else LumaIcons.OpenInFull,
+                                    contentDescription = if (isInspectFullscreen) "收起弹窗" else "全屏展开",
+                                    tint = luma.sapphire,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = if (isInspectFullscreen) "收起" else "全屏",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = luma.sapphire,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            com.example.ui.components.LumaFrostedCloseButton(
+                                onClick = { animateDismissDetail() },
+                                contentDescription = "关闭账单详情"
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = morph > 0.5f),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 8.dp)
+                    ) {
+                        item(key = "amount_card") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(luma.subtleFill)
+                                    .padding(14.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = when (tx.type) {
+                                            "REFUND" -> "退款冲抵  +${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                                            "INCOME" -> "+${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                                            "TRANSFER" -> "账户互转  ${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                                            else -> if (tx.refundedAmountCny > 0.0) {
+                                                "净支 ${formatMoney(tx.netExpenseCny, state.prefs.privacyMask)}"
+                                            } else {
+                                                "-${formatMoney(tx.amountCny, state.prefs.privacyMask)}"
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = when (tx.type) {
+                                            "INCOME", "REFUND" -> luma.incomeGreen
+                                            "TRANSFER" -> luma.champagne
+                                            else -> luma.textPrimary
+                                        }
+                                    )
+                                    if (tx.type == "EXPENSE" && tx.refundedAmountCny > 0.0) {
+                                        Text(
+                                            text = "原支出 ${formatMoney(tx.amountCny, state.prefs.privacyMask)} · 已冲抵退款 ${formatMoney(tx.refundedAmountCny, state.prefs.privacyMask)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = luma.incomeGreen
+                                        )
+                                    }
+                                    if (tx.currencyCode != "CNY") {
+                                        Text(
+                                            text = "原币种：${tx.currencyCode} ${String.format(Locale.US, "%.2f", tx.originalAmount)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = luma.textSecondary
+                                        )
+                                    }
+                                    val formattedFullDate = remember(tx.timestamp) {
+                                        SimpleDateFormat("yyyy年M月d日 HH:mm", Locale.CHINA).format(Date(tx.timestamp))
+                                    }
+                                    Text(
+                                        text = "时间：$formattedFullDate",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = luma.textSecondary
+                                    )
+                                }
+                            }
+                        }
+
+                        if (tx.parsedTags.isNotEmpty()) {
+                            item(key = "tags_row") {
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    tx.parsedTags.forEach { t ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(luma.champagne.copy(alpha = 0.14f))
+                                                .border(0.6.dp, luma.champagne.copy(alpha = 0.30f), RoundedCornerShape(10.dp))
+                                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        ) {
+                                            Text("#$t", style = MaterialTheme.typography.labelSmall, color = luma.champagne, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isPendingReimburse) {
+                            item(key = "reimburse_banner") {
+                                val pendingAmt = if (tx.splitAmount > 0) tx.splitAmount else tx.amountCny
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(luma.warningAmber.copy(alpha = 0.12f))
+                                        .border(0.6.dp, luma.warningAmber.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                                        .padding(12.dp)
+                                ) {
+                                    Text(
+                                        text = "当前处于「${if (tx.reimburseStatus == "PENDING_AA") "AA待收" else "待报销"}」状态，待回款 ${formatMoney(pendingAmt, state.prefs.privacyMask)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = luma.warningAmber,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+
+                        if (memoryBridge != null) {
+                            item(key = "memory_section") {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    TransactionMemorySection(
+                                        journalBody = detailJournalBody,
+                                        onJournalBodyChange = { detailJournalBody = it },
+                                        attachments = detailAttachments,
+                                        onAttachmentsChange = { next, removed ->
+                                            detailAttachments = next
+                                            onUpdateTransactionMemory(tx, detailJournalBody, next, removed)
+                                        },
+                                        bridge = memoryBridge,
+                                        onOpenFullscreen = if (!isInspectFullscreen) {
+                                            { isInspectFullscreen = true }
+                                        } else null
+                                    )
+                                    if (hasUnsavedJournal) {
+                                        LumaPrimaryButton(
+                                            text = "保存随笔内容",
+                                            icon = Icons.Rounded.Check,
+                                            onClick = {
+                                                onUpdateTransactionMemory(tx, detailJournalBody, detailAttachments, emptyList())
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("tx_detail_save_journal_btn")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        item(key = "action_buttons") {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (isPendingReimburse) {
+                                    LumaPrimaryButton(
+                                        text = "一键核销回款",
+                                        icon = LumaIcons.CheckCircleOutline,
+                                        onClick = {
+                                            onSettleReimburse(tx, tx.accountId)
+                                            animateDismissDetail()
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    LumaPrimaryButton(
+                                        text = "编辑账单",
+                                        icon = LumaIcons.Edit,
+                                        onClick = {
+                                            animateDismissDetail {
+                                                onOpenQuickEntry(QuickEntryTab.MANUAL, tx)
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    LumaFrostedButton(
+                                        text = "再记一笔",
+                                        icon = LumaIcons.Repeat,
+                                        tint = luma.sapphire,
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onRepeatTx(tx)
+                                            animateDismissDetail()
+                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("tx_detail_repeat_btn")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (tx.type == "EXPENSE" && tx.netExpenseCny > 0.0) {
+                                        LumaFrostedButton(
+                                            text = "退款冲抵",
+                                            icon = LumaIcons.Undo,
+                                            tint = luma.champagne,
+                                            onClick = {
+                                                animateDismissDetail {
+                                                    refundTargetTx = tx
+                                                }
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    LumaFrostedButton(
+                                        text = "删除账单",
+                                        icon = LumaIcons.DeleteOutline,
+                                        tint = luma.expenseCoral,
+                                        onClick = {
+                                            onDeleteTx(tx)
+                                            animateDismissDetail()
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                             }
                         }
                     }
                 }
-            }
-        } else {
-            LumaGlassDialog(
-                title = tx.note.ifBlank { cat.name },
-                eyebrow = "TRANSACTION DETAIL · ${cat.name}",
-                subtitle = "账户：$accName · ${entrySourceLabel(tx.entrySource)}",
-                icon = cat.icon,
-                iconTint = cat.color,
-                onDismiss = dismissInspectWithSave
-            ) {
-                detailInnerContent()
             }
         }
     }

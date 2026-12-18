@@ -98,6 +98,7 @@ import com.example.ui.screens.UpdateCheckDialog
 import com.example.ui.sheets.QuickEntrySheet
 import com.example.ui.theme.LocalLumaColors
 import com.example.ui.theme.LumaLedgerTheme
+import com.example.viewmodel.FinanceDashboardState
 import com.example.viewmodel.LumaViewModel
 import com.example.viewmodel.MainTab
 import com.example.viewmodel.QuickEntryTab
@@ -124,64 +125,21 @@ class MainActivity : FragmentActivity() {
         handleIncomingIntent(intent)
 
         setContent {
+            // Only root-level structural state is collected here; high-frequency streams
+            // (AI token streaming, voice waveform ticks, P2P sync progress, compression progress, toasts)
+            // are isolated inside dedicated leaf hosts so they NEVER recompose unrelated tabs!
             val dashboard by viewModel.dashboard.collectAsStateWithLifecycle()
             val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
             val quickEntryVisible by viewModel.quickEntryVisible.collectAsStateWithLifecycle()
-            val quickEntryTab by viewModel.quickEntryTab.collectAsStateWithLifecycle()
-            val quickEntryInitialFlowIdx by viewModel.quickEntryInitialFlowIdx.collectAsStateWithLifecycle()
-            val editingTx by viewModel.editingTransaction.collectAsStateWithLifecycle()
-            val incomingText by viewModel.incomingSharedText.collectAsStateWithLifecycle()
-            val incomingImage by viewModel.incomingSharedImageUri.collectAsStateWithLifecycle()
-            val toast by viewModel.toast.collectAsStateWithLifecycle()
-            val aiState by viewModel.aiState.collectAsStateWithLifecycle()
-            val localModelState by viewModel.localModelState.collectAsStateWithLifecycle()
-            val aiConcurrencyStats by viewModel.aiConcurrencyStats.collectAsStateWithLifecycle()
-            val backgroundParseRunningCount by viewModel.backgroundParseRunningCount.collectAsStateWithLifecycle()
-            val modelStoreState by viewModel.modelStoreState.collectAsStateWithLifecycle()
-            val ppOcrV4State by viewModel.ppOcrV4State.collectAsStateWithLifecycle()
-            val ocrBenchmarkRuns by viewModel.ocrBenchmarkRuns.collectAsStateWithLifecycle()
-            val ocrBenchmarkRunning by viewModel.ocrBenchmarkRunning.collectAsStateWithLifecycle()
-            val cloudLiveStatus by viewModel.cloudLiveStatus.collectAsStateWithLifecycle()
-            val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
-            val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
             val pendingApilotImport by viewModel.pendingApilotImport.collectAsStateWithLifecycle()
-            val dualPhoneSyncState by viewModel.dualPhoneSyncState.collectAsStateWithLifecycle()
             val dualPhoneSyncOpen by viewModel.dualPhoneSyncOpen.collectAsStateWithLifecycle()
-            val apiSyncState by viewModel.apiSyncState.collectAsStateWithLifecycle()
             val apiSyncOpen by viewModel.apiSyncOpen.collectAsStateWithLifecycle()
             val pendingSharedImages by viewModel.pendingSharedImages.collectAsStateWithLifecycle()
             val pendingSharedBalances by viewModel.pendingSharedBalances.collectAsStateWithLifecycle()
-            val voiceIsRecording by viewModel.voiceIsRecording.collectAsStateWithLifecycle()
-            val voiceElapsedMs by viewModel.voiceElapsedMs.collectAsStateWithLifecycle()
-            val voiceWaveformBars by viewModel.voiceWaveformBars.collectAsStateWithLifecycle()
-            val isMigratingMediaVault by viewModel.isMigratingMediaVault.collectAsStateWithLifecycle()
             val fileManagerOpen by viewModel.fileManagerOpen.collectAsStateWithLifecycle()
-            val vaultCompressionProgress by viewModel.vaultCompressionProgress.collectAsStateWithLifecycle()
 
             val vaultLocationDesc = remember(dashboard.prefs.mediaVaultTreeUri) {
                 viewModel.activeMediaVaultDescription()
-            }
-            val memoryBridge = remember(
-                vaultLocationDesc,
-                voiceIsRecording,
-                voiceElapsedMs,
-                voiceWaveformBars
-            ) {
-                com.example.ui.components.MemoryVaultUiBridge(
-                    mediaVaultManager = viewModel.mediaVaultManager,
-                    vaultLocationDesc = vaultLocationDesc,
-                    isVoiceRecording = voiceIsRecording,
-                    voiceElapsedMs = voiceElapsedMs,
-                    voiceWaveformBars = voiceWaveformBars,
-                    onIngestUris = viewModel::ingestMediaUris,
-                    onCreateTempCameraCaptureUri = viewModel::createTempCameraCaptureUri,
-                    onIngestCapturedTempFile = viewModel::ingestCapturedTempFile,
-                    onStartVoiceRecording = { viewModel.startVoiceMemoRecording() },
-                    onStopVoiceRecordingAndIngest = viewModel::stopVoiceMemoRecordingAndIngest,
-                    onCancelVoiceRecording = viewModel::cancelVoiceMemoRecording,
-                    onPickVaultTreeUri = viewModel::setAndMigrateMediaVaultTree,
-                    onShowWarningToast = { msg -> viewModel.showToast(msg, isWarning = true) }
-                )
             }
 
             val scope = rememberCoroutineScope()
@@ -320,56 +278,13 @@ class MainActivity : FragmentActivity() {
                                             }
                                     ) {
                                         when (tab) {
-                                            MainTab.LEDGER -> LedgerScreen(
-                                                state = dashboard,
-                                                onSelectLedger = viewModel::selectLedger,
-                                                onShiftMonth = viewModel::shiftMonth,
-                                                onSelectCalendarDay = viewModel::selectCalendarDay,
-                                                onClearSelectedCalendarDay = viewModel::clearSelectedCalendarDay,
+                                            MainTab.LEDGER -> LedgerTabHost(
+                                                viewModel = viewModel,
+                                                dashboard = dashboard,
+                                                vaultLocationDesc = vaultLocationDesc,
                                                 onOpenLedgerPreferences = { ledgerPreferencesOpen = true },
-                                                onTogglePrivacy = viewModel::togglePrivacyMask,
-                                                onOpenQuickEntry = { qTab, edit -> viewModel.openQuickEntry(qTab, edit) },
-                                                onExecuteQuickTemplate = viewModel::executeQuickTemplate,
-                                                onSaveQuickTemplate = viewModel::saveQuickTemplate,
-                                                onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
-                                                onDeleteTx = viewModel::deleteTransaction,
-                                                onRefundOffset = viewModel::recordRefundOffset,
-                                                onRefundOffsetWithCollapse = viewModel::recordRefundOffsetWithCollapse,
-                                                onBulkUpdateCategory = viewModel::bulkUpdateCategory,
-                                                onBulkMoveAccount = viewModel::bulkMoveAccount,
-                                                onBulkAddTags = viewModel::bulkAddTags,
-                                                onBulkDeleteTransactions = viewModel::bulkDeleteTransactions,
-                                                onSettleReimburse = viewModel::settleReimbursement,
-                                                onConfirmAutoRecord = viewModel::confirmPendingAutoRecord,
-                                                onConfirmAllAutoRecords = viewModel::confirmAllPendingAutoRecords,
-                                                onEditAutoRecord = viewModel::openPendingAutoRecordForEdit,
-                                                onDismissAutoRecord = viewModel::dismissPendingAutoRecord,
-                                                backgroundParseRunningCount = backgroundParseRunningCount,
-                                                onSimulateAutoNotify = {
-                                                    viewModel.simulatePaymentNotification("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE")
-                                                },
                                                 onBatchModeChanged = { ledgerBatchMode = it },
-                                                onPreviewLocalRules = viewModel::previewLocalRules,
-                                                onInstantBookDrafts = { drafts ->
-                                                    viewModel.saveParsedDraftsBatch(drafts, "CLIPBOARD_INSTANT", null)
-                                                },
-                                                onOpenAutoAccountingHub = { autoAccountingHubOpen = true },
-                                                onRepeatTx = { tx ->
-                                                    viewModel.saveTransaction(
-                                                        tx.copy(
-                                                            id = 0L,
-                                                            timestamp = System.currentTimeMillis(),
-                                                            entrySource = "MANUAL",
-                                                            reimburseStatus = "NONE",
-                                                            splitAmount = 0.0,
-                                                            refundedAmountCny = 0.0,
-                                                            refundTargetTxId = null
-                                                        ),
-                                                        null
-                                                    )
-                                                },
-                                                memoryBridge = memoryBridge,
-                                                onUpdateTransactionMemory = viewModel::updateTransactionMemory
+                                                onOpenAutoAccountingHub = { autoAccountingHubOpen = true }
                                             )
 
                                             MainTab.STATS -> StatsScreen(
@@ -381,27 +296,10 @@ class MainActivity : FragmentActivity() {
                                                 onRefundOffsetWithCollapse = viewModel::recordRefundOffsetWithCollapse
                                             )
 
-                                            MainTab.AI_ADVISOR -> AiAdvisorScreen(
-                                                state = dashboard,
-                                                aiState = aiState,
-                                                onSendPrompt = viewModel::sendAdvisorPrompt,
-                                                onStopStreaming = viewModel::stopAdvisorStreaming,
-                                                onRegenerateLast = viewModel::regenerateLastAdvisorReply,
-                                                onStartNewSession = viewModel::startNewAdvisorSession,
-                                                onSelectSession = viewModel::selectAdvisorSession,
-                                                onRenameSession = viewModel::renameAdvisorSession,
-                                                onTogglePinSession = viewModel::togglePinAdvisorSession,
-                                                onDeleteSession = viewModel::deleteAdvisorSession,
-                                                onClearAllSessions = viewModel::clearAllAdvisorSessions,
-                                                onChangeContextScope = viewModel::setAdvisorContextScope,
-                                                onToggleLocalRuleMode = { enabled -> viewModel.toggleAdvisorLocalRuleMode(enabled) },
-                                                onPinCloudModel = viewModel::pinAdvisorCloudModel,
-                                                onCopyMessageToast = { msg -> viewModel.showToast(msg) },
-                                                onOpenApiHub = { apiHubOpen = true },
-                                                onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) },
-                                                onSelectAdvisorRoute = { routeId ->
-                                                    viewModel.setScenarioRouting(com.example.ai.AiScenario.ADVISOR, routeId)
-                                                }
+                                            MainTab.AI_ADVISOR -> AiAdvisorTabHost(
+                                                viewModel = viewModel,
+                                                dashboard = dashboard,
+                                                onOpenApiHub = { apiHubOpen = true }
                                             )
 
                                             MainTab.SAVINGS -> SavingsAssetsScreen(
@@ -427,34 +325,21 @@ class MainActivity : FragmentActivity() {
                                                 onOpenTransferEntry = { viewModel.openQuickEntry(QuickEntryTab.MANUAL, initialFlowIdx = 2) }
                                             )
 
-                                            MainTab.PROFILE -> ProfileHubScreen(
-                                                state = dashboard,
-                                                localModelState = localModelState,
+                                            MainTab.PROFILE -> ProfileTabHost(
+                                                viewModel = viewModel,
+                                                dashboard = dashboard,
                                                 currentUser = currentUser,
-                                                updateCheckState = updateCheckState,
+                                                vaultLocationDesc = vaultLocationDesc,
                                                 onOpenApiHub = { apiHubOpen = true },
                                                 onOpenRuleStudio = { ruleStudioOpen = true },
                                                 onOpenAutoAccountingHub = { autoAccountingHubOpen = true },
                                                 onOpenGestureStudio = { gestureStudioOpen = true },
-                                                onOpenDualPhoneSync = viewModel::openDualPhoneSync,
-                                                apiSyncConfig = apiSyncState.config,
-                                                onOpenApiSync = viewModel::openApiSync,
                                                 onOpenLedgerPreferences = { ledgerPreferencesOpen = true },
                                                 onOpenChangelog = { changelogOpen = true },
                                                 onCheckForUpdate = {
                                                     updateDialogOpen = true
                                                     viewModel.checkForAppUpdate()
-                                                },
-                                                onSetDarkMode = viewModel::setDarkMode,
-                                                onTogglePrivacyMask = viewModel::togglePrivacyMask,
-                                                onSetBiometricLock = viewModel::setBiometricLock,
-                                                onExportCsv = viewModel::exportCsvToUri,
-                                                onExportBackup = viewModel::exportJsonBackupToUri,
-                                                onRestoreBackup = viewModel::restoreJsonBackupFromUri,
-                                                vaultLocationDesc = vaultLocationDesc,
-                                                isMigratingMediaVault = isMigratingMediaVault,
-                                                onChangeVaultTreeUri = viewModel::setAndMigrateMediaVaultTree,
-                                                onOpenFileManager = viewModel::openFileManager
+                                                }
                                             )
                                         }
                                     }
@@ -483,10 +368,9 @@ class MainActivity : FragmentActivity() {
                                     }
                                 )
 
-                                // Dynamic-Island Style Floating Editorial Toast (supports Undo!)
-                                LumaDynamicToast(
-                                    toast = toast,
-                                    onDismiss = viewModel::clearToast,
+                                // Isolated Dynamic-Island Toast host
+                                LumaToastHost(
+                                    viewModel = viewModel,
                                     modifier = Modifier.align(Alignment.TopCenter)
                                 )
                             }
@@ -510,57 +394,11 @@ class MainActivity : FragmentActivity() {
                         }
 
                         LumaFullScreenPageOverlay(visible = apiHubOpen) {
-                            AiEngineHubDialog(
-                                state = dashboard,
-                                aiState = aiState,
-                                localModelState = localModelState,
-                                aiConcurrencyStats = aiConcurrencyStats,
-                                modelStoreState = modelStoreState,
-                                modelStoreCatalog = viewModel.modelStoreCatalog,
+                            AiEngineHubOverlayHost(
+                                viewModel = viewModel,
+                                dashboard = dashboard,
                                 pendingApilotImport = pendingApilotImport,
-                                onDismiss = { apiHubOpen = false },
-                                onSetScenarioRoute = viewModel::setScenarioRouting,
-                                onSetProfileAsDefault = viewModel::setProfileAsDefaultForAll,
-                                onSetProfileDefaultModel = viewModel::setProfileDefaultModel,
-                                onSaveCustomProvider = viewModel::saveCustomProvider,
-                                onFetchProviderModels = viewModel::fetchProviderModels,
-                                onDeleteCustomProfile = viewModel::deleteCustomApiProfile,
-                                onTestProfile = viewModel::testApiProfile,
-                                onEncodeApilotExportJson = viewModel::encodeApilotExportJson,
-                                onStageApilotImportFromIntent = viewModel::stageApilotImportFromIntent,
-                                onStageApilotImportFromUri = viewModel::stageApilotImportFromUri,
-                                onStageApilotImportFromJson = { json -> viewModel.stageApilotImportFromJson(json) },
-                                onConfirmApilotImport = viewModel::confirmPendingApilotImport,
-                                onDismissApilotImport = viewModel::dismissPendingApilotImport,
-                                onShowMessage = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
-                                onSelectMirrorSource = viewModel::selectModelMirrorSource,
-                                onSelectModelFolder = viewModel::selectCustomModelFolder,
-                                onResetModelFolder = viewModel::resetModelFolderToDefault,
-                                onCleanupModelCache = viewModel::cleanupModelCache,
-                                onDownloadStoreModel = viewModel::downloadStoreModel,
-                                onPauseStoreDownload = viewModel::pauseStoreModelDownload,
-                                onCancelStoreDownload = viewModel::cancelStoreModelDownload,
-                                onActivateStoreModel = viewModel::activateDownloadedStoreModel,
-                                onDeleteStoreModel = viewModel::deleteDownloadedStoreModel,
-                                onImportLocalModel = viewModel::importLocalModelFromUri,
-                                onToggleLocalGpu = viewModel::toggleLocalModelGpu,
-                                onClearLocalModel = viewModel::clearLocalModel,
-                                onSetRuleFirstEnabled = viewModel::setRuleFirstEnabled,
-                                onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
-                                onSaveCustomApilotPackage = viewModel::setApilotCustomPackageName,
-                                onDeleteLearnedRule = viewModel::deleteLearnedRule,
-                                onClearAllLearnedRules = viewModel::clearAllLearnedRules,
-                                ppOcrV4State = ppOcrV4State,
-                                ocrBenchmarkRuns = ocrBenchmarkRuns,
-                                ocrBenchmarkRunning = ocrBenchmarkRunning,
-                                onUpdateLocalOcrTuning = viewModel::updateLocalOcrTuning,
-                                onResetLocalOcrTuning = viewModel::resetLocalOcrTuning,
-                                onDownloadPpOcrV4 = viewModel::downloadPpOcrV4Models,
-                                onDeletePpOcrV4 = viewModel::deletePpOcrV4Models,
-                                onRunOcrBenchmark = viewModel::runOcrTuningBenchmark,
-                                onClearOcrBenchmarks = viewModel::clearOcrBenchmarkRuns,
-                                onUpdateCloudModelPool = viewModel::updateCloudModelPool,
-                                onApplyCloudPoolToAllScenarios = viewModel::applyCloudPoolToAllScenarios
+                                onDismiss = { apiHubOpen = false }
                             )
                         }
 
@@ -574,11 +412,10 @@ class MainActivity : FragmentActivity() {
                         }
 
                         LumaFullScreenPageOverlay(visible = ledgerPreferencesOpen) {
-                            LedgerPreferencesDialog(
-                                state = dashboard,
+                            LedgerPreferencesOverlayHost(
+                                viewModel = viewModel,
+                                dashboard = dashboard,
                                 currentUser = currentUser,
-                                cloudLiveStatus = cloudLiveStatus,
-                                isCloudSyncing = isCloudSyncing,
                                 onDismiss = { ledgerPreferencesOpen = false },
                                 onSignInGoogle = {
                                     signInWithGoogleInteractive(
@@ -603,16 +440,7 @@ class MainActivity : FragmentActivity() {
                                             viewModel.showToast("已退出 Google 账号 · 保持本地模式运行")
                                         }
                                     )
-                                },
-                                onPushToCloud = viewModel::pushLocalDataToCloud,
-                                onPullFromCloud = viewModel::pullCloudDataToLocal,
-                                onCreateLedger = viewModel::createLedger,
-                                onDeleteLedger = viewModel::deleteLedger,
-                                onSetPaydayStartDay = viewModel::setPaydayStartDay,
-                                onSetBudgetRolloverEnabled = viewModel::setBudgetRolloverEnabled,
-                                onSaveQuickTemplate = viewModel::saveQuickTemplate,
-                                onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
-                                onExecuteQuickTemplate = viewModel::executeQuickTemplate
+                                }
                             )
                         }
 
@@ -641,74 +469,37 @@ class MainActivity : FragmentActivity() {
                         }
 
                         LumaFullScreenPageOverlay(visible = dualPhoneSyncOpen) {
-                            DualPhoneSyncScreen(
+                            DualPhoneSyncOverlayHost(
                                 activity = this@MainActivity,
-                                syncState = dualPhoneSyncState,
-                                coordinator = viewModel.dualPhoneSyncCoordinator,
-                                onShowToast = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
-                                onDismiss = viewModel::closeDualPhoneSync
+                                viewModel = viewModel
                             )
                         }
 
                         LumaFullScreenPageOverlay(visible = apiSyncOpen) {
-                            ApiSyncScreen(
-                                syncState = apiSyncState,
-                                coordinator = viewModel.apiSyncCoordinator,
-                                onShowToast = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
-                                onDismiss = viewModel::closeApiSync
-                            )
+                            ApiSyncOverlayHost(viewModel = viewModel)
                         }
 
                         LumaFullScreenPageOverlay(visible = fileManagerOpen) {
-                            com.example.ui.screens.MediaVaultManagerScreen(
+                            MediaVaultOverlayHost(
+                                viewModel = viewModel,
                                 allTransactions = dashboard.allTransactions,
-                                mediaVaultManager = viewModel.mediaVaultManager,
-                                vaultLocationDesc = vaultLocationDesc,
-                                compressionProgress = vaultCompressionProgress,
-                                onCompressAttachments = viewModel::compressVaultAttachments,
-                                onDismiss = viewModel::closeFileManager
+                                vaultLocationDesc = vaultLocationDesc
                             )
                         }
 
-                        // Zero-hitch in-window Quick Entry Sheet (no separate Android Dialog window teardown)
+                        // Zero-hitch in-window Quick Entry Sheet (isolated StateFlow host)
                         LumaBottomSheetOverlay(
                             visible = quickEntryVisible,
                             onDismiss = viewModel::closeQuickEntry
                         ) {
-                            QuickEntrySheet(
-                                state = dashboard,
-                                aiState = aiState,
-                                initialTab = quickEntryTab,
-                                initialManualFlowIdx = quickEntryInitialFlowIdx,
-                                editingTx = editingTx,
-                                incomingText = incomingText,
-                                incomingImageUri = incomingImage,
-                                backgroundParseRunningCount = backgroundParseRunningCount,
-                                onDismiss = viewModel::closeQuickEntry,
-                                onSaveSingle = viewModel::saveTransaction,
-                                onSaveQuickTemplate = viewModel::saveQuickTemplate,
-                                onCreateCustomCategory = viewModel::createCustomCategory,
-                                onDeleteCustomCategory = viewModel::deleteCustomCategory,
-                                onAddCustomTags = viewModel::addCustomTags,
-                                onParseNaturalText = viewModel::parseNaturalLanguage,
-                                onParseLocalTextOnly = viewModel::parseNaturalLanguageLocalOnly,
-                                onParseReceiptUris = { uris, caption, forceAi ->
-                                    viewModel.parseReceiptUris(uris, caption, forceAi)
-                                },
-                                onCancelActiveParse = viewModel::cancelActiveParse,
-                                onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
-                                onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
-                                onUpdateDraft = viewModel::updateParsedDraft,
-                                onSaveBatchDrafts = viewModel::saveParsedDraftsBatch,
-                                onPreviewLocalRules = viewModel::previewLocalRules,
+                            QuickEntryOverlayHost(
+                                viewModel = viewModel,
+                                dashboard = dashboard,
+                                vaultLocationDesc = vaultLocationDesc,
                                 onOpenRuleStudio = {
                                     viewModel.closeQuickEntry()
                                     ruleStudioOpen = true
-                                },
-                                onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
-                                onSetScenarioRoute = viewModel::setScenarioRouting,
-                                memoryBridge = memoryBridge,
-                                wrapInDialogSheet = false
+                                }
                             )
                         }
 
@@ -750,12 +541,9 @@ class MainActivity : FragmentActivity() {
                     }
 
                     if (updateDialogOpen) {
-                        UpdateCheckDialog(
-                            state = updateCheckState,
+                        UpdateDialogOverlayHost(
+                            viewModel = viewModel,
                             repoSlug = dashboard.prefs.updateRepoSlug,
-                            onSaveRepoAndCheck = viewModel::saveUpdateRepoAndCheck,
-                            onRetryCheck = { viewModel.checkForAppUpdate() },
-                            onDownloadUpdate = viewModel::downloadLatestUpdate,
                             onOpenChangelog = {
                                 updateDialogOpen = false
                                 changelogOpen = true
@@ -1049,4 +837,399 @@ private fun BiometricLockGate(onRequestUnlock: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun rememberScopedMemoryBridge(
+    viewModel: LumaViewModel,
+    vaultLocationDesc: String
+): com.example.ui.components.MemoryVaultUiBridge {
+    val voiceIsRecording by viewModel.voiceIsRecording.collectAsStateWithLifecycle()
+    val voiceElapsedMs by viewModel.voiceElapsedMs.collectAsStateWithLifecycle()
+    val voiceWaveformBars by viewModel.voiceWaveformBars.collectAsStateWithLifecycle()
+    return remember(vaultLocationDesc, voiceIsRecording, voiceElapsedMs, voiceWaveformBars) {
+        com.example.ui.components.MemoryVaultUiBridge(
+            mediaVaultManager = viewModel.mediaVaultManager,
+            vaultLocationDesc = vaultLocationDesc,
+            isVoiceRecording = voiceIsRecording,
+            voiceElapsedMs = voiceElapsedMs,
+            voiceWaveformBars = voiceWaveformBars,
+            onIngestUris = viewModel::ingestMediaUris,
+            onCreateTempCameraCaptureUri = viewModel::createTempCameraCaptureUri,
+            onIngestCapturedTempFile = viewModel::ingestCapturedTempFile,
+            onStartVoiceRecording = { viewModel.startVoiceMemoRecording() },
+            onStopVoiceRecordingAndIngest = viewModel::stopVoiceMemoRecordingAndIngest,
+            onCancelVoiceRecording = viewModel::cancelVoiceMemoRecording,
+            onPickVaultTreeUri = viewModel::setAndMigrateMediaVaultTree,
+            onShowWarningToast = { msg -> viewModel.showToast(msg, isWarning = true) }
+        )
+    }
+}
+
+@Composable
+private fun LedgerTabHost(
+    viewModel: LumaViewModel,
+    dashboard: com.example.viewmodel.FinanceDashboardState,
+    vaultLocationDesc: String,
+    onOpenLedgerPreferences: () -> Unit,
+    onBatchModeChanged: (Boolean) -> Unit,
+    onOpenAutoAccountingHub: () -> Unit
+) {
+    val backgroundParseRunningCount by viewModel.backgroundParseRunningCount.collectAsStateWithLifecycle()
+    val memoryBridge = rememberScopedMemoryBridge(viewModel, vaultLocationDesc)
+    LedgerScreen(
+        state = dashboard,
+        onSelectLedger = viewModel::selectLedger,
+        onShiftMonth = viewModel::shiftMonth,
+        onSelectCalendarDay = viewModel::selectCalendarDay,
+        onClearSelectedCalendarDay = viewModel::clearSelectedCalendarDay,
+        onOpenLedgerPreferences = onOpenLedgerPreferences,
+        onTogglePrivacy = viewModel::togglePrivacyMask,
+        onOpenQuickEntry = { qTab, edit -> viewModel.openQuickEntry(qTab, edit) },
+        onExecuteQuickTemplate = viewModel::executeQuickTemplate,
+        onSaveQuickTemplate = viewModel::saveQuickTemplate,
+        onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
+        onDeleteTx = viewModel::deleteTransaction,
+        onRefundOffset = viewModel::recordRefundOffset,
+        onRefundOffsetWithCollapse = viewModel::recordRefundOffsetWithCollapse,
+        onBulkUpdateCategory = viewModel::bulkUpdateCategory,
+        onBulkMoveAccount = viewModel::bulkMoveAccount,
+        onBulkAddTags = viewModel::bulkAddTags,
+        onBulkDeleteTransactions = viewModel::bulkDeleteTransactions,
+        onSettleReimburse = viewModel::settleReimbursement,
+        onConfirmAutoRecord = viewModel::confirmPendingAutoRecord,
+        onConfirmAllAutoRecords = viewModel::confirmAllPendingAutoRecords,
+        onEditAutoRecord = viewModel::openPendingAutoRecordForEdit,
+        onDismissAutoRecord = viewModel::dismissPendingAutoRecord,
+        backgroundParseRunningCount = backgroundParseRunningCount,
+        onSimulateAutoNotify = {
+            viewModel.simulatePaymentNotification("微信支付", "星巴克精品拿铁", 38.0, "EXPENSE")
+        },
+        onBatchModeChanged = onBatchModeChanged,
+        onPreviewLocalRules = viewModel::previewLocalRules,
+        onInstantBookDrafts = { drafts ->
+            viewModel.saveParsedDraftsBatch(drafts, "CLIPBOARD_INSTANT", null)
+        },
+        onOpenAutoAccountingHub = onOpenAutoAccountingHub,
+        onRepeatTx = { tx ->
+            viewModel.saveTransaction(
+                tx.copy(
+                    id = 0L,
+                    timestamp = System.currentTimeMillis(),
+                    entrySource = "MANUAL",
+                    reimburseStatus = "NONE",
+                    splitAmount = 0.0,
+                    refundedAmountCny = 0.0,
+                    refundTargetTxId = null
+                ),
+                null
+            )
+        },
+        memoryBridge = memoryBridge,
+        onUpdateTransactionMemory = viewModel::updateTransactionMemory
+    )
+}
+
+@Composable
+private fun AiAdvisorTabHost(
+    viewModel: LumaViewModel,
+    dashboard: com.example.viewmodel.FinanceDashboardState,
+    onOpenApiHub: () -> Unit
+) {
+    val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+    AiAdvisorScreen(
+        state = dashboard,
+        aiState = aiState,
+        onSendPrompt = viewModel::sendAdvisorPrompt,
+        onStopStreaming = viewModel::stopAdvisorStreaming,
+        onRegenerateLast = viewModel::regenerateLastAdvisorReply,
+        onStartNewSession = viewModel::startNewAdvisorSession,
+        onSelectSession = viewModel::selectAdvisorSession,
+        onRenameSession = viewModel::renameAdvisorSession,
+        onTogglePinSession = viewModel::togglePinAdvisorSession,
+        onDeleteSession = viewModel::deleteAdvisorSession,
+        onClearAllSessions = viewModel::clearAllAdvisorSessions,
+        onChangeContextScope = viewModel::setAdvisorContextScope,
+        onToggleLocalRuleMode = { enabled -> viewModel.toggleAdvisorLocalRuleMode(enabled) },
+        onPinCloudModel = viewModel::pinAdvisorCloudModel,
+        onCopyMessageToast = { msg -> viewModel.showToast(msg) },
+        onOpenApiHub = onOpenApiHub,
+        onOpenBatchOrganizer = { viewModel.openQuickEntry(QuickEntryTab.AI_BATCH) },
+        onSelectAdvisorRoute = { routeId ->
+            viewModel.setScenarioRouting(com.example.ai.AiScenario.ADVISOR, routeId)
+        }
+    )
+}
+
+@Composable
+private fun ProfileTabHost(
+    viewModel: LumaViewModel,
+    dashboard: com.example.viewmodel.FinanceDashboardState,
+    currentUser: com.google.firebase.auth.FirebaseUser?,
+    vaultLocationDesc: String,
+    onOpenApiHub: () -> Unit,
+    onOpenRuleStudio: () -> Unit,
+    onOpenAutoAccountingHub: () -> Unit,
+    onOpenGestureStudio: () -> Unit,
+    onOpenLedgerPreferences: () -> Unit,
+    onOpenChangelog: () -> Unit,
+    onCheckForUpdate: () -> Unit
+) {
+    val localModelState by viewModel.localModelState.collectAsStateWithLifecycle()
+    val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    val apiSyncState by viewModel.apiSyncState.collectAsStateWithLifecycle()
+    val isMigratingMediaVault by viewModel.isMigratingMediaVault.collectAsStateWithLifecycle()
+    ProfileHubScreen(
+        state = dashboard,
+        localModelState = localModelState,
+        currentUser = currentUser,
+        updateCheckState = updateCheckState,
+        onOpenApiHub = onOpenApiHub,
+        onOpenRuleStudio = onOpenRuleStudio,
+        onOpenAutoAccountingHub = onOpenAutoAccountingHub,
+        onOpenGestureStudio = onOpenGestureStudio,
+        onOpenDualPhoneSync = viewModel::openDualPhoneSync,
+        apiSyncConfig = apiSyncState.config,
+        onOpenApiSync = viewModel::openApiSync,
+        onOpenLedgerPreferences = onOpenLedgerPreferences,
+        onOpenChangelog = onOpenChangelog,
+        onCheckForUpdate = onCheckForUpdate,
+        onSetDarkMode = viewModel::setDarkMode,
+        onTogglePrivacyMask = viewModel::togglePrivacyMask,
+        onSetBiometricLock = viewModel::setBiometricLock,
+        onExportCsv = viewModel::exportCsvToUri,
+        onExportBackup = viewModel::exportJsonBackupToUri,
+        onRestoreBackup = viewModel::restoreJsonBackupFromUri,
+        vaultLocationDesc = vaultLocationDesc,
+        isMigratingMediaVault = isMigratingMediaVault,
+        onChangeVaultTreeUri = viewModel::setAndMigrateMediaVaultTree,
+        onOpenFileManager = viewModel::openFileManager
+    )
+}
+
+@Composable
+private fun LumaToastHost(
+    viewModel: LumaViewModel,
+    modifier: Modifier = Modifier
+) {
+    val toast by viewModel.toast.collectAsStateWithLifecycle()
+    LumaDynamicToast(
+        toast = toast,
+        onDismiss = viewModel::clearToast,
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun AiEngineHubOverlayHost(
+    viewModel: LumaViewModel,
+    dashboard: com.example.viewmodel.FinanceDashboardState,
+    pendingApilotImport: com.example.ai.PendingApilotImport?,
+    onDismiss: () -> Unit
+) {
+    val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+    val localModelState by viewModel.localModelState.collectAsStateWithLifecycle()
+    val aiConcurrencyStats by viewModel.aiConcurrencyStats.collectAsStateWithLifecycle()
+    val modelStoreState by viewModel.modelStoreState.collectAsStateWithLifecycle()
+    val ppOcrV4State by viewModel.ppOcrV4State.collectAsStateWithLifecycle()
+    val ocrBenchmarkRuns by viewModel.ocrBenchmarkRuns.collectAsStateWithLifecycle()
+    val ocrBenchmarkRunning by viewModel.ocrBenchmarkRunning.collectAsStateWithLifecycle()
+    AiEngineHubDialog(
+        state = dashboard,
+        aiState = aiState,
+        localModelState = localModelState,
+        aiConcurrencyStats = aiConcurrencyStats,
+        modelStoreState = modelStoreState,
+        modelStoreCatalog = viewModel.modelStoreCatalog,
+        pendingApilotImport = pendingApilotImport,
+        onDismiss = onDismiss,
+        onSetScenarioRoute = viewModel::setScenarioRouting,
+        onSetProfileAsDefault = viewModel::setProfileAsDefaultForAll,
+        onSetProfileDefaultModel = viewModel::setProfileDefaultModel,
+        onSaveCustomProvider = viewModel::saveCustomProvider,
+        onFetchProviderModels = viewModel::fetchProviderModels,
+        onDeleteCustomProfile = viewModel::deleteCustomApiProfile,
+        onTestProfile = viewModel::testApiProfile,
+        onEncodeApilotExportJson = viewModel::encodeApilotExportJson,
+        onStageApilotImportFromIntent = viewModel::stageApilotImportFromIntent,
+        onStageApilotImportFromUri = viewModel::stageApilotImportFromUri,
+        onStageApilotImportFromJson = { json -> viewModel.stageApilotImportFromJson(json) },
+        onConfirmApilotImport = viewModel::confirmPendingApilotImport,
+        onDismissApilotImport = viewModel::dismissPendingApilotImport,
+        onShowMessage = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
+        onSelectMirrorSource = viewModel::selectModelMirrorSource,
+        onSelectModelFolder = viewModel::selectCustomModelFolder,
+        onResetModelFolder = viewModel::resetModelFolderToDefault,
+        onCleanupModelCache = viewModel::cleanupModelCache,
+        onDownloadStoreModel = viewModel::downloadStoreModel,
+        onPauseStoreDownload = viewModel::pauseStoreModelDownload,
+        onCancelStoreDownload = viewModel::cancelStoreModelDownload,
+        onActivateStoreModel = viewModel::activateDownloadedStoreModel,
+        onDeleteStoreModel = viewModel::deleteDownloadedStoreModel,
+        onImportLocalModel = viewModel::importLocalModelFromUri,
+        onToggleLocalGpu = viewModel::toggleLocalModelGpu,
+        onClearLocalModel = viewModel::clearLocalModel,
+        onSetRuleFirstEnabled = viewModel::setRuleFirstEnabled,
+        onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
+        onSaveCustomApilotPackage = viewModel::setApilotCustomPackageName,
+        onDeleteLearnedRule = viewModel::deleteLearnedRule,
+        onClearAllLearnedRules = viewModel::clearAllLearnedRules,
+        ppOcrV4State = ppOcrV4State,
+        ocrBenchmarkRuns = ocrBenchmarkRuns,
+        ocrBenchmarkRunning = ocrBenchmarkRunning,
+        onUpdateLocalOcrTuning = viewModel::updateLocalOcrTuning,
+        onResetLocalOcrTuning = viewModel::resetLocalOcrTuning,
+        onDownloadPpOcrV4 = viewModel::downloadPpOcrV4Models,
+        onDeletePpOcrV4 = viewModel::deletePpOcrV4Models,
+        onRunOcrBenchmark = viewModel::runOcrTuningBenchmark,
+        onClearOcrBenchmarks = viewModel::clearOcrBenchmarkRuns,
+        onUpdateCloudModelPool = viewModel::updateCloudModelPool,
+        onApplyCloudPoolToAllScenarios = viewModel::applyCloudPoolToAllScenarios
+    )
+}
+
+@Composable
+private fun LedgerPreferencesOverlayHost(
+    viewModel: LumaViewModel,
+    dashboard: com.example.viewmodel.FinanceDashboardState,
+    currentUser: com.google.firebase.auth.FirebaseUser?,
+    onDismiss: () -> Unit,
+    onSignInGoogle: () -> Unit,
+    onSignOutGoogle: () -> Unit
+) {
+    val cloudLiveStatus by viewModel.cloudLiveStatus.collectAsStateWithLifecycle()
+    val isCloudSyncing by viewModel.isCloudSyncing.collectAsStateWithLifecycle()
+    LedgerPreferencesDialog(
+        state = dashboard,
+        currentUser = currentUser,
+        cloudLiveStatus = cloudLiveStatus,
+        isCloudSyncing = isCloudSyncing,
+        onDismiss = onDismiss,
+        onSignInGoogle = onSignInGoogle,
+        onSignOutGoogle = onSignOutGoogle,
+        onPushToCloud = viewModel::pushLocalDataToCloud,
+        onPullFromCloud = viewModel::pullCloudDataToLocal,
+        onCreateLedger = viewModel::createLedger,
+        onDeleteLedger = viewModel::deleteLedger,
+        onSetPaydayStartDay = viewModel::setPaydayStartDay,
+        onSetBudgetRolloverEnabled = viewModel::setBudgetRolloverEnabled,
+        onSaveQuickTemplate = viewModel::saveQuickTemplate,
+        onDeleteQuickTemplate = viewModel::deleteQuickTemplate,
+        onExecuteQuickTemplate = viewModel::executeQuickTemplate
+    )
+}
+
+@Composable
+private fun DualPhoneSyncOverlayHost(
+    activity: FragmentActivity,
+    viewModel: LumaViewModel
+) {
+    val dualPhoneSyncState by viewModel.dualPhoneSyncState.collectAsStateWithLifecycle()
+    DualPhoneSyncScreen(
+        activity = activity,
+        syncState = dualPhoneSyncState,
+        coordinator = viewModel.dualPhoneSyncCoordinator,
+        onShowToast = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
+        onDismiss = viewModel::closeDualPhoneSync
+    )
+}
+
+@Composable
+private fun ApiSyncOverlayHost(viewModel: LumaViewModel) {
+    val apiSyncState by viewModel.apiSyncState.collectAsStateWithLifecycle()
+    ApiSyncScreen(
+        syncState = apiSyncState,
+        coordinator = viewModel.apiSyncCoordinator,
+        onShowToast = { msg, warn -> viewModel.showToast(msg, isWarning = warn) },
+        onDismiss = viewModel::closeApiSync
+    )
+}
+
+@Composable
+private fun MediaVaultOverlayHost(
+    viewModel: LumaViewModel,
+    allTransactions: List<com.example.data.TransactionEntity>,
+    vaultLocationDesc: String
+) {
+    val vaultCompressionProgress by viewModel.vaultCompressionProgress.collectAsStateWithLifecycle()
+    com.example.ui.screens.MediaVaultManagerScreen(
+        allTransactions = allTransactions,
+        mediaVaultManager = viewModel.mediaVaultManager,
+        vaultLocationDesc = vaultLocationDesc,
+        compressionProgress = vaultCompressionProgress,
+        onCompressAttachments = viewModel::compressVaultAttachments,
+        onRestoreAttachments = viewModel::restoreVaultAttachments,
+        onPurgeBackups = viewModel::purgeVaultCompressionBackups,
+        onPurgeExpiredBackups = viewModel::purgeExpiredVaultBackups,
+        onDeleteAttachments = viewModel::deleteVaultAttachments,
+        onDismiss = viewModel::closeFileManager
+    )
+}
+
+@Composable
+private fun QuickEntryOverlayHost(
+    viewModel: LumaViewModel,
+    dashboard: com.example.viewmodel.FinanceDashboardState,
+    vaultLocationDesc: String,
+    onOpenRuleStudio: () -> Unit
+) {
+    val aiState by viewModel.aiState.collectAsStateWithLifecycle()
+    val quickEntryTab by viewModel.quickEntryTab.collectAsStateWithLifecycle()
+    val quickEntryInitialFlowIdx by viewModel.quickEntryInitialFlowIdx.collectAsStateWithLifecycle()
+    val editingTx by viewModel.editingTransaction.collectAsStateWithLifecycle()
+    val incomingText by viewModel.incomingSharedText.collectAsStateWithLifecycle()
+    val incomingImage by viewModel.incomingSharedImageUri.collectAsStateWithLifecycle()
+    val backgroundParseRunningCount by viewModel.backgroundParseRunningCount.collectAsStateWithLifecycle()
+    val memoryBridge = rememberScopedMemoryBridge(viewModel, vaultLocationDesc)
+    QuickEntrySheet(
+        state = dashboard,
+        aiState = aiState,
+        initialTab = quickEntryTab,
+        initialManualFlowIdx = quickEntryInitialFlowIdx,
+        editingTx = editingTx,
+        incomingText = incomingText,
+        incomingImageUri = incomingImage,
+        backgroundParseRunningCount = backgroundParseRunningCount,
+        onDismiss = viewModel::closeQuickEntry,
+        onSaveSingle = viewModel::saveTransaction,
+        onSaveQuickTemplate = viewModel::saveQuickTemplate,
+        onCreateCustomCategory = viewModel::createCustomCategory,
+        onDeleteCustomCategory = viewModel::deleteCustomCategory,
+        onAddCustomTags = viewModel::addCustomTags,
+        onParseNaturalText = viewModel::parseNaturalLanguage,
+        onParseLocalTextOnly = viewModel::parseNaturalLanguageLocalOnly,
+        onParseReceiptUris = { uris, caption, forceAi ->
+            viewModel.parseReceiptUris(uris, caption, forceAi)
+        },
+        onCancelActiveParse = viewModel::cancelActiveParse,
+        onEnqueueBackgroundParseText = viewModel::enqueueBackgroundParseText,
+        onEnqueueBackgroundParseReceipts = viewModel::enqueueBackgroundParseReceipts,
+        onUpdateDraft = viewModel::updateParsedDraft,
+        onSaveBatchDrafts = viewModel::saveParsedDraftsBatch,
+        onPreviewLocalRules = viewModel::previewLocalRules,
+        onOpenRuleStudio = onOpenRuleStudio,
+        onSetReceiptCloudVisionFallback = viewModel::setReceiptCloudVisionFallback,
+        onSetScenarioRoute = viewModel::setScenarioRouting,
+        memoryBridge = memoryBridge,
+        wrapInDialogSheet = false
+    )
+}
+
+@Composable
+private fun UpdateDialogOverlayHost(
+    viewModel: LumaViewModel,
+    repoSlug: String,
+    onOpenChangelog: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    UpdateCheckDialog(
+        state = updateCheckState,
+        repoSlug = repoSlug,
+        onSaveRepoAndCheck = viewModel::saveUpdateRepoAndCheck,
+        onRetryCheck = { viewModel.checkForAppUpdate() },
+        onDownloadUpdate = viewModel::downloadLatestUpdate,
+        onOpenChangelog = onOpenChangelog,
+        onDismiss = onDismiss
+    )
 }

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -10,8 +11,10 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +46,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,11 +65,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -144,6 +146,7 @@ fun AiAdvisorScreen(
     var pinCloudModelPickerOpen by remember { mutableStateOf(false) }
     var sessionSheetOpen by remember { mutableStateOf(false) }
     var purchaseDialogOpen by remember { mutableStateOf(false) }
+    var controlsExpanded by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val advisorRouteId = state.prefs.routing.profileIdFor(AiScenario.ADVISOR)
@@ -209,9 +212,19 @@ fun AiAdvisorScreen(
         )
     }
 
-    LaunchedEffect(aiState.messages.size, aiState.messages.lastOrNull()?.text?.length) {
-        if (aiState.messages.isNotEmpty()) {
+    // Smooth auto-scroll on new messages; during rapid streaming tokens only follow if user is already at bottom
+    LaunchedEffect(aiState.messages.size) {
+        if (aiState.messages.isNotEmpty() && !listState.isScrollInProgress) {
             listState.animateScrollToItem(aiState.messages.lastIndex)
+        }
+    }
+    LaunchedEffect(aiState.messages.lastOrNull()?.text?.length) {
+        val lastIdx = aiState.messages.lastIndex
+        if (lastIdx >= 0 && !listState.isScrollInProgress) {
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            if (lastVisible >= lastIdx - 1) {
+                listState.scrollToItem(lastIdx)
+            }
         }
     }
 
@@ -303,15 +316,101 @@ fun AiAdvisorScreen(
             }
         }
 
-        // Compact Engine + Local Rule Instant Switch + Context Scope + Clear Scope Explanation
-        LumaGlassCard(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            cornerRadius = 20.dp,
-            contentPadding = 14.dp
+        // Auto-collapsing Engine & Scope Control Deck:
+        // Expands in full on empty welcome screen; collapses into a compact ~42dp Liquid Glass bar
+        // once a conversation begins so the scrollable chat area gains ~200dp of reading height!
+        val showCompactControlBar = aiState.messages.isNotEmpty() && !controlsExpanded
+        if (showCompactControlBar) {
+            val isPinnedCloud = !localMode && pinnedRouteId != null
+            val badgeTint = when {
+                localMode -> luma.incomeGreen
+                isPinnedCloud -> luma.sapphire
+                else -> luma.champagne
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("advisor_compact_control_bar")
+                    .lumaLiquidGlass(
+                        shape = RoundedCornerShape(16.dp),
+                        elevation = 4.dp,
+                        tintAlpha = if (luma.isDark) 0.78f else 0.90f,
+                        borderWidth = 0.75.dp
+                    )
+                    .clickable { controlsExpanded = true }
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(
+                        imageVector = when {
+                            localMode -> LumaIcons.Speed
+                            isPinnedCloud -> LumaIcons.Lock
+                            else -> LumaIcons.AutoAwesome
+                        },
+                        contentDescription = null,
+                        tint = badgeTint,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (localMode) "本地速算规则" else routeInfo.modelLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = luma.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Text(
+                        text = "· ${aiState.advisorContextScope.label}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.textSecondary,
+                        maxLines = 1
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "展开配置",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.champagne,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "展开引擎与数据配置",
+                        tint = luma.champagne,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !showCompactControlBar,
+            enter = fadeIn(tween(180)) + expandVertically(
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium)
+            ),
+            exit = fadeOut(tween(140)) + shrinkVertically(
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMedium)
+            )
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LumaGlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                cornerRadius = 20.dp,
+                contentPadding = 13.dp
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 // Row 1: Full-width Engine Status + Batch Organizer Pill (zero awkward title ellipsis)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -616,45 +715,53 @@ fun AiAdvisorScreen(
                         )
                     }
                 }
+                    if (aiState.messages.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { controlsExpanded = false }
+                                .padding(vertical = 3.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "收起配置以扩大阅读区",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.champagne,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = "收起配置",
+                                tint = luma.champagne,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
 
-        // Chat Stream or Refined Airy 2x2 Bento Financial Toolbox
-        // Wrapped in a softly rounded viewport with vertical alpha-feathering so scrolling cards
-        // never clip in a harsh straight line above the floating glass input capsule.
+        // High-density 120Hz Chat Stream Viewport (zero offscreen GPU DstIn stalls on long chats)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
-                    val topFadePx = 10.dp.toPx()
-                    val bottomFadePx = 26.dp.toPx()
-                    val h = size.height.coerceAtLeast(1f)
-                    val topStop = (topFadePx / h).coerceIn(0.005f, 0.12f)
-                    val bottomStop = (1f - bottomFadePx / h).coerceIn(0.82f, 0.995f)
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            topStop to Color.Black,
-                            bottomStop to Color.Black,
-                            1f to Color.Transparent
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                }
+                .padding(horizontal = 8.dp)
+                .clip(RoundedCornerShape(20.dp))
         ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 26.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("advisor_chat_list"),
+                contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             if (aiState.messages.isEmpty()) {
                 item(key = "advisor_welcome_bento") {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

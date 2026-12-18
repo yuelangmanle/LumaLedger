@@ -383,6 +383,12 @@ data class TagStat(
     val topCategoryId: String
 )
 
+enum class TrendTimeScale(val label: String, val grainLabel: String) {
+    DAY("按日", "每日走势"),
+    MONTH("按月", "月度走势"),
+    YEAR("按年", "年度走势")
+}
+
 data class TimeTrendPoint(
     val key: String,
     val axisLabel: String,
@@ -402,21 +408,26 @@ object HabitAnalyticsEngine {
     }
 
     /**
-     * Computes chronological time-series trend buckets:
-     * - Year mode ([isYearMode] == true): 12 monthly buckets (`1月`..`12月`) in [selectedYear].
-     * - Cycle mode ([isYearMode] == false): daily buckets spanning [cycle.startMillis..cycle.endMillis].
-     * Optionally scoped to a specific [categoryIdFilter] (using canonical category id mapping)
-     * so users can inspect how any single category fluctuates over time!
+     * Multi-scale chronological trend series supporting:
+     * - [TrendTimeScale.DAY]: daily buckets spanning [cycle.startMillis..cycle.endMillis]
+     * - [TrendTimeScale.MONTH]: 12 monthly buckets (`1月`..`12月`) across [selectedYear]
+     * - [TrendTimeScale.YEAR]: chronological multi-year buckets across all years in [allLedgerTxs]
+     * Optionally scoped to a single [categoryIdFilter] to trace one category across days/months/years.
      */
-    fun computeTimeTrendSeries(
+    fun computeMultiScaleTimeTrend(
+        allLedgerTxs: List<TransactionEntity>,
         periodTxs: List<TransactionEntity>,
         targetType: String,
-        isYearMode: Boolean,
+        scale: TrendTimeScale,
         cycle: BillingCycleRange,
         selectedYear: Int,
         categoryIdFilter: String? = null
     ): List<TimeTrendPoint> {
-        val scoped = periodTxs.filter { tx ->
+        val source = when (scale) {
+            TrendTimeScale.DAY -> periodTxs
+            TrendTimeScale.MONTH, TrendTimeScale.YEAR -> allLedgerTxs.ifEmpty { periodTxs }
+        }
+        val scoped = source.filter { tx ->
             if (tx.type != targetType) return@filter false
             if (categoryIdFilter != null && canonicalCategoryId(tx, targetType) != categoryIdFilter) {
                 return@filter false
@@ -425,69 +436,126 @@ object HabitAnalyticsEngine {
         }
 
         val cal = Calendar.getInstance()
-        if (isYearMode) {
-            val monthCents = LongArray(12)
-            val monthCounts = IntArray(12)
-            for (tx in scoped) {
-                cal.timeInMillis = tx.timestamp
-                if (cal.get(Calendar.YEAR) != selectedYear) continue
-                val mIdx = cal.get(Calendar.MONTH).coerceIn(0, 11)
-                monthCents[mIdx] += MoneyMath.toCents(flowAmount(tx, targetType))
-                monthCounts[mIdx]++
+        return when (scale) {
+            TrendTimeScale.YEAR -> {
+                val byYear = HashMap<Int, CentsCountAcc>()
+                var minYear = selectedYear
+                var maxYear = selectedYear
+                for (tx in scoped) {
+                    cal.timeInMillis = tx.timestamp
+                    val y = cal.get(Calendar.YEAR)
+                    if (y < minYear) minYear = y
+                    if (y > maxYear) maxYear = y
+                    val cents = MoneyMath.toCents(flowAmount(tx, targetType))
+                    val acc = byYear[y]
+                    if (acc == null) {
+                        byYear[y] = CentsCountAcc(cents, 1)
+                    } else {
+                        acc.cents += cents
+                        acc.count++
+                    }
+                }
+                // Ensure at least a 3-year chronological span so multi-year trend always reads naturally
+                val endYear = maxOf(maxYear, selectedYear)
+                val startYear = minOf(minYear, endYear - 2)
+                (startYear..endYear).map { y ->
+                    val acc = byYear[y]
+                    TimeTrendPoint(
+                        key = "$y",
+                        axisLabel = "${y}年",
+                        fullLabel = "${y}全年",
+                        amount = acc?.let { MoneyMath.fromCents(it.cents) } ?: 0.0,
+                        txCount = acc?.count ?: 0
+                    )
+                }
             }
-            return List(12) { mIdx ->
-                val monthNum = mIdx + 1
-                TimeTrendPoint(
-                    key = "${selectedYear}-${monthNum}",
-                    axisLabel = "${monthNum}月",
-                    fullLabel = "${selectedYear}年${monthNum}月",
-                    amount = MoneyMath.fromCents(monthCents[mIdx]),
-                    txCount = monthCounts[mIdx]
-                )
+
+            TrendTimeScale.MONTH -> {
+                val monthCents = LongArray(12)
+                val monthCounts = IntArray(12)
+                for (tx in scoped) {
+                    cal.timeInMillis = tx.timestamp
+                    if (cal.get(Calendar.YEAR) != selectedYear) continue
+                    val mIdx = cal.get(Calendar.MONTH).coerceIn(0, 11)
+                    monthCents[mIdx] += MoneyMath.toCents(flowAmount(tx, targetType))
+                    monthCounts[mIdx]++
+                }
+                List(12) { mIdx ->
+                    val monthNum = mIdx + 1
+                    TimeTrendPoint(
+                        key = "${selectedYear}-${monthNum}",
+                        axisLabel = "${monthNum}月",
+                        fullLabel = "${selectedYear}年${monthNum}月",
+                        amount = MoneyMath.fromCents(monthCents[mIdx]),
+                        txCount = monthCounts[mIdx]
+                    )
+                }
             }
-        }
 
-        val byDay = HashMap<Long, CentsCountAcc>(cycle.totalDays + 2)
-        for (tx in scoped) {
-            val dayFloor = BillingCycleRange.dayStartMillisWith(cal, tx.timestamp)
-            val cents = MoneyMath.toCents(flowAmount(tx, targetType))
-            val acc = byDay[dayFloor]
-            if (acc == null) {
-                byDay[dayFloor] = CentsCountAcc(cents, 1)
-            } else {
-                acc.cents += cents
-                acc.count++
-            }
-        }
+            TrendTimeScale.DAY -> {
+                val byDay = HashMap<Long, CentsCountAcc>(cycle.totalDays + 2)
+                for (tx in scoped) {
+                    val dayFloor = BillingCycleRange.dayStartMillisWith(cal, tx.timestamp)
+                    val cents = MoneyMath.toCents(flowAmount(tx, targetType))
+                    val acc = byDay[dayFloor]
+                    if (acc == null) {
+                        byDay[dayFloor] = CentsCountAcc(cents, 1)
+                    } else {
+                        acc.cents += cents
+                        acc.count++
+                    }
+                }
 
-        cal.timeInMillis = cycle.startMillis
-        cal.set(Calendar.HOUR_OF_DAY, 0)
-        cal.set(Calendar.MINUTE, 0)
-        cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-
-        val totalDays = cycle.totalDays.coerceIn(1, 32)
-        return List(totalDays) { idx ->
-            if (idx > 0) {
-                cal.add(Calendar.DAY_OF_MONTH, 1)
+                cal.timeInMillis = cycle.startMillis
                 cal.set(Calendar.HOUR_OF_DAY, 0)
                 cal.set(Calendar.MINUTE, 0)
                 cal.set(Calendar.SECOND, 0)
                 cal.set(Calendar.MILLISECOND, 0)
+
+                val totalDays = cycle.totalDays.coerceIn(1, 32)
+                List(totalDays) { idx ->
+                    if (idx > 0) {
+                        cal.add(Calendar.DAY_OF_MONTH, 1)
+                        cal.set(Calendar.HOUR_OF_DAY, 0)
+                        cal.set(Calendar.MINUTE, 0)
+                        cal.set(Calendar.SECOND, 0)
+                        cal.set(Calendar.MILLISECOND, 0)
+                    }
+                    val dayFloor = cal.timeInMillis
+                    val m = cal.get(Calendar.MONTH) + 1
+                    val d = cal.get(Calendar.DAY_OF_MONTH)
+                    val entry = byDay[dayFloor]
+                    TimeTrendPoint(
+                        key = "${m}-${d}",
+                        axisLabel = if (d == 1 || idx == 0) "${m}/${d}" else "${d}日",
+                        fullLabel = "${m}月${d}日",
+                        amount = entry?.let { MoneyMath.fromCents(it.cents) } ?: 0.0,
+                        txCount = entry?.count ?: 0
+                    )
+                }
             }
-            val dayFloor = cal.timeInMillis
-            val m = cal.get(Calendar.MONTH) + 1
-            val d = cal.get(Calendar.DAY_OF_MONTH)
-            val entry = byDay[dayFloor]
-            TimeTrendPoint(
-                key = "${m}-${d}",
-                axisLabel = if (d == 1 || idx == 0) "${m}/${d}" else "${d}日",
-                fullLabel = "${m}月${d}日",
-                amount = entry?.let { MoneyMath.fromCents(it.cents) } ?: 0.0,
-                txCount = entry?.count ?: 0
-            )
         }
     }
+
+    /**
+     * Backward-compatible wrapper delegating to [computeMultiScaleTimeTrend].
+     */
+    fun computeTimeTrendSeries(
+        periodTxs: List<TransactionEntity>,
+        targetType: String,
+        isYearMode: Boolean,
+        cycle: BillingCycleRange,
+        selectedYear: Int,
+        categoryIdFilter: String? = null
+    ): List<TimeTrendPoint> = computeMultiScaleTimeTrend(
+        allLedgerTxs = periodTxs,
+        periodTxs = periodTxs,
+        targetType = targetType,
+        scale = if (isYearMode) TrendTimeScale.MONTH else TrendTimeScale.DAY,
+        cycle = cycle,
+        selectedYear = selectedYear,
+        categoryIdFilter = categoryIdFilter
+    )
 
     fun computePercentDelta(current: Double, baseline: Double): Double? {
         if (baseline <= 0.01) return null

@@ -130,6 +130,9 @@ fun StatsScreen(
     val basePeriodTxs = remember(state.cycleTransactions, state.yearTransactions, periodIdx) {
         if (periodIdx == 0) state.cycleTransactions else state.yearTransactions
     }
+    val ledgerAllTxs = remember(state.allTransactions, ledgerId) {
+        state.allTransactions.filter { it.ledgerId == ledgerId }
+    }
 
     val hasActiveFilter = filterCategoryId != null || filterTag != null
 
@@ -518,6 +521,7 @@ fun StatsScreen(
                     centerAmount = formatMoney(comparison.currentTotal, state.prefs.privacyMask),
                     privacyMask = state.prefs.privacyMask,
                     timeTrendTxs = basePeriodTxs,
+                    allLedgerTxs = ledgerAllTxs,
                     isYearMode = periodIdx == 1,
                     flowTargetType = targetType,
                     activeCycle = state.activeCycle,

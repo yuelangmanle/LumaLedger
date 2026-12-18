@@ -138,16 +138,18 @@ internal fun DualPhoneDiffPreviewCard(
     balancePolicy: AccountBalanceMergePolicy,
     importApiProfiles: Boolean,
     importApiRouting: Boolean,
+    importMediaAttachments: Boolean,
     isCommitting: Boolean,
     onBalancePolicyChange: (AccountBalanceMergePolicy) -> Unit,
     onImportApiProfilesChange: (Boolean) -> Unit,
     onImportApiRoutingChange: (Boolean) -> Unit,
+    onImportMediaAttachmentsChange: (Boolean) -> Unit,
     onConfirmMerge: () -> Unit,
     onCancel: () -> Unit
 ) {
     val luma = LocalLumaColors.current
     val showLedgerSection = diff.hasLedgerChanges || diff.totalDuplicateTxCount > 0 ||
-        diff.peerExpectedNewTxCount > 0 || diff.totalOptionalExtrasCount > 0 || !diff.hasApiChanges
+        diff.peerExpectedNewTxCount > 0 || diff.totalOptionalExtrasCount > 0 || diff.hasMediaChanges || !diff.hasApiChanges
     val showApiSection = diff.hasApiChanges || diff.duplicateApiProfileCount > 0 || diff.peerExpectedNewApiProfileCount > 0
 
     LumaGlassCard {
@@ -192,13 +194,14 @@ internal fun DualPhoneDiffPreviewCard(
                 )
             }
 
-            if (diff.newLedgers.isNotEmpty() || diff.newAccounts.isNotEmpty() || diff.totalOptionalExtrasCount > 0 || diff.newCheckInDatesCount > 0) {
+            if (diff.newLedgers.isNotEmpty() || diff.newAccounts.isNotEmpty() || diff.totalOptionalExtrasCount > 0 || diff.newCheckInDatesCount > 0 || diff.memoryUpdates.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(
                     text = buildString {
                         val parts = mutableListOf<String>()
                         if (diff.newLedgers.isNotEmpty()) parts += "新账本 ${diff.newLedgers.size} 个"
                         if (diff.newAccounts.isNotEmpty()) parts += "新账户 ${diff.newAccounts.size} 个"
+                        if (diff.memoryUpdates.isNotEmpty()) parts += "以最新为准更新 ${diff.memoryUpdates.size} 条随笔"
                         if (diff.newCheckInDatesCount > 0) parts += "连续记录日历 +${diff.newCheckInDatesCount} 天"
                         if (diff.newCustomCategories.isNotEmpty()) parts += "新分类 ${diff.newCustomCategories.size} 个"
                         if (diff.newCustomTags.isNotEmpty()) parts += "新标签 ${diff.newCustomTags.size} 个"
@@ -210,6 +213,58 @@ internal fun DualPhoneDiffPreviewCard(
                     style = MaterialTheme.typography.labelSmall,
                     color = luma.champagne
                 )
+            }
+
+            if (diff.hasMediaChanges || diff.peerOfferedMediaCount > 0) {
+                Spacer(Modifier.height(10.dp))
+                val mediaCount = if (diff.stagedMediaCount > 0) diff.stagedMediaCount else diff.incomingMediaFiles.size
+                val mediaBytes = if (diff.stagedMediaBytes > 0L) diff.stagedMediaBytes else diff.incomingMediaTotalBytes
+                val mediaSizeLabel = when {
+                    mediaBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", mediaBytes / (1024f * 1024f))
+                    mediaBytes >= 1024L -> String.format(Locale.US, "%.0f KB", mediaBytes / 1024f)
+                    else -> "${mediaBytes} B"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(luma.subtleFill)
+                        .border(0.6.dp, luma.champagne.copy(alpha = 0.34f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            text = if (mediaCount > 0) {
+                                "接收随笔图片/实况/视频/录音（$mediaCount 份 · $mediaSizeLabel）"
+                            } else {
+                                "对端媒体附件已全部存在或已选择跳过"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = luma.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = if (diff.stagedMediaCount > 0) {
+                                "已加密接收至暂存区 · 关闭开关可仅合并账单文字不导入媒体"
+                            } else if (diff.incomingMediaFiles.isNotEmpty()) {
+                                "传输前已关闭接收媒体 · 仅保留账单文字与金额"
+                            } else {
+                                "如随笔有改动，自动按最新修改时间覆盖同步"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.textSecondary
+                        )
+                    }
+                    if (diff.stagedMediaCount > 0) {
+                        Switch(
+                            checked = importMediaAttachments,
+                            onCheckedChange = onImportMediaAttachmentsChange,
+                            modifier = Modifier.testTag("sync_import_media_toggle")
+                        )
+                    }
+                }
             }
 
             if (diff.hasLedgerChanges || diff.hasBalanceBaselineMismatch) {
@@ -436,13 +491,16 @@ internal fun DualPhoneDiffPreviewCard(
         val willAlignBalances = diff.hasBalanceBaselineMismatch &&
             balancePolicy == AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES
         val effectiveHasChanges = diff.hasLedgerChanges || diff.totalOptionalExtrasCount > 0 ||
-            diff.newCheckInDatesCount > 0 || willAlignBalances || (importApiProfiles && diff.hasApiChanges)
+            diff.newCheckInDatesCount > 0 || willAlignBalances ||
+            (importApiProfiles && diff.hasApiChanges) ||
+            (importMediaAttachments && diff.stagedMediaCount > 0)
         val confirmLabel = when {
             isCommitting -> "正在加密合并写入本机…"
             !effectiveHasChanges -> "双端数据已完全一致 · 完成同步"
             willAlignBalances && !diff.hasLedgerChanges -> "确认对齐双机账户余额"
             importApiProfiles && diff.hasApiChanges && !diff.hasLedgerChanges -> "确认加密导入 AI API 配置"
             importApiProfiles && diff.hasApiChanges -> "确认合并账本与 AI API 配置"
+            importMediaAttachments && diff.stagedMediaCount > 0 -> "确认合并账单与 ${diff.stagedMediaCount} 份影音"
             else -> "确认原子合并写入本机"
         }
 
@@ -496,6 +554,19 @@ internal fun DualPhoneCompletedCard(
                 SyncMetricBox("新增入账", "+${summary.importedTxCount}", luma.incomeGreen, Modifier.weight(1f))
                 SyncMetricBox("去重跳过", "${summary.skippedDuplicateCount}", luma.sapphire, Modifier.weight(1f))
                 SyncMetricBox("新增账户/账本", "+${summary.createdAccountCount + summary.createdLedgerCount}", luma.champagne, Modifier.weight(1f))
+            }
+            if (summary.updatedMemoryCount > 0 || summary.importedMediaFileCount > 0) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = buildString {
+                        val parts = mutableListOf<String>()
+                        if (summary.updatedMemoryCount > 0) parts += "以最新为准更新 ${summary.updatedMemoryCount} 条随笔"
+                        if (summary.importedMediaFileCount > 0) parts += "导入 ${summary.importedMediaFileCount} 份图片/视频/录音"
+                        append("生活随笔与影像同步：${parts.joinToString(" · ")}")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = luma.incomeGreen
+                )
             }
             if (summary.importedCheckInDaysCount > 0 || summary.syncedCurrentStreak > 0) {
                 Spacer(Modifier.height(8.dp))

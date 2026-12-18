@@ -61,7 +61,8 @@ data class TransactionEntity(
     val refundTargetTxId: Long? = null, // Original EXPENSE transaction ID when type == "REFUND"
     val refundedAmountCny: Double = 0.0, // Accumulated CNY refunded back onto this EXPENSE
     val journalBody: String = "", // Rich free-form life notes, dining/travel diary, or rants
-    val mediaAttachmentsJson: String = "" // JSON array of TransactionMediaAttachment stored in isolated .nomedia vault
+    val mediaAttachmentsJson: String = "", // JSON array of TransactionMediaAttachment stored in isolated .nomedia vault
+    val memoryUpdatedAt: Long = 0L // Epoch millis of last journal or media edit (used for latest-wins P2P sync)
 ) {
     /**
      * Net expenditure in CNY after deducting any linked refunds.

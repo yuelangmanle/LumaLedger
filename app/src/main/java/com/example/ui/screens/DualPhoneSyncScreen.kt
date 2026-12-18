@@ -327,10 +327,12 @@ fun DualPhoneSyncScreen(
                             balancePolicy = syncState.balancePolicy,
                             importApiProfiles = syncState.importIncomingApiProfiles,
                             importApiRouting = syncState.importIncomingApiRouting,
+                            importMediaAttachments = syncState.importIncomingMediaAttachments,
                             isCommitting = syncState.phase == DualPhoneSyncPhase.COMMITTING,
                             onBalancePolicyChange = coordinator::updateBalancePolicy,
                             onImportApiProfilesChange = coordinator::setImportIncomingApiProfiles,
                             onImportApiRoutingChange = coordinator::setImportIncomingApiRouting,
+                            onImportMediaAttachmentsChange = coordinator::setImportIncomingMediaAttachments,
                             onConfirmMerge = coordinator::confirmAndApplyMerge,
                             onCancel = coordinator::resetToIdle
                         )
@@ -354,12 +356,14 @@ fun DualPhoneSyncScreen(
                     syncState.phase == DualPhoneSyncPhase.ERROR
 
                 if (showMainHub) {
-                    // Step 1: Compact "What to Sync" Quick Selector (Bills vs Bills+API vs API-Only)
+                    // Step 1: Compact "What to Sync" Quick Selector (Bills vs Bills+API vs API-Only + Media Send/Receive toggles)
                     item {
                         SyncContentPresetBar(
                             scope = syncState.scopeOptions,
+                            importIncomingMedia = syncState.importIncomingMediaAttachments,
                             localCustomApiCount = syncState.localCustomApiCount,
-                            onUpdateScope = coordinator::updateScopeOptions
+                            onUpdateScope = coordinator::updateScopeOptions,
+                            onToggleImportIncomingMedia = coordinator::setImportIncomingMediaAttachments
                         )
                     }
 
@@ -550,8 +554,10 @@ fun DualPhoneSyncScreen(
 @Composable
 private fun SyncContentPresetBar(
     scope: SyncScopeOptions,
+    importIncomingMedia: Boolean,
     localCustomApiCount: Int,
-    onUpdateScope: (SyncScopeOptions) -> Unit
+    onUpdateScope: (SyncScopeOptions) -> Unit,
+    onToggleImportIncomingMedia: (Boolean) -> Unit
 ) {
     val luma = LocalLumaColors.current
     val selectedPreset = when {
@@ -588,8 +594,8 @@ private fun SyncContentPresetBar(
             selectedIndex = selectedPreset,
             onSelect = { idx ->
                 when (idx) {
-                    0 -> onUpdateScope(SyncScopeOptions.ledgerOnly())
-                    1 -> onUpdateScope(SyncScopeOptions.ledgerAndApi())
+                    0 -> onUpdateScope(SyncScopeOptions.ledgerOnly(includeMedia = scope.includeMediaAttachments))
+                    1 -> onUpdateScope(SyncScopeOptions.ledgerAndApi(includeMedia = scope.includeMediaAttachments))
                     2 -> onUpdateScope(SyncScopeOptions.apiOnly())
                 }
             }
@@ -598,12 +604,66 @@ private fun SyncContentPresetBar(
         Text(
             text = when (selectedPreset) {
                 2 -> "仅在两台手机间加密互传自定义 AI API（接口、密钥与模型列表），不改动双方账单。"
-                1 -> "一次连接同步账单、账户、分类规则与 AI API 配置；API 密钥全程 AES-256-GCM 加密直传。"
-                else -> "同步账单、账户、账本及分类规则（可点右侧一键勾选同步 AI API 配置）。"
+                1 -> "一次连接同步账单、随笔、账户、分类规则与 AI API 配置；全程 AES-256-GCM 端到端加密。"
+                else -> "同步账单、生活随笔、账户、账本及连续记录；若双端修改了同一条随笔，自动以最新修改为准。"
             },
             style = MaterialTheme.typography.labelSmall,
             color = luma.textSecondary
         )
+        if (!scope.isApiOnlyMode) {
+            Spacer(Modifier.height(10.dp))
+            HorizontalDivider(thickness = 0.6.dp, color = luma.hairline)
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "发送本机图片 / 实况 / 视频 / 录音",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = luma.textPrimary,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "关闭后仅传账单与文字随笔，节省大视频传输时间",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.textTertiary
+                    )
+                }
+                Switch(
+                    checked = scope.includeMediaAttachments,
+                    onCheckedChange = { onUpdateScope(scope.copy(includeMediaAttachments = it)) },
+                    modifier = Modifier.testTag("sync_send_media_toggle")
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "接收对方图片 / 实况 / 视频 / 录音",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = luma.textPrimary,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "关闭后拒收对端媒体原件，不占用本机存储空间",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = luma.textTertiary
+                    )
+                }
+                Switch(
+                    checked = importIncomingMedia,
+                    onCheckedChange = onToggleImportIncomingMedia,
+                    modifier = Modifier.testTag("sync_receive_media_toggle")
+                )
+            }
+        }
     }
 }
 

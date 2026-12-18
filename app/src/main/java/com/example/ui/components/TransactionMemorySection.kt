@@ -759,14 +759,23 @@ private fun VaultVisualThumbnailCard(
     onRemove: () -> Unit
 ) {
     val luma = LocalLumaColors.current
-    val thumbBitmap by produceState<Bitmap?>(initialValue = null, attachment.id, attachment.vaultUriString) {
-        value = withContext(Dispatchers.IO) {
+    val cacheKey = remember(attachment.id, attachment.sizeBytes) {
+        com.example.media.MediaThumbnailCache.buildKey(attachment.id, attachment.sizeBytes, 420)
+    }
+    val cachedThumb = remember(cacheKey) { com.example.media.MediaThumbnailCache.get(cacheKey) }
+    val thumbBitmap by produceState<Bitmap?>(initialValue = cachedThumb, cacheKey, attachment.vaultUriString) {
+        if (value != null) return@produceState
+        val decoded = withContext(Dispatchers.IO) {
             if (attachment.isVideo) {
                 mediaVaultManager.loadVideoPosterBitmap(attachment)
             } else {
                 val file = mediaVaultManager.resolveReadableFile(attachment) ?: return@withContext null
                 MediaProbeHelper.decodeHdrCapableBitmap(file, maxDimensionPx = 420).first
             }
+        }
+        if (decoded != null) {
+            com.example.media.MediaThumbnailCache.put(cacheKey, decoded)
+            value = decoded
         }
     }
 

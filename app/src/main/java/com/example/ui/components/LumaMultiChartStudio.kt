@@ -49,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -85,6 +86,7 @@ import com.example.domain.BillingCycleRange
 import com.example.domain.CategoryStat
 import com.example.domain.HabitAnalyticsEngine
 import com.example.domain.TimeTrendPoint
+import com.example.domain.TrendTimeScale
 import com.example.ui.theme.LocalLumaColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -109,7 +111,7 @@ enum class StatsChartType(
     DONUT("环形图", "滑动触摸环面查看占比"),
     PIE_3D("3D立体", "左右滑可360°旋转视角 · 点扇区立体弹起"),
     BAR_3D("立体柱状", "3D等距柱台对比 · 滑动或点击看细节"),
-    LINE_CURVE("趋势折线", "按日/按月追踪走势 · 可单独切换分类对比"),
+    LINE_CURVE("趋势折线", "按日/按月/按年追踪走势 · 可单独切换分类对比"),
     ROSE("玫瑰图", "花瓣半径直观放大高频大头")
 }
 
@@ -130,6 +132,7 @@ fun LumaMultiChartStudio(
     privacyMask: Boolean,
     modifier: Modifier = Modifier,
     timeTrendTxs: List<TransactionEntity> = emptyList(),
+    allLedgerTxs: List<TransactionEntity> = emptyList(),
     isYearMode: Boolean = false,
     flowTargetType: String = "EXPENSE",
     activeCycle: BillingCycleRange? = null,
@@ -226,7 +229,7 @@ fun LumaMultiChartStudio(
         }
 
         val hasAnyDataForCurrentMode = mergedStats.isNotEmpty() ||
-            (chartType == StatsChartType.LINE_CURVE && timeTrendTxs.isNotEmpty())
+            (chartType == StatsChartType.LINE_CURVE && (timeTrendTxs.isNotEmpty() || allLedgerTxs.isNotEmpty()))
         if (!hasAnyDataForCurrentMode) {
             Box(
                 modifier = Modifier
@@ -309,6 +312,7 @@ fun LumaMultiChartStudio(
                 StatsChartType.LINE_CURVE -> {
                     LumaChronologicalTrendChart(
                         periodTxs = timeTrendTxs,
+                        allLedgerTxs = allLedgerTxs,
                         fallbackStats = mergedStats,
                         isYearMode = isYearMode,
                         targetType = flowTargetType,
@@ -1095,6 +1099,7 @@ private fun LumaKinetic3DBarChart(
 @Composable
 private fun LumaChronologicalTrendChart(
     periodTxs: List<TransactionEntity>,
+    allLedgerTxs: List<TransactionEntity>,
     fallbackStats: List<CategoryStat>,
     isYearMode: Boolean,
     targetType: String,
@@ -1107,6 +1112,10 @@ private fun LumaChronologicalTrendChart(
 ) {
     val luma = LocalLumaColors.current
     val haptic = LocalHapticFeedback.current
+
+    var trendScale by remember(isYearMode) {
+        mutableStateOf(if (isYearMode) TrendTimeScale.MONTH else TrendTimeScale.DAY)
+    }
 
     val cycle = remember(activeCycle) {
         activeCycle ?: BillingCycleEngine.cycleFor(selectedYear, 1, 1)
@@ -1127,17 +1136,19 @@ private fun LumaChronologicalTrendChart(
     }
 
     val points: List<TimeTrendPoint> = remember(
+        allLedgerTxs,
         periodTxs,
         targetType,
-        isYearMode,
+        trendScale,
         cycle,
         selectedYear,
         selectedTrendCategoryId
     ) {
-        HabitAnalyticsEngine.computeTimeTrendSeries(
+        HabitAnalyticsEngine.computeMultiScaleTimeTrend(
+            allLedgerTxs = allLedgerTxs,
             periodTxs = periodTxs,
             targetType = targetType,
-            isYearMode = isYearMode,
+            scale = trendScale,
             cycle = cycle,
             selectedYear = selectedYear,
             categoryIdFilter = selectedTrendCategoryId
@@ -1195,6 +1206,57 @@ private fun LumaChronologicalTrendChart(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // Time Scale Switcher Strip: 按日 / 按月 / 按年
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "时间尺度",
+                style = MaterialTheme.typography.labelSmall,
+                color = luma.textTertiary,
+                fontWeight = FontWeight.Medium
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TrendTimeScale.entries.forEach { scale ->
+                    val active = trendScale == scale
+                    Box(
+                        modifier = Modifier
+                            .testTag("trend_scale_${scale.name.lowercase(Locale.ROOT)}")
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (active) accentColor.copy(alpha = if (luma.isDark) 0.24f else 0.16f)
+                                else luma.subtleFill
+                            )
+                            .border(
+                                width = if (active) 0.85.dp else 0.6.dp,
+                                color = if (active) accentColor.copy(alpha = 0.65f) else luma.glassBorderSubtle,
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            .clickable {
+                                if (trendScale != scale) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    trendScale = scale
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = scale.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) accentColor else luma.textSecondary,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
         // Category trend switcher strip: "全部" vs individual category (e.g. "餐饮", "购物"...)
         if (categoryOptions.isNotEmpty()) {
             Row(
@@ -1271,7 +1333,7 @@ private fun LumaChronologicalTrendChart(
         // Scrubbing Time-Point Liquid Glass Summary Pill
         activePoint?.let { pt ->
             val scopeLabel = activeCategory?.name ?: if (targetType == "INCOME") "总收入" else "净支出"
-            val grainLabel = if (isYearMode) "按月走势" else "每日走势"
+            val grainLabel = trendScale.grainLabel
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

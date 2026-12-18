@@ -4,8 +4,12 @@ import android.graphics.Bitmap
 import android.media.MediaPlayer
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -39,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -69,31 +75,35 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.CategoryInfo
 import com.example.data.FinanceCatalog
 import com.example.data.TransactionEntity
 import com.example.media.MediaKind
 import com.example.media.MediaProbeHelper
+import com.example.media.MediaThumbnailCache
 import com.example.media.MediaVaultManager
 import com.example.media.TransactionMediaAttachment
 import com.example.media.VaultCompressionPreset
 import com.example.ui.components.LumaAmbientBackdrop
-import com.example.ui.components.LumaFrostedButton
+import com.example.ui.components.LumaConfirmDialog
 import com.example.ui.components.LumaGlassCard
 import com.example.ui.components.LumaIcons
 import com.example.ui.components.LumaPrimaryButton
 import com.example.ui.components.LumaSegmentedControl
 import com.example.ui.components.MediaLightboxViewer
+import com.example.ui.components.lumaElasticEntrance
+import com.example.ui.components.lumaTactilePress
 import com.example.ui.theme.LocalLumaColors
 import com.example.viewmodel.LumaViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class VaultGroupingMode(val label: String) {
@@ -109,6 +119,13 @@ enum class VaultTypeFilter(val label: String) {
     HDR("HDR 照片"),
     VIDEO("视频 · 杜比视界"),
     AUDIO("语音录音")
+}
+
+private enum class RollbackCoolingOption(val days: Int, val label: String) {
+    DAYS_7(7, "7 天可撤回"),
+    DAYS_15(15, "15 天可撤回"),
+    DAYS_30(30, "30 天（推荐）"),
+    NONE(0, "不留原件")
 }
 
 data class VaultIndexedItem(
@@ -201,10 +218,12 @@ object MediaVaultIndex {
 }
 
 /**
- * Isolated Media Vault File Manager opened from Profile ("我的").
- * Supports time / category / file-type grouping, quick lightbox preview, inline audio playback,
- * single-file compression, multi-select batch compression, one-tap select all photos/videos/audio,
- * and adjustable compression quality (40%..95%).
+ * Isolated Media Vault File Manager (v5.9.0):
+ * - Time / category / file-type grouping, lightbox preview, inline audio playback
+ * - Single / multi-select / all-by-type adaptive compression with configurable cooling-off period (7/15/30 days)
+ * - 1-tap original lossless rollback during cooling-off period + 1-tap backup purge to reclaim storage
+ * - Full single & batch deletion management with confirmation dialogs and smooth spring list transitions
+ * - Bounded RAM thumbnail LRU cache for butter-smooth 120Hz scrolling
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -213,7 +232,11 @@ fun MediaVaultManagerScreen(
     mediaVaultManager: MediaVaultManager,
     vaultLocationDesc: String,
     compressionProgress: LumaViewModel.VaultCompressionProgress,
-    onCompressAttachments: (List<String>, Int) -> Unit,
+    onCompressAttachments: (List<String>, Int, Int) -> Unit,
+    onRestoreAttachments: (List<String>) -> Unit = {},
+    onPurgeBackups: (List<String>?) -> Unit = {},
+    onPurgeExpiredBackups: () -> Unit = {},
+    onDeleteAttachments: (List<String>) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val luma = LocalLumaColors.current
@@ -225,9 +248,18 @@ fun MediaVaultManagerScreen(
     var multiSelectMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var qualityFloat by remember { mutableFloatStateOf(72f) }
+    var coolingOption by remember { mutableStateOf(RollbackCoolingOption.DAYS_30) }
     var lightboxItem by remember { mutableStateOf<VaultIndexedItem?>(null) }
     var playingAudioId by remember { mutableStateOf<String?>(null) }
     var audioPlayer by remember { mutableStateOf<MediaPlayer?>(null) }
+
+    // Confirmation dialogs for destructive actions
+    var pendingDeleteIds by remember { mutableStateOf<List<String>?>(null) }
+    var confirmPurgeAllBackups by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        onPurgeExpiredBackups()
+    }
 
     val groupingMode = VaultGroupingMode.entries.getOrElse(groupingModeIdx) { VaultGroupingMode.BY_TIME }
     val allItemsAllTypes = remember(allTransactions) { MediaVaultIndex.flatten(allTransactions, VaultTypeFilter.ALL) }
@@ -243,9 +275,21 @@ fun MediaVaultManagerScreen(
     val audioIds = remember(allItemsAllTypes) {
         allItemsAllTypes.filter { it.attachment.isAudio }.map { it.attachment.id }
     }
+    val rollbackItems = remember(allItemsAllTypes) {
+        allItemsAllTypes.filter { it.attachment.hasRollbackBackup() }
+    }
+    val rollbackBackupTotalBytes = remember(rollbackItems) {
+        rollbackItems.sumOf {
+            mediaVaultManager.backupFileSizeBytes(it.attachment.compressedBackupFileName)
+                .takeIf { sz -> sz > 0L } ?: it.attachment.compressedOriginalSizeBytes
+        }
+    }
     val totalVaultBytes = remember(allItemsAllTypes) { allItemsAllTypes.sumOf { it.attachment.sizeBytes } }
     val selectedTotalBytes = remember(selectedIds, allItemsAllTypes) {
         allItemsAllTypes.filter { it.attachment.id in selectedIds }.sumOf { it.attachment.sizeBytes }
+    }
+    val selectedRollbackIds = remember(selectedIds, rollbackItems) {
+        rollbackItems.filter { it.attachment.id in selectedIds }.map { it.attachment.id }
     }
 
     BackHandler {
@@ -319,7 +363,7 @@ fun MediaVaultManagerScreen(
                             .clip(CircleShape)
                             .background(luma.glassSurface)
                             .border(0.8.dp, luma.glassBorderSubtle, CircleShape)
-                            .clickable(onClick = onDismiss)
+                            .lumaTactilePress(onClick = onDismiss)
                             .testTag("file_manager_close_btn"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -347,15 +391,16 @@ fun MediaVaultManagerScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(if (multiSelectMode) luma.champagne else luma.glassSurface)
                             .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
-                            .clickable {
+                            .lumaTactilePress(onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 multiSelectMode = !multiSelectMode
                                 if (!multiSelectMode) selectedIds = emptySet()
-                            }
+                            })
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                             .testTag("file_manager_multiselect_toggle")
                     ) {
                         Text(
-                            text = if (multiSelectMode) "取消多选" else "多选管理",
+                            text = if (multiSelectMode) "完成" else "多选管理",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (multiSelectMode) Color.White else luma.textPrimary,
                             fontWeight = FontWeight.SemiBold
@@ -371,14 +416,17 @@ fun MediaVaultManagerScreen(
                         start = 16.dp,
                         end = 16.dp,
                         top = 4.dp,
-                        bottom = navBottomPadding + if (multiSelectMode) 110.dp else 28.dp
+                        bottom = navBottomPadding + if (multiSelectMode) 128.dp else 28.dp
                     ),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // Active Compression Progress Card
                     if (compressionProgress.isRunning) {
                         item(key = "compression_progress") {
-                            LumaGlassCard(contentPadding = 14.dp) {
+                            LumaGlassCard(
+                                contentPadding = 14.dp,
+                                modifier = Modifier.animateItem()
+                            ) {
                                 Text(
                                     text = "正在无感画质瘦身 (${compressionProgress.completedCount}/${compressionProgress.totalCount})",
                                     style = MaterialTheme.typography.titleSmall,
@@ -387,7 +435,7 @@ fun MediaVaultManagerScreen(
                                 )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "当前：${compressionProgress.currentFileName} · 已释放 ${MediaVaultIndex.formatBytes(compressionProgress.savedBytes)}",
+                                    text = "当前：${compressionProgress.currentFileName} · 已瘦身 ${MediaVaultIndex.formatBytes(compressionProgress.savedBytes)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = luma.textSecondary,
                                     maxLines = 1,
@@ -407,9 +455,95 @@ fun MediaVaultManagerScreen(
                         }
                     }
 
+                    // Rollback Cooling-Off Original Backup Management Strip
+                    if (rollbackItems.isNotEmpty()) {
+                        item(key = "rollback_vault_card") {
+                            LumaGlassCard(
+                                contentPadding = 14.dp,
+                                modifier = Modifier
+                                    .animateItem()
+                                    .lumaElasticEntrance(index = 0)
+                                    .testTag("vault_rollback_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "压缩冷却期原画保险箱 (${rollbackItems.size} 份)",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = luma.incomeGreen,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "冷却期内可随时无损还原原画 · 原画备份占 ${MediaVaultIndex.formatBytes(rollbackBackupTotalBytes)}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = luma.textSecondary
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(luma.incomeGreen.copy(alpha = 0.16f))
+                                            .border(0.75.dp, luma.incomeGreen.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                            .lumaTactilePress(onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onRestoreAttachments(rollbackItems.map { it.attachment.id })
+                                            })
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .testTag("vault_restore_all_originals_btn"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Refresh, contentDescription = null, tint = luma.incomeGreen, modifier = Modifier.size(15.dp))
+                                            Text(
+                                                text = "全部还原原画",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = luma.incomeGreen,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(luma.subtleFill)
+                                            .border(0.75.dp, luma.glassBorderSubtle, RoundedCornerShape(12.dp))
+                                            .lumaTactilePress(onClick = { confirmPurgeAllBackups = true })
+                                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                                            .testTag("vault_purge_backups_btn"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "清理备份释放空间",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = luma.textPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Classification & Filter Controls
                     item(key = "vault_controls") {
-                        LumaGlassCard(contentPadding = 14.dp) {
+                        LumaGlassCard(contentPadding = 14.dp, modifier = Modifier.animateItem()) {
                             LumaSegmentedControl(
                                 items = VaultGroupingMode.entries.map { it.label },
                                 selectedIndex = groupingModeIdx,
@@ -429,7 +563,10 @@ fun MediaVaultManagerScreen(
                                                 if (selected) Color.Transparent else luma.glassBorderSubtle,
                                                 RoundedCornerShape(11.dp)
                                             )
-                                            .clickable { typeFilter = f }
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                typeFilter = f
+                                            }
                                             .padding(horizontal = 11.dp, vertical = 6.dp)
                                     ) {
                                         Text(
@@ -444,9 +581,9 @@ fun MediaVaultManagerScreen(
                         }
                     }
 
-                    // Quality Slider & One-Tap All-Type Compression Console
+                    // Quality Slider, Cooling-Off Period Selector & One-Tap Batch Compression Console
                     item(key = "compression_console") {
-                        LumaGlassCard(contentPadding = 14.dp) {
+                        LumaGlassCard(contentPadding = 14.dp, modifier = Modifier.animateItem()) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -457,7 +594,7 @@ fun MediaVaultManagerScreen(
                                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                                 ) {
                                     Icon(LumaIcons.Compress, contentDescription = null, tint = luma.champagne, modifier = Modifier.size(18.dp))
-                                    Text("智能压缩画质设定", style = MaterialTheme.typography.titleSmall, color = luma.textPrimary)
+                                    Text("智能画质压缩与冷却期", style = MaterialTheme.typography.titleSmall, color = luma.textPrimary)
                                 }
                                 Text(
                                     text = "$qualityInt%",
@@ -482,7 +619,7 @@ fun MediaVaultManagerScreen(
                                 verticalArrangement = Arrangement.spacedBy(7.dp)
                             ) {
                                 VaultCompressionPreset.entries.forEach { preset ->
-                                    val active = kotlin.math.abs(qualityInt - preset.qualityPercent) <= 3
+                                    val active = abs(qualityInt - preset.qualityPercent) <= 3
                                     Box(
                                         modifier = Modifier
                                             .minimumInteractiveComponentSize()
@@ -506,15 +643,54 @@ fun MediaVaultManagerScreen(
                                 }
                             }
                             Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "可撤回冷却期（保留原画备份以便反悔恢复）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.textSecondary
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                RollbackCoolingOption.entries.forEach { opt ->
+                                    val active = coolingOption == opt
+                                    Box(
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (active) luma.incomeGreen.copy(alpha = 0.18f) else luma.subtleFill)
+                                            .border(
+                                                0.75.dp,
+                                                if (active) luma.incomeGreen else luma.glassBorderSubtle,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                coolingOption = opt
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                                            .testTag("vault_cooling_${opt.days}d")
+                                    ) {
+                                        Text(
+                                            text = opt.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (active) luma.incomeGreen else luma.textSecondary,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(10.dp))
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (photoAndLiveIds.isNotEmpty()) {
                                     BatchTypeButton(
-                                        text = "全选/压缩全部图片 (${photoAndLiveIds.size})",
+                                        text = "压缩全部图片 (${photoAndLiveIds.size})",
                                         enabled = !compressionProgress.isRunning,
-                                        onClick = { onCompressAttachments(photoAndLiveIds, qualityInt) },
+                                        onClick = { onCompressAttachments(photoAndLiveIds, qualityInt, coolingOption.days) },
                                         testTag = "compress_all_photos_btn"
                                     )
                                 }
@@ -522,7 +698,7 @@ fun MediaVaultManagerScreen(
                                     BatchTypeButton(
                                         text = "压缩全部视频 (${videoIds.size})",
                                         enabled = !compressionProgress.isRunning,
-                                        onClick = { onCompressAttachments(videoIds, qualityInt) },
+                                        onClick = { onCompressAttachments(videoIds, qualityInt, coolingOption.days) },
                                         testTag = "compress_all_videos_btn"
                                     )
                                 }
@@ -530,7 +706,7 @@ fun MediaVaultManagerScreen(
                                     BatchTypeButton(
                                         text = "压缩全部录音 (${audioIds.size})",
                                         enabled = !compressionProgress.isRunning,
-                                        onClick = { onCompressAttachments(audioIds, qualityInt) },
+                                        onClick = { onCompressAttachments(audioIds, qualityInt, coolingOption.days) },
                                         testTag = "compress_all_audio_btn"
                                     )
                                 }
@@ -540,11 +716,11 @@ fun MediaVaultManagerScreen(
 
                     if (groupedSections.isEmpty()) {
                         item(key = "vault_empty") {
-                            LumaGlassCard(contentPadding = 22.dp) {
+                            LumaGlassCard(contentPadding = 22.dp, modifier = Modifier.animateItem()) {
                                 Text("暂无匹配的生活影像或语音", style = MaterialTheme.typography.titleMedium, color = luma.textPrimary)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    text = "在任意账单详情中添加照片、实况动图、视频或随手语音后，即可在这里统一分类查看与瘦身压缩。",
+                                    text = "在任意账单详情中添加照片、实况动图、视频或随手语音后，即可在这里统一分类查看、可撤回瘦身压缩与删除管理。",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = luma.textSecondary
                                 )
@@ -557,6 +733,7 @@ fun MediaVaultManagerScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .animateItem()
                                         .padding(horizontal = 4.dp, vertical = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
@@ -578,10 +755,13 @@ fun MediaVaultManagerScreen(
                             val visualGroup = groupItems.filter { it.attachment.isVisualMedia }
                             val audioGroup = groupItems.filter { it.attachment.isAudio }
 
-                            visualGroup.chunked(2).forEachIndexed { rowIdx, pair ->
-                                item(key = "vrow_${groupTitle}_$rowIdx") {
+                            visualGroup.chunked(2).forEach { pair ->
+                                val rowKey = "vrow_${groupTitle}_${pair.joinToString("_") { it.attachment.id }}"
+                                item(key = rowKey) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .animateItem(),
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         pair.forEach { item ->
@@ -594,6 +774,7 @@ fun MediaVaultManagerScreen(
                                                 isCompressing = compressionProgress.isRunning,
                                                 onClick = {
                                                     if (multiSelectMode) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         selectedIds = if (isSelected) {
                                                             selectedIds - item.attachment.id
                                                         } else {
@@ -609,7 +790,14 @@ fun MediaVaultManagerScreen(
                                                     selectedIds = selectedIds + item.attachment.id
                                                 },
                                                 onSingleCompress = {
-                                                    onCompressAttachments(listOf(item.attachment.id), qualityInt)
+                                                    onCompressAttachments(listOf(item.attachment.id), qualityInt, coolingOption.days)
+                                                },
+                                                onSingleRestore = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onRestoreAttachments(listOf(item.attachment.id))
+                                                },
+                                                onSingleDelete = {
+                                                    pendingDeleteIds = listOf(item.attachment.id)
                                                 },
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -631,6 +819,7 @@ fun MediaVaultManagerScreen(
                                     isCompressing = compressionProgress.isRunning,
                                     onTogglePlay = {
                                         if (multiSelectMode) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             selectedIds = if (isSelected) selectedIds - item.attachment.id else selectedIds + item.attachment.id
                                         } else {
                                             toggleAudioPlayback(item)
@@ -642,8 +831,16 @@ fun MediaVaultManagerScreen(
                                         selectedIds = selectedIds + item.attachment.id
                                     },
                                     onSingleCompress = {
-                                        onCompressAttachments(listOf(item.attachment.id), qualityInt)
-                                    }
+                                        onCompressAttachments(listOf(item.attachment.id), qualityInt, coolingOption.days)
+                                    },
+                                    onSingleRestore = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRestoreAttachments(listOf(item.attachment.id))
+                                    },
+                                    onSingleDelete = {
+                                        pendingDeleteIds = listOf(item.attachment.id)
+                                    },
+                                    modifier = Modifier.animateItem()
                                 )
                             }
                         }
@@ -651,11 +848,14 @@ fun MediaVaultManagerScreen(
                 }
             }
 
-            // Bottom Multi-Select Action Dock
+            // Spring-Animated Bottom Multi-Select Action Dock (Compress / Restore / Delete)
             AnimatedVisibility(
                 visible = multiSelectMode,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn() + slideInVertically(
+                    initialOffsetY = { it / 2 },
+                    animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMedium)
+                ),
+                exit = fadeOut() + slideOutVertically(targetOffsetY = { it / 2 }),
                 modifier = Modifier.align(Alignment.BottomCenter)
             ) {
                 LumaGlassCard(
@@ -665,12 +865,12 @@ fun MediaVaultManagerScreen(
                         .navigationBarsPadding()
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
                                 text = "已选 ${selectedIds.size} 份 · ${MediaVaultIndex.formatBytes(selectedTotalBytes)}",
                                 style = MaterialTheme.typography.labelLarge,
@@ -678,9 +878,10 @@ fun MediaVaultManagerScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = if (selectedIds.size < filteredItems.size) "点击可全选当前视图 (${filteredItems.size})" else "点击可清空所选",
-                                style = MaterialTheme.typography.labelSmall,
+                                text = if (selectedIds.size < filteredItems.size) "全选当前 (${filteredItems.size})" else "清空所选",
+                                style = MaterialTheme.typography.labelMedium,
                                 color = luma.sapphire,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
                                     .clickable {
@@ -690,24 +891,130 @@ fun MediaVaultManagerScreen(
                                             emptySet()
                                         }
                                     }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
                             )
                         }
-                        Spacer(Modifier.width(8.dp))
-                        LumaPrimaryButton(
-                            text = "批量压缩",
-                            icon = LumaIcons.Compress,
-                            enabled = selectedIds.isNotEmpty() && !compressionProgress.isRunning,
-                            onClick = {
-                                onCompressAttachments(selectedIds.toList(), qualityInt)
-                                multiSelectMode = false
-                                selectedIds = emptySet()
-                            },
-                            modifier = Modifier.testTag("vault_batch_compress_btn")
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LumaPrimaryButton(
+                                text = "压缩 (${selectedIds.size})",
+                                icon = LumaIcons.Compress,
+                                enabled = selectedIds.isNotEmpty() && !compressionProgress.isRunning,
+                                onClick = {
+                                    onCompressAttachments(selectedIds.toList(), qualityInt, coolingOption.days)
+                                    multiSelectMode = false
+                                    selectedIds = emptySet()
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("vault_batch_compress_btn")
+                            )
+                            if (selectedRollbackIds.isNotEmpty()) {
+                                Box(
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(luma.incomeGreen.copy(alpha = 0.16f))
+                                        .border(0.8.dp, luma.incomeGreen.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                        .lumaTactilePress(onClick = {
+                                            onRestoreAttachments(selectedRollbackIds)
+                                            multiSelectMode = false
+                                            selectedIds = emptySet()
+                                        })
+                                        .padding(horizontal = 12.dp, vertical = 11.dp)
+                                        .testTag("vault_batch_restore_btn"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "还原(${selectedRollbackIds.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = luma.incomeGreen,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(
+                                        if (selectedIds.isNotEmpty()) luma.expenseCoral.copy(alpha = 0.16f)
+                                        else luma.subtleFill
+                                    )
+                                    .border(
+                                        0.8.dp,
+                                        if (selectedIds.isNotEmpty()) luma.expenseCoral.copy(alpha = 0.50f)
+                                        else luma.glassBorderSubtle,
+                                        RoundedCornerShape(14.dp)
+                                    )
+                                    .clickable(enabled = selectedIds.isNotEmpty() && !compressionProgress.isRunning) {
+                                        pendingDeleteIds = selectedIds.toList()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 11.dp)
+                                    .testTag("vault_batch_delete_btn"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Delete,
+                                        contentDescription = "删除选中文件",
+                                        tint = if (selectedIds.isNotEmpty()) luma.expenseCoral else luma.textTertiary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "删除",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (selectedIds.isNotEmpty()) luma.expenseCoral else luma.textTertiary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    // Delete confirmation dialog
+    pendingDeleteIds?.let { idsToDelete ->
+        val count = idsToDelete.size
+        LumaConfirmDialog(
+            title = if (count == 1) "删除这份媒体文件？" else "删除选中的 $count 份媒体文件？",
+            message = "删除后将同时从关联账单的随笔和独立加密舱中移除，并清理对应的压缩备份文件，此操作不可撤销。",
+            confirmText = "确认删除",
+            cancelText = "取消",
+            isDestructive = true,
+            onDismiss = { pendingDeleteIds = null },
+            onConfirm = {
+                onDeleteAttachments(idsToDelete)
+                selectedIds = selectedIds - idsToDelete.toSet()
+                if (selectedIds.isEmpty()) multiSelectMode = false
+                pendingDeleteIds = null
+            }
+        )
+    }
+
+    // Purge rollback backups confirmation dialog
+    if (confirmPurgeAllBackups) {
+        LumaConfirmDialog(
+            title = "清理原画备份释放空间？",
+            message = "将删除 ${rollbackItems.size} 份压缩前的原画备份（约 ${MediaVaultIndex.formatBytes(rollbackBackupTotalBytes)}）。清理后已压缩的文件仍正常保留，但无法再还原为原画。",
+            confirmText = "立即释放",
+            cancelText = "先留着",
+            isDestructive = false,
+            onDismiss = { confirmPurgeAllBackups = false },
+            onConfirm = {
+                onPurgeBackups(null)
+                confirmPurgeAllBackups = false
+            }
+        )
     }
 
     lightboxItem?.let { active ->
@@ -759,12 +1066,19 @@ private fun VaultFileVisualTile(
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onSingleCompress: () -> Unit,
+    onSingleRestore: () -> Unit,
+    onSingleDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val luma = LocalLumaColors.current
     val att = item.attachment
-    val thumbBitmap by produceState<Bitmap?>(initialValue = null, att.id, att.sizeBytes) {
-        value = withContext(Dispatchers.IO) {
+    val cacheKey = remember(att.id, att.sizeBytes) {
+        MediaThumbnailCache.buildKey(att.id, att.sizeBytes, 480)
+    }
+    val cachedBmp = remember(cacheKey) { MediaThumbnailCache.get(cacheKey) }
+    val thumbBitmap by produceState<Bitmap?>(initialValue = cachedBmp, cacheKey) {
+        if (value != null) return@produceState
+        val decoded = withContext(Dispatchers.IO) {
             if (att.isVideo) {
                 mediaVaultManager.loadVideoPosterBitmap(att)
             } else {
@@ -772,6 +1086,15 @@ private fun VaultFileVisualTile(
                 MediaProbeHelper.decodeHdrCapableBitmap(file, maxDimensionPx = 480).first
             }
         }
+        if (decoded != null) {
+            MediaThumbnailCache.put(cacheKey, decoded)
+            value = decoded
+        }
+    }
+
+    val hasBackup = att.hasRollbackBackup()
+    val remainDays = remember(att.backupExpiresAtMs, hasBackup) {
+        if (hasBackup) att.rollbackRemainingDays() else 0
     }
 
     LumaGlassCard(
@@ -812,6 +1135,23 @@ private fun VaultFileVisualTile(
                     Icon(LumaIcons.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                 }
             }
+            if (hasBackup) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(luma.incomeGreen.copy(alpha = 0.90f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "剩${remainDays}天可还原",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             if (multiSelectMode) {
                 Box(
                     modifier = Modifier
@@ -845,7 +1185,7 @@ private fun VaultFileVisualTile(
                 }
             }
         }
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(6.dp))
         Text(
             text = item.tx.note.ifBlank { item.category.name },
             style = MaterialTheme.typography.labelMedium,
@@ -854,30 +1194,72 @@ private fun VaultFileVisualTile(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = MediaVaultIndex.formatBytes(att.sizeBytes),
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = luma.textSecondary
-            )
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(luma.champagne.copy(alpha = 0.16f))
-                    .clickable(enabled = !isCompressing, onClick = onSingleCompress)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
+        Text(
+            text = MediaVaultIndex.formatBytes(att.sizeBytes),
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = luma.textSecondary,
+            maxLines = 1
+        )
+        if (!multiSelectMode) {
+            Spacer(Modifier.height(4.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "压缩",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = luma.champagne,
-                    fontWeight = FontWeight.SemiBold
-                )
+                if (hasBackup) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(luma.incomeGreen.copy(alpha = 0.16f))
+                            .clickable(enabled = !isCompressing, onClick = onSingleRestore)
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "还原原画",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.incomeGreen,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(luma.champagne.copy(alpha = 0.16f))
+                            .clickable(enabled = !isCompressing, onClick = onSingleCompress)
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "压缩",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = luma.champagne,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(luma.expenseCoral.copy(alpha = 0.13f))
+                        .clickable(enabled = !isCompressing, onClick = onSingleDelete)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                        .testTag("vault_delete_${att.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Delete,
+                        contentDescription = "删除文件",
+                        tint = luma.expenseCoral,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
             }
         }
     }
@@ -893,14 +1275,22 @@ private fun VaultFileAudioTile(
     isCompressing: Boolean,
     onTogglePlay: () -> Unit,
     onLongClick: () -> Unit,
-    onSingleCompress: () -> Unit
+    onSingleCompress: () -> Unit,
+    onSingleRestore: () -> Unit,
+    onSingleDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val luma = LocalLumaColors.current
     val att = item.attachment
+    val hasBackup = att.hasRollbackBackup()
+    val remainDays = remember(att.backupExpiresAtMs, hasBackup) {
+        if (hasBackup) att.rollbackRemainingDays() else 0
+    }
+
     LumaGlassCard(
         cornerRadius = 16.dp,
         contentPadding = 12.dp,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .border(
                 width = if (isSelected) 1.5.dp else 0.dp,
@@ -938,9 +1328,12 @@ private fun VaultFileAudioTile(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${att.formattedDuration()} · ${MediaVaultIndex.formatBytes(att.sizeBytes)}",
+                    text = buildString {
+                        append("${att.formattedDuration()} · ${MediaVaultIndex.formatBytes(att.sizeBytes)}")
+                        if (hasBackup) append(" · 剩${remainDays}天可还原")
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = luma.textSecondary
+                    color = if (hasBackup) luma.incomeGreen else luma.textSecondary
                 )
             }
             if (multiSelectMode) {
@@ -957,20 +1350,56 @@ private fun VaultFileAudioTile(
                     }
                 }
             } else {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(luma.champagne.copy(alpha = 0.16f))
-                        .clickable(enabled = !isCompressing, onClick = onSingleCompress)
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "压缩",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = luma.champagne,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    if (hasBackup) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(luma.incomeGreen.copy(alpha = 0.16f))
+                                .clickable(enabled = !isCompressing, onClick = onSingleRestore)
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "还原",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.incomeGreen,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(luma.champagne.copy(alpha = 0.16f))
+                                .clickable(enabled = !isCompressing, onClick = onSingleCompress)
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = "压缩",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = luma.champagne,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(luma.expenseCoral.copy(alpha = 0.13f))
+                            .clickable(enabled = !isCompressing, onClick = onSingleDelete)
+                            .padding(horizontal = 7.dp, vertical = 6.dp)
+                            .testTag("vault_delete_${att.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "删除录音",
+                            tint = luma.expenseCoral,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
                 }
             }
         }

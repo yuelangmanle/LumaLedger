@@ -235,8 +235,8 @@ fun LumaGlassDialog(
             )
         }
 
-        val p = enterProgress.value.coerceIn(0f, 1.04f)
-        val scrimAlpha = (if (luma.isDark) 0.52f else 0.30f) * p.coerceIn(0f, 1f)
+        val p = enterProgress.value.coerceIn(0f, 1.06f)
+        val scrimAlpha = (if (luma.isDark) 0.56f else 0.32f) * p.coerceIn(0f, 1f)
         CompositionLocalProvider(LocalLumaDismiss provides ::animateDismiss) {
             Box(
                 modifier = Modifier
@@ -257,11 +257,11 @@ fun LumaGlassDialog(
                         .fillMaxWidth(0.92f)
                         .widthIn(max = 440.dp)
                         .graphicsLayer {
-                            val s = 0.93f + 0.07f * p
+                            val s = 0.90f + 0.10f * p
                             scaleX = s
                             scaleY = s
                             alpha = p.coerceIn(0f, 1f)
-                            translationY = (1f - p.coerceIn(0f, 1f)) * 24f
+                            translationY = (1f - p.coerceIn(0f, 1f)) * 34f
                         }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -270,9 +270,11 @@ fun LumaGlassDialog(
                         )
                         .lumaLiquidGlass(
                             shape = RoundedCornerShape(28.dp),
-                            elevation = 20.dp,
-                            tintAlpha = if (luma.isDark) 0.92f else 0.95f,
-                            borderWidth = 1.15.dp
+                            elevation = 24.dp,
+                            highlightBias = 0.38f,
+                            tintAlpha = if (luma.isDark) 0.90f else 0.94f,
+                            borderWidth = 1.35.dp,
+                            isActiveLens = true
                         )
                         .padding(22.dp)
                 ) {
@@ -709,7 +711,7 @@ fun LumaBottomSheetOverlay(
                         .animateEnterExit(
                             enter = slideInVertically(
                                 initialOffsetY = { it },
-                                animationSpec = spring(dampingRatio = 0.88f, stiffness = 430f)
+                                animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f)
                             ),
                             exit = slideOutVertically(
                                 targetOffsetY = { it },
@@ -720,6 +722,9 @@ fun LumaBottomSheetOverlay(
                         .widthIn(max = 620.dp)
                         .graphicsLayer {
                             translationY = dragOffsetY.value
+                            val overPull = (-dragOffsetY.value / 280f).coerceIn(0f, 0.03f)
+                            scaleX = 1f - overPull * 0.4f
+                            scaleY = 1f + overPull
                         }
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -728,9 +733,11 @@ fun LumaBottomSheetOverlay(
                         )
                         .lumaLiquidGlass(
                             shape = sheetShape,
-                            elevation = 24.dp,
-                            tintAlpha = if (luma.isDark) 0.94f else 0.97f,
-                            borderWidth = 1.15.dp
+                            elevation = 26.dp,
+                            highlightBias = 0.5f,
+                            tintAlpha = if (luma.isDark) 0.92f else 0.96f,
+                            borderWidth = 1.35.dp,
+                            isActiveLens = true
                         )
                         .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
                         .padding(bottom = 10.dp)
@@ -878,6 +885,9 @@ fun LumaBottomSheet(
                         .graphicsLayer {
                             val baseSlide = (1f - sp) * measuredHeightPx
                             translationY = baseSlide + dragOffsetY.value
+                            val overPull = (-dragOffsetY.value / 280f).coerceIn(0f, 0.03f)
+                            scaleX = 1f - overPull * 0.4f
+                            scaleY = 1f + overPull
                             alpha = sp.coerceIn(0f, 1f)
                         }
                         .clickable(
@@ -887,9 +897,11 @@ fun LumaBottomSheet(
                         )
                         .lumaLiquidGlass(
                             shape = sheetShape,
-                            elevation = 24.dp,
-                            tintAlpha = if (luma.isDark) 0.94f else 0.97f,
-                            borderWidth = 1.15.dp
+                            elevation = 26.dp,
+                            highlightBias = 0.5f,
+                            tintAlpha = if (luma.isDark) 0.92f else 0.96f,
+                            borderWidth = 1.35.dp,
+                            isActiveLens = true
                         )
                         .windowInsetsPadding(WindowInsets.navigationBars.exclude(WindowInsets.ime))
                         .padding(bottom = 10.dp)

@@ -237,7 +237,8 @@ class FinanceRepository(
             val fresh = dao.getTransactionById(txId) ?: return@withTransaction null
             val updated = fresh.copy(
                 journalBody = journalBody.trim(),
-                mediaAttachmentsJson = mediaAttachmentsJson
+                mediaAttachmentsJson = mediaAttachmentsJson,
+                memoryUpdatedAt = System.currentTimeMillis()
             )
             dao.updateTransaction(updated)
             updated
@@ -282,18 +283,58 @@ class FinanceRepository(
         updatedById: Map<String, com.example.media.TransactionMediaAttachment>
     ): Int {
         if (updatedById.isEmpty()) return 0
+        val nowMs = System.currentTimeMillis()
         return db.withTransaction {
             val txsWithMedia = dao.getAllTransactionsOnce().filter { it.mediaAttachmentsJson.isNotBlank() }
             val updatedList = txsWithMedia.mapNotNull { tx ->
                 val atts = tx.parsedMediaAttachments
                 if (atts.none { it.id in updatedById }) return@mapNotNull null
                 val nextAtts = atts.map { updatedById[it.id] ?: it }
-                tx.copy(mediaAttachmentsJson = com.example.media.TransactionMediaCodec.encode(nextAtts))
+                tx.copy(
+                    mediaAttachmentsJson = com.example.media.TransactionMediaCodec.encode(nextAtts),
+                    memoryUpdatedAt = nowMs
+                )
             }
             if (updatedList.isNotEmpty()) {
                 dao.updateTransactions(updatedList)
             }
             updatedList.size
+        }
+    }
+
+    /**
+     * Detaches the specified media attachment IDs from every referencing transaction, bumps [memoryUpdatedAt],
+     * and returns the removed attachments paired with the set of vaultFileNames still referenced elsewhere.
+     */
+    suspend fun deleteAttachmentsByIds(
+        attachmentIds: Set<String>
+    ): Pair<List<com.example.media.TransactionMediaAttachment>, Set<String>> {
+        if (attachmentIds.isEmpty()) return emptyList<com.example.media.TransactionMediaAttachment>() to emptySet()
+        val nowMs = System.currentTimeMillis()
+        return db.withTransaction {
+            val txsWithMedia = dao.getAllTransactionsOnce().filter { it.mediaAttachmentsJson.isNotBlank() }
+            val removed = mutableListOf<com.example.media.TransactionMediaAttachment>()
+            val remainingFileNames = HashSet<String>()
+            val updatedTxs = mutableListOf<TransactionEntity>()
+
+            for (tx in txsWithMedia) {
+                val atts = tx.parsedMediaAttachments
+                val (toRemove, toKeep) = atts.partition { it.id in attachmentIds }
+                toKeep.forEach { remainingFileNames.add(it.vaultFileName) }
+                if (toRemove.isNotEmpty()) {
+                    removed.addAll(toRemove)
+                    updatedTxs.add(
+                        tx.copy(
+                            mediaAttachmentsJson = com.example.media.TransactionMediaCodec.encode(toKeep),
+                            memoryUpdatedAt = nowMs
+                        )
+                    )
+                }
+            }
+            if (updatedTxs.isNotEmpty()) {
+                dao.updateTransactions(updatedTxs)
+            }
+            removed to remainingFileNames
         }
     }
 
@@ -2286,6 +2327,21 @@ class FinanceRepository(
 
     // --- Dual-Phone Near-Field Bidirectional Sync & Deduplicated Atomic Merge ---
 
+    suspend fun getAllAttachmentsByVaultFileName(): Map<String, com.example.media.TransactionMediaAttachment> {
+        val txs = dao.getAllTransactionsOnce()
+        val out = LinkedHashMap<String, com.example.media.TransactionMediaAttachment>()
+        txs.forEach { tx ->
+            if (tx.mediaAttachmentsJson.isBlank()) return@forEach
+            com.example.media.TransactionMediaCodec.decode(tx.mediaAttachmentsJson).forEach { att ->
+                val fn = att.vaultFileName.trim()
+                if (fn.isNotBlank() && fn !in out) {
+                    out[fn] = att
+                }
+            }
+        }
+        return out
+    }
+
     suspend fun buildSyncSnapshot(
         deviceName: String,
         scope: com.example.sync.SyncScopeOptions
@@ -2294,8 +2350,37 @@ class FinanceRepository(
         val ledgers = if (scope.includeLedgerData) dao.getLedgersOnce() else emptyList()
         val accounts = if (scope.includeLedgerData) dao.getAccountsOnce() else emptyList()
         val txs = if (scope.includeLedgerData) dao.getAllTransactionsOnce() else emptyList()
-        val txDtos = if (scope.includeLedgerData) {
+        val includeMedia = scope.includeLedgerData && scope.includeMediaAttachments
+        val rawTxDtos = if (scope.includeLedgerData) {
             com.example.sync.SyncFingerprint.toSyncTxDtos(ledgers, accounts, txs)
+        } else emptyList()
+        val txDtos = if (includeMedia) {
+            rawTxDtos
+        } else {
+            rawTxDtos.map { if (it.mediaAttachmentsJson.isBlank()) it else it.copy(mediaAttachmentsJson = "") }
+        }
+        val mediaManifest = if (includeMedia) {
+            val seen = HashSet<String>()
+            buildList {
+                txs.forEach { tx ->
+                    if (tx.mediaAttachmentsJson.isBlank()) return@forEach
+                    com.example.media.TransactionMediaCodec.decode(tx.mediaAttachmentsJson).forEach { att ->
+                        val fn = att.vaultFileName.trim()
+                        if (fn.isNotBlank() && seen.add(fn)) {
+                            add(
+                                com.example.sync.SyncMediaFileDescriptor(
+                                    id = att.id,
+                                    vaultFileName = fn,
+                                    kind = att.kind.name,
+                                    displayName = att.displayName,
+                                    mimeType = att.mimeType,
+                                    sizeBytes = att.sizeBytes
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         } else emptyList()
         val apiProfiles = if (scope.includeApiProfiles) {
             secureStore.exportCustomApiProfilesForEncryptedSync()
@@ -2309,7 +2394,7 @@ class FinanceRepository(
             .toSet()
 
         return com.example.sync.SyncSnapshotPayload(
-            protocolVersion = 2,
+            protocolVersion = 3,
             deviceName = deviceName,
             exportedAt = System.currentTimeMillis(),
             includeLedgerData = scope.includeLedgerData,
@@ -2349,7 +2434,9 @@ class FinanceRepository(
                 lastRecordDate = prefs.lastRecordDate,
                 checkInDates = combinedCheckInDates,
                 unlockedBadges = prefs.unlockedBadges
-            )
+            ),
+            includeMediaAttachments = includeMedia,
+            mediaManifest = mediaManifest
         )
     }
 
@@ -2357,17 +2444,82 @@ class FinanceRepository(
         diff: com.example.sync.SyncDiffReport,
         balancePolicy: com.example.sync.AccountBalanceMergePolicy,
         importApiProfiles: Boolean = true,
-        importApiRoutingAndPool: Boolean = false
+        importApiRoutingAndPool: Boolean = false,
+        importMediaAttachments: Boolean = true,
+        mediaVaultManager: com.example.media.MediaVaultManager? = null,
+        stagedMediaDir: java.io.File? = null
     ): com.example.sync.SyncCommitSummary {
+        // Step 1: Import any staged P2P media files into the user's configured media vault BEFORE DB commit
+        val existingLocalMediaByFileName = if (importMediaAttachments) {
+            getAllAttachmentsByVaultFileName()
+        } else emptyMap()
+        val importedMediaByFileName = LinkedHashMap<String, com.example.media.TransactionMediaAttachment>()
+        var importedMediaFileCount = 0
+
+        if (importMediaAttachments && mediaVaultManager != null && stagedMediaDir != null && stagedMediaDir.exists()) {
+            val activeTreeUri = secureStore.getPreferencesOnce().mediaVaultTreeUri
+            val remoteAttachmentsByFileName = LinkedHashMap<String, com.example.media.TransactionMediaAttachment>()
+            fun collectRemoteAttachments(rawJson: String) {
+                if (rawJson.isBlank()) return
+                com.example.media.TransactionMediaCodec.decode(rawJson).forEach { att ->
+                    val safeName = com.example.sync.SyncFramedChannel.sanitizeMediaFileName(att.vaultFileName)
+                    if (safeName.isNotBlank() && safeName !in remoteAttachmentsByFileName) {
+                        remoteAttachmentsByFileName[safeName] = att.copy(vaultFileName = safeName)
+                    }
+                }
+            }
+            diff.newTransactions.forEach { collectRemoteAttachments(it.mediaAttachmentsJson) }
+            diff.memoryUpdates.forEach { if (it.remoteIncludedMedia) collectRemoteAttachments(it.remoteTx.mediaAttachmentsJson) }
+
+            remoteAttachmentsByFileName.forEach { (safeName, remoteAtt) ->
+                if (safeName in existingLocalMediaByFileName) {
+                    importedMediaByFileName[safeName] = existingLocalMediaByFileName[safeName]!!
+                    return@forEach
+                }
+                val stagedFile = java.io.File(stagedMediaDir, safeName)
+                if (stagedFile.exists() && stagedFile.length() > 0L) {
+                    val res = mediaVaultManager.importSyncedMediaFile(
+                        stagedFile = stagedFile,
+                        remoteAttachment = remoteAtt,
+                        activeTreeUriStr = activeTreeUri
+                    )
+                    res.getOrNull()?.let { savedAtt ->
+                        importedMediaByFileName[safeName] = savedAtt
+                        importedMediaFileCount++
+                    }
+                }
+            }
+        }
+
+        fun resolveSyncedMediaJson(rawRemoteJson: String): String {
+            if (!importMediaAttachments || rawRemoteJson.isBlank()) return ""
+            val remoteList = com.example.media.TransactionMediaCodec.decode(rawRemoteJson)
+            if (remoteList.isEmpty()) return ""
+            val resolved = remoteList.mapNotNull { att ->
+                val safeName = com.example.sync.SyncFramedChannel.sanitizeMediaFileName(att.vaultFileName)
+                importedMediaByFileName[safeName] ?: existingLocalMediaByFileName[safeName]
+            }
+            return com.example.media.TransactionMediaCodec.encode(resolved)
+        }
+
         val shouldAlignExistingBalances =
             balancePolicy == com.example.sync.AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES &&
                 diff.hasBalanceBaselineMismatch
+
+        data class DbMergeCounts(
+            val insertedTxs: Int = 0,
+            val createdAccounts: Int = 0,
+            val createdLedgers: Int = 0,
+            val updatedMemories: Int = 0
+        )
+
         val dbSummary = if (diff.newLedgers.isEmpty() &&
             diff.newAccounts.isEmpty() &&
             diff.newTransactions.isEmpty() &&
+            diff.memoryUpdates.isEmpty() &&
             !shouldAlignExistingBalances
         ) {
-            Triple(0, 0, 0)
+            DbMergeCounts()
         } else db.withTransaction {
             val existingLedgers = dao.getLedgersOnce().toMutableList()
             val ledgerIdByKey = existingLedgers
@@ -2425,12 +2577,16 @@ class FinanceRepository(
                 }
             }
 
-            // Build lookup of existing tx hashes for cross-device refund target re-linking
+            // Build lookup of existing tx hashes for cross-device refund target re-linking & Latest-Wins memory merge
             val allExistingLedgers = dao.getLedgersOnce()
             val allExistingAccounts = dao.getAccountsOnce()
             val allExistingTxs = dao.getAllTransactionsOnce()
             val preExistingTxIds = HashSet<Long>(allExistingTxs.size * 2)
-            allExistingTxs.forEach { preExistingTxIds.add(it.id) }
+            val existingTxById = HashMap<Long, TransactionEntity>(allExistingTxs.size * 2)
+            allExistingTxs.forEach {
+                preExistingTxIds.add(it.id)
+                existingTxById[it.id] = it
+            }
             val txIdByHash = HashMap<String, Long>(allExistingTxs.size + diff.newTransactions.size)
             val existingDtos = com.example.sync.SyncFingerprint.toSyncTxDtos(
                 allExistingLedgers,
@@ -2464,6 +2620,7 @@ class FinanceRepository(
                         ?.takeIf { it.id != mappedAccountId }
                 } else null
                 val effectiveType = if (dto.type == "TRANSFER" && mappedTarget == null) "EXPENSE" else dto.type
+                val resolvedMediaJson = resolveSyncedMediaJson(dto.mediaAttachmentsJson)
                 return normalizeTx(
                     TransactionEntity(
                         ledgerId = mappedLedgerId,
@@ -2483,7 +2640,9 @@ class FinanceRepository(
                         tagsCsv = normalizeTagsCsv(dto.tagsCsv),
                         refundTargetTxId = refundTargetId,
                         refundedAmountCny = MoneyMath.roundCents(dto.refundedAmountCny),
-                        journalBody = dto.journalBody
+                        journalBody = dto.journalBody,
+                        mediaAttachmentsJson = resolvedMediaJson,
+                        memoryUpdatedAt = dto.memoryUpdatedAt
                     )
                 )
             }
@@ -2542,6 +2701,40 @@ class FinanceRepository(
                 }
             }
 
+            // Batch 3: Latest-Wins conflict resolution for journal text & media attachments on existing transactions
+            var updatedMemoriesCount = 0
+            if (diff.memoryUpdates.isNotEmpty()) {
+                val memoryEntitiesToUpdate = ArrayList<TransactionEntity>(diff.memoryUpdates.size)
+                diff.memoryUpdates.forEach { upd ->
+                    val localId = txIdByHash[upd.localSyncHash] ?: return@forEach
+                    val existing = existingTxById[localId] ?: return@forEach
+                    val nextJournal = upd.remoteTx.journalBody.trim()
+                    val nextMediaJson = if (upd.remoteIncludedMedia && importMediaAttachments) {
+                        resolveSyncedMediaJson(upd.remoteTx.mediaAttachmentsJson)
+                    } else {
+                        // Preserve local media untouched when either sender or receiver disabled media transfer
+                        existing.mediaAttachmentsJson
+                    }
+                    val nextUpdatedAt = maxOf(existing.memoryUpdatedAt, upd.remoteMemoryUpdatedAt)
+                    if (nextJournal != existing.journalBody ||
+                        nextMediaJson != existing.mediaAttachmentsJson ||
+                        nextUpdatedAt != existing.memoryUpdatedAt
+                    ) {
+                        memoryEntitiesToUpdate.add(
+                            existing.copy(
+                                journalBody = nextJournal,
+                                mediaAttachmentsJson = nextMediaJson,
+                                memoryUpdatedAt = nextUpdatedAt
+                            )
+                        )
+                    }
+                }
+                if (memoryEntitiesToUpdate.isNotEmpty()) {
+                    dao.updateTransactions(memoryEntitiesToUpdate)
+                    updatedMemoriesCount = memoryEntitiesToUpdate.size
+                }
+            }
+
             when (balancePolicy) {
                 com.example.sync.AccountBalanceMergePolicy.ALIGN_TO_PEER_BALANCES -> {
                     val alignedUpdates = diff.accountDiffs.mapNotNull { item ->
@@ -2571,7 +2764,12 @@ class FinanceRepository(
                 com.example.sync.AccountBalanceMergePolicy.KEEP_EXISTING_BALANCES -> Unit
             }
 
-            Triple(insertedEntities.size, createdAccounts, createdLedgers)
+            DbMergeCounts(
+                insertedTxs = insertedEntities.size,
+                createdAccounts = createdAccounts,
+                createdLedgers = createdLedgers,
+                updatedMemories = updatedMemoriesCount
+            )
         }
 
         // Merge optional preferences (categories, tags, custom rules, learned memory)
@@ -2605,11 +2803,11 @@ class FinanceRepository(
         )
 
         return com.example.sync.SyncCommitSummary(
-            importedTxCount = dbSummary.first,
+            importedTxCount = dbSummary.insertedTxs,
             skippedDuplicateCount = diff.totalDuplicateTxCount,
-            createdAccountCount = dbSummary.second,
+            createdAccountCount = dbSummary.createdAccounts,
             mergedAccountCount = diff.mergedExistingAccountCount,
-            createdLedgerCount = dbSummary.third,
+            createdLedgerCount = dbSummary.createdLedgers,
             importedCategoryCount = diff.newCustomCategories.size,
             importedTagCount = diff.newCustomTags.size,
             importedRuleCount = diff.newCustomRules.size,
@@ -2619,6 +2817,8 @@ class FinanceRepository(
             skippedDuplicateApiCount = diff.duplicateApiProfileCount,
             importedCheckInDaysCount = streakOutcome.newlyAddedDatesCount,
             syncedCurrentStreak = streakOutcome.currentStreak,
+            updatedMemoryCount = dbSummary.updatedMemories,
+            importedMediaFileCount = importedMediaFileCount,
             peerDeviceName = diff.peerDeviceName
         )
     }
